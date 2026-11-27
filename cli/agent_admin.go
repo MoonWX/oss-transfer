@@ -94,11 +94,6 @@ func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, erro
 		}
 		body[field.key] = value
 	}
-	if children, ok := body["maxConcurrentChildren"].(int); ok {
-		if objects, ok := body["objectsPerChild"].(int); ok && children*objects > 1024 {
-			return nil, cliErrorf("子任务并发与对象并发的乘积不能超过 1024")
-		}
-	}
 	result, err := client.Put("/nodes/"+url.PathEscape(o.Positionals[0]), body)
 	if err == nil {
 		setCLISummary(result, nodeUpdatedSummary(client, o.Positionals[0], body))

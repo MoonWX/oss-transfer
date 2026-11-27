@@ -231,15 +231,12 @@ export default function NodesPage() {
         children > 256 ||
         !Number.isInteger(objects) ||
         objects < 1 ||
-        objects > 64 ||
-        children * objects > 1024)
+        objects > 64)
     ) {
-      setNodeError(
-        t("子任务并发为 1–256，对象并发为 1–64，两者乘积不能超过 1024。"),
-      );
+      setNodeError(t("子任务并发为 1–256，对象并发为 1–64。"));
       return;
     }
-    // Checked on its own: it takes no part in the subtask product limit.
+    // Checked on its own, apart from the subtask settings.
     const scans = Number(nodeEdit.scans);
     if (
       nodeEdit.scansEditable &&

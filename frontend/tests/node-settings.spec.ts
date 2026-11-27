@@ -205,10 +205,10 @@ test("invalid combined concurrency stays in the editor without submitting", asyn
     .fill("256");
   await dialog
     .getByRole("spinbutton", { name: "每个子任务的对象并发", exact: true })
-    .fill("64");
+    .fill("65");
   await dialog.getByRole("button", { name: "保存节点", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText(
-    "两者乘积不能超过 1024",
+    "子任务并发为 1–256，对象并发为 1–64。",
   );
   expect(state.writes).toEqual([]);
 });

@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,6 +208,37 @@ func TestNodeHTTPSettingsReachEachAgentAndSurviveRestart(t *testing.T) {
 // directory it cannot use. The Master names the node as too old for the limit
 // and names the rejected directories; a current Agent names the setting
 // itself. No reply sends the user to the concurrency settings or to retry.
+// A current Agent takes up to 256 x 64 concurrent objects; an older one is
+// refused before the change is sent, with a reason that says to upgrade it.
+func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
+	f := newAgentHTTPFixture(t)
+	current := scanSettingTestAgent(t, f, "current")
+	old := "old.example"
+	code, session := f.join(t, f.invite(t, old), "old", agentCredential(t))
+	if code != 200 {
+		t.Fatal("join failed", code)
+	}
+	var sent atomic.Int32
+	serveScanReleaseAgent(t, f, task.Node{ID: session.NodeID, EnrollmentID: session.EnrollmentID}, func(command agenttransport.Command) (any, int) {
+		if command.Operation == "node_config_set" {
+			sent.Add(1)
+		}
+		return map[string]string{"code": "unknown_operation"}, 404
+	})
+	change := map[string]any{"maxConcurrentChildren": 256, "objectsPerChild": 64}
+	status, _, body, err := localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+current.address, f.admin, "zh-CN", change)
+	if err != nil || status != 200 {
+		t.Fatalf("current Agent: %d %v %v", status, body, err)
+	}
+	status, _, body, err = localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+old, f.admin, "zh-CN", change)
+	if err != nil || status != 409 || body["message"] != "此节点的 Agent 版本较旧，子任务并发与对象并发的乘积不能超过 1024，请先升级" {
+		t.Fatalf("older Agent: %d %v %v", status, body, err)
+	}
+	if sent.Load() != 0 {
+		t.Fatal("the change was sent to the older Agent")
+	}
+}
+
 func TestNodeSettingRejectionsNameTheSetting(t *testing.T) {
 	f := newAgentHTTPFixture(t)
 	current := nodeTestAgent(t, f, "current")
@@ -263,8 +295,6 @@ func TestNodeSettingRejectionsNameTheSetting(t *testing.T) {
 		// The older node names no setting, but only the directories were sent.
 		{old, map[string]any{"advertisedLocalRoots": []string{"relative/data"}}, directories},
 		{current.address, map[string]any{"advertisedLocalRoots": []string{"relative/data"}}, directories},
-		// 64 objects per child with the default 32 child tasks exceed 1024.
-		{current.address, map[string]any{"objectsPerChild": 64}, "节点设置无效：子任务并发须为 1–256，每个子任务的对象并发须为 1–64，两者乘积不能超过 1024"},
 		// With more than the directories sent, the older node's reply stays general.
 		{old, map[string]any{"advertisedLocalRoots": []string{"relative/data"}, "objectsPerChild": 2}, "节点设置无效"},
 	} {

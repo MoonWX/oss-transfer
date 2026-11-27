@@ -217,9 +217,17 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Child concurrency must be 1–256 and objects per child must be 1–64")
 		return
 	}
-	if change.Children != nil && change.Objects != nil && *change.Children**change.Objects > 1024 {
-		fail(w, 400, "Child concurrency × objects per child must not exceed 1024")
-		return
+	if change.Children != nil && change.Objects != nil && *change.Children**change.Objects > legacyObjectConcurrencyLimit {
+		// An older Agent refuses a product above its own limit of 1024.
+		supported, err := s.objectConcurrencySupported(r.Context(), member)
+		if err != nil {
+			nodeHTTPError(w, err)
+			return
+		}
+		if !supported {
+			fail(w, 409, objectConcurrencyUnsupportedMessage)
+			return
+		}
 	}
 	if change.Scans != nil && nodecontrol.ValidateScanConcurrency(*change.Scans) != nil {
 		fail(w, 400, scanConcurrencyRangeMessage)

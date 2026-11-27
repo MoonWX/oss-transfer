@@ -293,7 +293,7 @@ func TestInvalidOrFailedConfigurationNeverPublishes(t *testing.T) {
 	}{
 		{f.controller.SetRoots(ctx, []string{"relative"}), ErrInvalidRoots},
 		{f.controller.SetRate(ctx, "localIops", 10), ErrUnknownRate},
-		{ValidateConcurrency(32, 64), ErrInvalidConcurrency},
+		{ValidateConcurrency(32, 65), ErrInvalidConcurrency},
 	} {
 		if !errors.Is(test.err, test.want) || !errors.Is(test.err, ErrInvalid) || test.err.Error() == ErrInvalid.Error() {
 			t.Fatalf("rejection does not name the setting: %v", test.err)

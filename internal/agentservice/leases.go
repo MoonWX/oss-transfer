@@ -450,6 +450,11 @@ const StorageAddressingProtocol = 1
 // reject the field, so the Master sends it only to Agents that advertise this.
 const ScanConcurrencyProtocol = 1
 
+// ObjectConcurrencyProtocol is advertised by Agents that accept child
+// concurrency × objects per child up to 16384. Older Agents refuse a product
+// above 1024, so the Master checks this before sending one.
+const ObjectConcurrencyProtocol = 1
+
 func (s *Service) LeaseCapabilities() map[string]any {
 	if s.Leases == nil {
 		return nil
@@ -457,6 +462,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 	capabilities := map[string]any{"leaseProtocol": 2, "leaseBootId": s.Leases.bootID, "queuedHandoffProtocol": 1, "rangedDownloadProtocol": RangedDownloadProtocol, "retryFailedProtocol": RetryFailedProtocol, "conflictPolicyProtocol": ConflictPolicyProtocol, "sourceRefreshProtocol": SourceRefreshProtocol, "storageAddressingProtocol": StorageAddressingProtocol, "sharedProofProtocol": SharedProofProtocol,
 		"scanProtocol": discovery.ScanProtocol}
 	capabilities["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
+	capabilities["objectConcurrencyProtocol"] = ObjectConcurrencyProtocol
 	if s.Comparisons != nil {
 		capabilities["comparisonProtocol"] = comparison.Protocol
 	}

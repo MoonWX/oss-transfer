@@ -543,6 +543,19 @@ systemd_property() {
   output=$(systemctl show "$1" -p "$2") || return 1
   printf '%s\n' "$output" | awk -v key="$2=" 'index($0, key) == 1 && !found {found=1; print substr($0, length(key) + 1)}'
 }
+# The running systemd's version, 0 when it cannot be told.
+systemd_version() {
+  local version
+  version=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2 + 0}') || version=0
+  printf '%s\n' "${version:-0}"
+}
+# A service may open a million files: each object moving at once holds up to
+# six descriptors. systemd 227 added TasksMax; the Agent bounds its blocked
+# file calls to a third of it, and an older systemd sets no task limit.
+systemd_limits() {
+  printf 'LimitNOFILE=1048576\n'
+  if (( $(systemd_version) >= 227 )); then printf 'TasksMax=4096\n'; fi
+}
 default_root() {
   if [[ "$platform" == linux ]]; then printf '/opt/oss-transfer\n'
   elif [[ "$platform" == freebsd ]]; then printf '/usr/local/lib/oss-transfer\n'
@@ -1957,6 +1970,7 @@ if ((enrollment_requested)); then
 fi
 unset TRANSFER_JOIN_TOKEN
 if [[ "$platform" == linux ]]; then
+  service_limits=$(systemd_limits)
   cat > "$unit" <<EOF
 [Unit]
 Description=OSS Transfer Go $role
@@ -1973,6 +1987,7 @@ RestartPreventExitStatus=78
 TimeoutStopSec=45
 KillMode=control-group
 UMask=0077
+$service_limits
 [Install]
 WantedBy=multi-user.target
 EOF

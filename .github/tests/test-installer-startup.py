@@ -389,8 +389,24 @@ class SystemdCompatibilityTests(unittest.TestCase):
                     if line.lstrip().startswith('curl ') and ('"$release_url/' in line or '"$origin/' in line):
                         self.assertIn('--globoff', line)
 
+    def test_systemd_unit_raises_open_file_and_task_limits_where_supported(self):
+        helpers = self.source[self.source.index('systemd_version() {'):self.source.index('\ndefault_root() {')]
+        for version, expected in ((219, 'LimitNOFILE=1048576\n'), (227, 'LimitNOFILE=1048576\nTasksMax=4096\n'),
+                                  (255, 'LimitNOFILE=1048576\nTasksMax=4096\n'), (None, 'LimitNOFILE=1048576\n')):
+            stub = ('systemctl() { [[ "$1" == --version ]] || return 9; [[ -n "$QA_VERSION" ]] || return 1; '
+                    'printf "systemd %s (%s.1)\\n+PAM +AUDIT\\n" "$QA_VERSION" "$QA_VERSION"; }\n')
+            with self.subTest(version=version):
+                result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + stub + helpers + '\nsystemd_limits'],
+                                        env=dict(os.environ, QA_VERSION=str(version or '')),
+                                        text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
+        start = self.source.index('if [[ "$platform" == linux ]]; then\n  service_limits=$(systemd_limits)\n')
+        unit = self.source[start:self.source.index('\nEOF\n', start)]
+        self.assertIn('UMask=0077\n$service_limits\n[Install]', unit)
+
     def test_systemd_unit_uses_only_systemd_219_directives(self):
-        start = self.source.index('if [[ "$platform" == linux ]]; then\n  cat > "$unit" <<EOF\n')
+        start = self.source.index('if [[ "$platform" == linux ]]; then\n  service_limits=$(systemd_limits)\n  cat > "$unit" <<EOF\n')
         unit = self.source[self.source.index('\n', self.source.index('<<EOF', start)) + 1:self.source.index('\nEOF\n', start)]
         keys = {line.split('=', 1)[0] for line in unit.splitlines() if '=' in line}
         self.assertEqual(keys - self.UNIT_219, set(), 'gate newer directives on the systemd version')

@@ -71,7 +71,23 @@ func (t *taskRuntime) rebalanceQueued(ctx context.Context, p task.Parent, availa
 		if moved != nil && p.Status == "RUNNING" {
 			// Ownership is already durable. A lost target ACK is handled by the
 			// ordinary outstanding queue, never by reviving the old assignment.
-			if err := t.deliverChildren(ctx, p, []task.Child{*moved}); err != nil {
+			// So is a target without room for it now: the delivery stays
+			// within the task's window and the node's reserve, as dispatch.
+			var held int64
+			if p.Scheduling != nil {
+				held = p.Scheduling.Nodes[moved.Node.ID].Children
+			}
+			promise, admitted, wait := t.admitRedelivery(moved.Node.ID, held)
+			if !admitted {
+				if wait {
+					t.noteNoRoom(p.ID, moved.Node.ID)
+				}
+				continue
+			}
+			promises := map[string]*slotPromise{moved.Job.ChildID: promise}
+			err := t.deliverPromised(ctx, p, []task.Child{*moved}, promises)
+			t.dropUnsent(dispatchPlan{promises: map[string][]*slotPromise{moved.Node.ID: {promise}}})
+			if err != nil {
 				return err
 			}
 		}

@@ -236,7 +236,7 @@ func (t *taskRuntime) dropUnsent(plan dispatchPlan) {
 			continue
 		}
 		for _, promise := range promises {
-			if promise.done.IsZero() {
+			if promise != nil && promise.done.IsZero() {
 				delete(slots.promises, promise)
 			}
 		}
@@ -306,4 +306,30 @@ func (t *taskRuntime) observeWindows(p task.Parent, available map[string]bool) i
 		}
 	}
 	return sum
+}
+
+// admitRedelivery decides a redelivery that adds an unfinished child task to
+// a node, for a task with live child tasks queued or running there: within
+// the task's window, within the node's bound, and past the node's reserve
+// line only up to 64, as dispatch places new child tasks. It registers a
+// promise for an admitted redelivery; wait reports one refused for the
+// node's reserve or bound rather than the task's own window. A node that
+// does not report admits every redelivery, without a promise.
+func (t *taskRuntime) admitRedelivery(node string, live int64) (promise *slotPromise, admitted, wait bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	slots := t.nodeSlotsAt(node, t.now())
+	if slots == nil {
+		return nil, true, false
+	}
+	effective := slots.effective()
+	switch {
+	case live+1 > int64(taskWindow(slots.slots)):
+		return nil, false, false
+	case effective+1 > slots.limit, effective+1 > reserveLine(slots.limit) && live+1 > defaultTaskWindow:
+		return nil, false, true
+	}
+	promise = &slotPromise{node: node}
+	slots.promises[promise] = true
+	return promise, true, false
 }

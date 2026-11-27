@@ -15,11 +15,21 @@ func batchReadFallback(err error) bool {
 	return errors.As(err, &problem) && (problem.Status == 404 && problem.Message == "unknown_operation" || problem.Status == 413 && problem.Message == "batch_item_too_large")
 }
 
+// nodeRedelivery is what one observation of a node's children knows of the
+// task's child tasks there, for redeliveries that add unfinished ones: how
+// many the node last reported queued and running for the task, plus those
+// redelivered since. Known only from a node that reports them.
+type nodeRedelivery struct {
+	reporting bool
+	live      int64
+}
+
 func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children []task.Child, stopOnError bool) ([]task.Observation, error) {
 	var observations []task.Observation
 	var problems []error
 	legacy := false
 	pass := t.newRangedPass()
+	redelivery := &nodeRedelivery{}
 	for offset := 0; offset < len(children); {
 		if err := ctx.Err(); err != nil {
 			return observations, errors.Join(append(problems, err)...)
@@ -42,6 +52,15 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 				return observations, errors.Join(append(problems, err)...)
 			} else {
 				t.reportSlots(group[0].Node.ID, issued, page.Execution)
+				*redelivery = nodeRedelivery{}
+				if page.Execution != nil {
+					redelivery.reporting = true
+					for _, parent := range page.Execution.Parents {
+						if parent.ParentID == p.ID {
+							redelivery.live = int64(parent.QueuedChildren + parent.RunningChildren)
+						}
+					}
+				}
 				if len(page.Children) == 0 || len(page.Children) > len(group) {
 					return observations, task.ErrConflict
 				}
@@ -59,7 +78,7 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 			if rows != nil {
 				row = &rows[index]
 			}
-			record, err := t.observeOne(ctx, pass, p, child, row)
+			record, err := t.observeChild(ctx, pass, p, child, row, redelivery)
 			if err != nil {
 				problems = append(problems, err)
 				if stopOnError || ctx.Err() != nil {
@@ -75,6 +94,15 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 }
 
 func (t *taskRuntime) observeOne(ctx context.Context, pass *rangedPass, p task.Parent, child task.Child, row *agentservice.ChildRecord) (*execution.Record, error) {
+	return t.observeChild(ctx, pass, p, child, row, nil)
+}
+
+// observeChild reads one child task's record and delivers it again where the
+// node has an older or no record. A redelivery that adds an unfinished child
+// task to a node that reports (redelivery) stays within the task's window
+// there and the node's reserve and bound, as dispatch does; otherwise the
+// child task stays outstanding for a later observation.
+func (t *taskRuntime) observeChild(ctx context.Context, pass *rangedPass, p task.Parent, child task.Child, row *agentservice.ChildRecord, redelivery *nodeRedelivery) (*execution.Record, error) {
 	if p.HandoffPending(child.Job.Number) {
 		return nil, nil
 	}
@@ -106,12 +134,28 @@ func (t *taskRuntime) observeOne(ctx context.Context, pass *rangedPass, p task.P
 	if adds && t.hasNoRoom(p.ID, child.Node.ID) {
 		return nil, nil // The node refused another child task in this step.
 	}
+	var promise *slotPromise
+	if adds && redelivery != nil && redelivery.reporting {
+		var admitted, wait bool
+		if promise, admitted, wait = t.admitRedelivery(child.Node.ID, redelivery.live); !admitted {
+			if wait {
+				t.noteNoRoom(p.ID, child.Node.ID)
+			}
+			return nil, nil
+		}
+	}
 	request, err := t.acceptRequest(callCtx, pass, p, child)
 	if err != nil {
+		t.settlePromise(promise, true)
 		return nil, err
 	}
 	err = t.server.agentCall(callCtx, nodeSession(child.Node), "child_accept", true, request, nil)
 	var agentErr *AgentError
+	refused := errors.As(err, &agentErr)
+	t.settlePromise(promise, refused)
+	if promise != nil && !refused {
+		redelivery.live++
+	}
 	if child.Job.SharedLocalSource && errors.As(err, &agentErr) && agentErr.Message == agentservice.ErrSharedVerificationRequired.Error() {
 		return nil, nil
 	}

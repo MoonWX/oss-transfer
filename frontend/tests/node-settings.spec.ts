@@ -193,7 +193,7 @@ test("node concurrency applies through the settings dialog and is retained when 
   ).toBeLessThanOrEqual(390);
 });
 
-test("invalid combined concurrency stays in the editor without submitting", async ({
+test("out-of-range concurrency stays in the editor without submitting", async ({
   page,
 }) => {
   const state = await fixture(page);

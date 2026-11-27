@@ -31,11 +31,12 @@ type Database interface {
 }
 type RepositoryOptions struct{ MaxPendingJobs int64 }
 
-// DefaultMaxPendingJobs bounds the unfinished children one node holds. A
-// pending child keeps its object list (at most 128 objects) in the node's
-// database, so the bound keeps that database to a few hundred MiB. The Master
-// also gives each task at most 64 unfinished children per node, so a node
-// holds the work of many tasks at once.
+// DefaultMaxPendingJobs bounds the unfinished children one node holds: those
+// accepted, running, recoverable or stopped, of every task. A pending child
+// keeps its object list (at most 128 objects) in the node's database, so the
+// bound keeps that database to a few hundred MiB. The Master bounds each
+// task's unfinished children across its nodes on its own, so a node holds the
+// work of many tasks at once.
 const DefaultMaxPendingJobs = 16384
 
 type Repository struct {
@@ -263,8 +264,6 @@ func runnable(r Record) bool {
 	return r.Status == Recoverable || (r.Status == Waiting && (r.Job.DiscoveryComplete || r.Counters.Succeeded+r.Counters.Skipped+r.Counters.Failed < r.Counters.Total))
 }
 
-// Pending visits only runnable records through an index updated in the same
-// transaction as each job. Completed history and stopped jobs are never scanned.
 // ReadyHeads returns the first runnable child of each parent task, in parent
 // order, for at most limit parents. A parent's children keep their order; the
 // scheduler chooses among parents.
@@ -312,6 +311,8 @@ func (r *Repository) ReadyHeads(ctx context.Context, limit int) ([]Record, error
 	return out, err
 }
 
+// Pending visits only runnable records through an index updated in the same
+// transaction as each job. Completed history and stopped jobs are never scanned.
 func (r *Repository) Pending(ctx context.Context, after string, limit int) ([]Record, error) {
 	if limit < 1 || limit > 256 {
 		return nil, errors.New("pending limit must be 1..256")

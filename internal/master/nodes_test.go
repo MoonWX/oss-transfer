@@ -203,11 +203,6 @@ func TestNodeHTTPSettingsReachEachAgentAndSurviveRestart(t *testing.T) {
 	}
 }
 
-// An Agent up to 4.1.46 rejects every node setting with the bare "invalid node
-// setting", including a local storage limit it does not have and a recorded
-// directory it cannot use. The Master names the node as too old for the limit
-// and names the rejected directories; a current Agent names the setting
-// itself. No reply sends the user to the concurrency settings or to retry.
 // A current Agent takes up to 256 x 64 concurrent objects; an older one is
 // refused before the change is sent, with a reason that says to upgrade it.
 func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
@@ -239,6 +234,11 @@ func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
 	}
 }
 
+// An Agent up to 4.1.46 rejects every node setting with the bare "invalid node
+// setting", including a local storage limit it does not have and a recorded
+// directory it cannot use. The Master names the node as too old for the limit
+// and names the rejected directories; a current Agent names the setting
+// itself. No reply sends the user to the concurrency settings or to retry.
 func TestNodeSettingRejectionsNameTheSetting(t *testing.T) {
 	f := newAgentHTTPFixture(t)
 	current := nodeTestAgent(t, f, "current")

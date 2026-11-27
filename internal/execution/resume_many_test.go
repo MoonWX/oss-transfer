@@ -14,6 +14,8 @@ import (
 
 func TestResumeParentDoesNotAdmitAllFailedHistory(t *testing.T) {
 	f := newFixture(t, 2)
+	// Hold the unfinished-child capacity below the history this test resumes.
+	f.repo, _ = NewRepository(f.db, RepositoryOptions{MaxPendingJobs: 1024})
 	f.startEngine(nil, Options{})
 	const count = 1100
 	if err := f.db.Update(func(tx *state.Tx) error {

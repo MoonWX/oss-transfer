@@ -61,13 +61,16 @@ func (c *countingDatabase) Update(fn func(*state.Tx) error) error {
 }
 
 // heldStores reports each child that opens its storage and holds it there
-// until the test releases that child. fail makes a child's next Open fail.
+// until the test releases that child. A child in failOnce fails its next
+// Open, a child in failing every Open, and with failAll every child fails.
 type heldStores struct {
-	base   execution.StoreFactory
-	opened chan string
-	mu     sync.Mutex
-	gates  map[string]chan struct{}
-	fail   map[string]bool
+	base     execution.StoreFactory
+	opened   chan string
+	mu       sync.Mutex
+	gates    map[string]chan struct{}
+	failOnce map[string]bool
+	failing  map[string]bool
+	failAll  bool
 }
 
 func (h *heldStores) gate(child string) chan struct{} {
@@ -84,13 +87,26 @@ func (h *heldStores) release(child string) { close(h.gate(child)) }
 func (h *heldStores) failNext(child string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.fail[child] = true
+	h.failOnce[child] = true
+}
+
+// setFailing makes every Open of child fail, or no longer.
+func (h *heldStores) setFailing(child string, fail bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failing[child] = fail
+}
+
+func (h *heldStores) setFailAll(fail bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failAll = fail
 }
 
 func (h *heldStores) Open(ctx context.Context, job execution.Job) (transferstore.Store, transferstore.Store, error) {
 	h.mu.Lock()
-	fail := h.fail[job.ChildID]
-	delete(h.fail, job.ChildID)
+	fail := h.failOnce[job.ChildID] || h.failing[job.ChildID] || h.failAll
+	delete(h.failOnce, job.ChildID)
 	h.mu.Unlock()
 	if fail {
 		return nil, nil, errors.New("storage is not mounted")
@@ -142,7 +158,7 @@ func newScheduleFixture(t *testing.T, slots int, options Options) *scheduleFixtu
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.stores = &heldStores{opened: make(chan string, 256), gates: map[string]chan struct{}{}, fail: map[string]bool{}}
+	f.stores = &heldStores{opened: make(chan string, 256), gates: map[string]chan struct{}{}, failOnce: map[string]bool{}, failing: map[string]bool{}}
 	options.Execution.MaxConcurrentJobs, options.Execution.WorkersPerJob = slots, 1
 	options.jobsDatabase = func(db execution.Database) execution.Database {
 		f.counts = &countingDatabase{Database: db}
@@ -290,7 +306,8 @@ func TestTasksShareANodesRunSlotsEvenly(t *testing.T) {
 
 // A child whose last attempt has recorded its outcome but not yet left the
 // engine is busy: the round that finds it is not idle, so the attempt's exit
-// starts the next round, and the child runs again without the timer.
+// starts the next round, and the child runs again without the timer. Here a
+// lease change interrupts the attempt, so the child has no hold to wait out.
 func TestABusyChildStartsWhenItsLastAttemptExits(t *testing.T) {
 	exiting, leave := make(chan string, 8), make(chan struct{})
 	var hold atomic.Bool
@@ -306,14 +323,18 @@ func TestABusyChildStartsWhenItsLastAttemptExits(t *testing.T) {
 			<-leave
 		}
 	}}})
-	f.stores.failNext("1-1")
 	f.accept(1, 1, 1)
 	f.service.signal()
 	<-rounds
+	if child := f.opened(); child != "1-1" {
+		t.Fatal(child)
+	}
+	quiesced := make(chan error, 1)
+	go func() { quiesced <- f.service.Engine.QuiesceParent(f.ctx, 1, transferstore.ErrInterrupted) }()
 	select {
 	case <-exiting:
 	case <-f.ctx.Done():
-		t.Fatal("the failing attempt did not end")
+		t.Fatal("the interrupted attempt did not end")
 	}
 	if record, err := f.service.Engine.Get(f.ctx, "1-1"); err != nil || record.Status != execution.Recoverable {
 		t.Fatal(record.Status, err)
@@ -324,6 +345,9 @@ func TestABusyChildStartsWhenItsLastAttemptExits(t *testing.T) {
 	}
 	f.noneOpened()
 	close(leave)
+	if err := <-quiesced; err != nil {
+		t.Fatal(err)
+	}
 	if child := f.opened(); child != "1-1" {
 		t.Fatal(child)
 	}

@@ -22,6 +22,8 @@ type activeAttempt struct {
 	objects        int
 	objectsChanged chan struct{}
 	progress       *attemptProgress
+	// probe marks the one attempt a probing task runs (see backoff.go).
+	probe bool
 }
 
 // Engine owns task lifetimes, independently of the short-lived RPC contexts
@@ -42,6 +44,12 @@ type Engine struct {
 	// Mirrors of admission state for IdleObjectSlots, which storage consults
 	// per borrowed part and must never wait behind e.mu.
 	objectSlots, activeObjects atomic.Int64
+	// running counts the attempts in active per parent. holds and
+	// parentHolds space out children and tasks that keep failing without
+	// progress (see backoff.go). All three are guarded by mu.
+	running     map[int64]int
+	holds       map[string]*childHold
+	parentHolds map[int64]*parentHold
 }
 
 func (e *Engine) Concurrency() (active, capacity int) {
@@ -54,9 +62,9 @@ func (e *Engine) Concurrency() (active, capacity int) {
 func (e *Engine) RunningByParent() map[int64]int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	counts := make(map[int64]int, len(e.active))
-	for _, attempt := range e.active {
-		counts[attempt.parentID]++
+	counts := make(map[int64]int, len(e.running))
+	for parent, running := range e.running {
+		counts[parent] = running
 	}
 	return counts
 }
@@ -88,6 +96,9 @@ func NewEngine(repo *Repository, factory StoreFactory, opts Options) (*Engine, e
 	if opts.CommitInterval == 0 {
 		opts.CommitInterval = time.Second
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	if opts.MaxConcurrentJobs < 1 || opts.MaxConcurrentJobs > 1024 || opts.WorkersPerJob < 1 || opts.WorkersPerJob > 128 || opts.QueueSize < 1 || opts.QueueSize > 128 || opts.CommitBatchSize < 1 || opts.CommitBatchSize > 128 || opts.CommitInterval < time.Millisecond {
 		return nil, errors.New("invalid execution bounds")
 	}
@@ -95,7 +106,7 @@ func NewEngine(repo *Repository, factory StoreFactory, opts Options) (*Engine, e
 		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	e := &Engine{repo: repo, factory: factory, opts: opts, ctx: ctx, cancel: cancel, changed: make(chan struct{}), active: make(map[string]*activeAttempt), cleanupWake: make(chan struct{}, 1), cleanupDone: make(chan struct{})}
+	e := &Engine{repo: repo, factory: factory, opts: opts, ctx: ctx, cancel: cancel, changed: make(chan struct{}), active: make(map[string]*activeAttempt), cleanupWake: make(chan struct{}, 1), cleanupDone: make(chan struct{}), running: map[int64]int{}, holds: map[string]*childHold{}, parentHolds: map[int64]*parentHold{}}
 	e.objectSlots.Store(int64(opts.MaxConcurrentJobs * opts.WorkersPerJob))
 	go e.cleanupLoop()
 	return e, nil
@@ -144,8 +155,16 @@ func (e *Engine) Resume(ctx context.Context, child string, generation uint64, re
 
 // TryRecover only admits an interrupted job when a normal execution slot is
 // free. It never revives a stopped/finished job or waits behind other transfers.
+// A person asks for it, so it does not wait out the child's hold after
+// failures without progress, and it clears that hold (see backoff.go).
 func (e *Engine) TryRecover(ctx context.Context, child string, generation uint64) error {
-	return e.start(ctx, child, generation, true, false, true, true)
+	err := e.start(ctx, child, generation, true, false, true, true)
+	if err == nil {
+		e.mu.Lock()
+		delete(e.holds, child)
+		e.mu.Unlock()
+	}
+	return err
 }
 
 func (e *Engine) start(ctx context.Context, child string, generation uint64, resume, retryFailed, recoverOnly, nonblocking bool) error {
@@ -287,7 +306,7 @@ func (e *Engine) launch(record Record, parentCtx context.Context) {
 		cancelIO(context.Cause(parentCtx))
 	}
 	cancel := func(cause error) { stopLease(); cancelIO(cause) }
-	attempt := &activeAttempt{parentID: record.Job.ParentID, generation: generation, cancel: cancel, done: make(chan struct{}), objectsChanged: make(chan struct{})}
+	attempt := &activeAttempt{parentID: record.Job.ParentID, generation: generation, cancel: cancel, done: make(chan struct{}), objectsChanged: make(chan struct{}), probe: e.probing(record.Job.ParentID)}
 	var rate func(int64)
 	if count := e.opts.CountTransferred; count != nil {
 		// Retain identifiers only, not the full manifest.
@@ -296,6 +315,7 @@ func (e *Engine) launch(record Record, parentCtx context.Context) {
 	}
 	attempt.progress = newAttemptProgress(ioCtx, record, rate)
 	e.active[child] = attempt
+	e.running[attempt.parentID]++
 	e.lifetimes.Store(child, attempt)
 	go e.runAttempt(ioCtx, record, attempt)
 }
@@ -323,7 +343,11 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 		}
 		// This uses an independent context so graceful process shutdown records a
 		// recoverable attempt. An explicit stop fence will reject the old attempt.
+		// Cancelled from outside: a stop, a deletion, a lease change or
+		// shutdown, not the attempt's own failure.
+		interrupted := ctx.Err() != nil
 		ended, finishErr := e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, runErr, finalResults...)
+		recorded := finishErr == nil
 		completed := completedOnly(finalResults)
 		if (errors.Is(finishErr, ErrStopped) || errors.Is(finishErr, ErrAttempt)) && len(completed) > 0 {
 			// A stop fenced the attempt out after it completed these
@@ -359,6 +383,10 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 		e.lifetimes.Delete(record.Job.ChildID)
 		e.mu.Lock()
 		delete(e.active, record.Job.ChildID)
+		if e.running[attempt.parentID]--; e.running[attempt.parentID] <= 0 {
+			delete(e.running, attempt.parentID)
+		}
+		e.noteOutcome(attempt, record, ended, recorded, interrupted)
 		e.wakeConcurrency()
 		close(attempt.done)
 		e.mu.Unlock()
@@ -445,6 +473,7 @@ func (e *Engine) stopParent(ctx context.Context, parentID int64, generation uint
 		e.mu.Unlock()
 		return err
 	}
+	e.forgetHolds(parentID)
 	var pending []chan struct{}
 	var stopErr error
 	cause := transferstore.ErrInterrupted

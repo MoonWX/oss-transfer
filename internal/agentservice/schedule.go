@@ -113,9 +113,11 @@ func (s *Service) schedule() {
 // that started a child least recently, so tasks take turns even with one
 // slot; then to the older task. A task's own children start in number order.
 // The ranking reads index keys and task fences only; a task stopped, deleted,
-// without its lease or waiting for a shared directory is passed over without
-// reading any child record, and a look at a task reads at most one child
-// record plus a few more when that child cannot start. idle reports a round
+// without its lease, waiting for a shared directory or probing after its
+// children failed without progress (see execution.Engine.ParentHold) is passed
+// over without reading any child record, and a look at a task reads at most
+// one child record plus a few more when that child cannot start, such as one
+// waiting out its own hold after failing without progress. idle reports a round
 // that left slots free with nothing started and no child waiting for its last
 // attempt to exit; done reports that the service is closing.
 func (s *Service) scheduleRound() (idle, done bool) {
@@ -208,7 +210,7 @@ func (s *Service) startFrom(parent execution.ReadyParent) startOutcome {
 		return notStarted
 	}
 	id, generation := parent.ParentID, parent.Fence.Generation
-	if s.Leases.Admission(id, generation) != nil {
+	if s.Leases.Admission(id, generation) != nil || s.Engine.ParentHold(id) {
 		return notStarted
 	}
 	if wait, ok := sch.shared[id]; ok {
@@ -290,7 +292,7 @@ func (s *Service) tryChild(generation uint64, record execution.Record) startOutc
 	if !s.Shared.Allows(job) {
 		return sharedWaiting
 	}
-	if s.Leases.AdmissionJob(job) != nil {
+	if s.Leases.AdmissionJob(job) != nil || s.Engine.ChildHold(job.ChildID) {
 		return notStarted
 	}
 	s.softwareMu.RLock()

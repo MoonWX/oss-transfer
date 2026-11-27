@@ -31,6 +31,7 @@ func (e *Engine) RequestDeleteParent(ctx context.Context, id int64, generation u
 		e.mu.Unlock()
 		return err
 	}
+	e.forgetHolds(id)
 	for _, attempt := range e.active {
 		if attempt.parentID == id {
 			attempt.cancel(transferstore.ErrTaskDeleted)

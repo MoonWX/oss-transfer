@@ -241,6 +241,9 @@ type Options struct {
 	// start and end with its counts, and its first failed objects (at most
 	// LoggedObjectFailures per attempt, then a count). Nil discards them.
 	Logf func(format string, args ...any)
+	// Now is the clock of the holds on children and tasks that keep failing
+	// without progress; nil means time.Now.
+	Now func() time.Time
 	// BeforeExit, when set, runs after an attempt has recorded its outcome
 	// and before it leaves the engine and frees its run slot. Tests use it
 	// to hold an attempt in between.

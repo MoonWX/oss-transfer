@@ -100,6 +100,22 @@ func (t *taskRuntime) loop() {
 	defer timer.Stop()
 	var after int64
 	cycle := map[int64]bool{} // active task IDs seen in this pass over the list
+	turn := stepTurn{
+		list: func(after int64) ([]task.Parent, error) { return t.repo.List(after, stepPage, true) },
+		running: func(id int64) bool {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			return t.active[id] != nil
+		},
+		seen: func(id int64) { cycle[id] = true },
+		passed: func() {
+			// A task that ended or was deleted outside a step leaves the
+			// active list; drop what the runtime remembered about it.
+			t.pruneDeliveries(cycle)
+			t.joins.prune(cycle)
+			cycle = map[int64]bool{}
+		},
+	}
 	for {
 		select {
 		case <-t.ctx.Done():
@@ -107,30 +123,21 @@ func (t *taskRuntime) loop() {
 		case <-timer.C:
 		case <-t.wake:
 		}
-		parents, err := t.repo.List(after, 32, true)
+		t.mu.Lock()
+		free := maxTaskSteps - len(t.active)
+		t.mu.Unlock()
+		parents, next, err := planStepTurns(turn, after, free)
 		if err != nil {
 			continue
 		}
-		for _, p := range parents {
-			cycle[p.ID] = true
-		}
-		if len(parents) < 32 {
-			after = 0
-			// A task that ended or was deleted outside a step leaves the
-			// active list; drop what the runtime remembered about it.
-			t.pruneDeliveries(cycle)
-			t.joins.prune(cycle)
-			cycle = map[int64]bool{}
-		} else {
-			after = parents[len(parents)-1].ID
-		}
+		after = next
 		for _, p := range parents {
 			t.mu.Lock()
 			if t.closed {
 				t.mu.Unlock()
 				return
 			}
-			if t.active[p.ID] != nil || len(t.active) >= 8 {
+			if t.active[p.ID] != nil || len(t.active) >= maxTaskSteps {
 				t.mu.Unlock()
 				continue
 			}

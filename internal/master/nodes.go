@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/nodecontrol"
 )
@@ -217,40 +218,56 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Child concurrency must be 1–256 and objects per child must be 1–64")
 		return
 	}
-	if change.Children != nil && change.Objects != nil && *change.Children**change.Objects > legacyObjectConcurrencyLimit {
-		// An older Agent refuses a product above its own limit of 1024.
-		supported, err := s.objectConcurrencySupported(r.Context(), member)
-		if err != nil {
-			nodeHTTPError(w, err)
-			return
-		}
-		if !supported {
-			fail(w, 409, objectConcurrencyUnsupportedMessage)
-			return
-		}
-	}
 	if change.Scans != nil && nodecontrol.ValidateScanConcurrency(*change.Scans) != nil {
 		fail(w, 400, scanConcurrencyRangeMessage)
 		return
 	}
 	settingsChanged := change.Roots != nil || change.Children != nil || change.Objects != nil || change.Scans != nil
-	if change.Scans != nil {
-		// An older Agent rejects the whole change for this one field, so it
-		// is refused here, before anything is sent to the node.
-		supported, err := s.scanConcurrencySupported(r.Context(), member)
+	// A change of one of child concurrency and objects per child keeps the
+	// node's saved value of the other: their product is what the node runs.
+	product, checkProduct := 0, change.Children != nil || change.Objects != nil
+	if checkProduct {
+		children, objects := change.Children, change.Objects
+		if children == nil || objects == nil {
+			saved, known, err := s.savedConcurrency(r.Context(), member)
+			if err != nil {
+				nodeHTTPError(w, err)
+				return
+			}
+			if children == nil {
+				children = &saved.MaxConcurrentChildren
+			}
+			if objects == nil {
+				objects = &saved.ObjectsPerChild
+			}
+			// An Agent before node_config checks the product itself.
+			checkProduct = known
+		}
+		product = *children * *objects
+	}
+	// One capabilities query serves every check: an older Agent rejects the
+	// whole change for one field it does not take, so such a change is
+	// refused here, before anything is sent to the node.
+	if change.Scans != nil || checkProduct && product > legacyObjectConcurrencyLimit {
+		caps, err := s.nodeSettingCapabilities(r.Context(), member)
 		if err != nil {
 			nodeHTTPError(w, err)
 			return
 		}
-		if !supported {
+		if change.Scans != nil && caps.ScanConcurrencyProtocol < agentservice.ScanConcurrencyProtocol {
 			fail(w, 409, scanConcurrencyUnsupportedMessage)
+			return
+		}
+		if checkProduct && product > legacyObjectConcurrencyLimit && caps.ObjectConcurrencyProtocol < agentservice.ObjectConcurrencyProtocol {
+			fail(w, 409, objectConcurrencyUnsupportedMessage)
 			return
 		}
 	}
 	if settingsChanged {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		if err := s.agentCall(ctx, member.Session(), "node_config_set", true, nodecontrol.ConfigChange{AdvertisedLocalRoots: change.Roots, MaxConcurrentChildren: change.Children, ObjectsPerChild: change.Objects, MaxConcurrentScans: change.Scans}, nil); err != nil {
+		var applied nodecontrol.Config
+		if err := s.agentCall(ctx, member.Session(), "node_config_set", true, nodecontrol.ConfigChange{AdvertisedLocalRoots: change.Roots, MaxConcurrentChildren: change.Children, ObjectsPerChild: change.Objects, MaxConcurrentScans: change.Scans}, &applied); err != nil {
 			if change.Children == nil && change.Objects == nil && change.Scans == nil && genericNodeRejection(err) {
 				// An Agent up to 4.1.46 names no setting, but only the
 				// recorded directories were sent.
@@ -258,6 +275,11 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 			}
 			nodeHTTPError(w, err)
 			return
+		}
+		if change.Children != nil && applied.MaxConcurrentChildren > 0 && s.tasks != nil {
+			// Tasks' windows on the node follow its child concurrency now,
+			// not after the next report.
+			s.tasks.reportedSlots(member.ID, applied.MaxConcurrentChildren)
 		}
 	}
 	if change.Label != nil {

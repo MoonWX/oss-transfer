@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/cluster"
+	"github.com/MoonWX/oss-transfer/internal/nodecontrol"
 )
 
 // A node's scan concurrency is how many scans its Agent runs at once
@@ -16,24 +16,25 @@ const (
 	scanConcurrencyUnsupportedMessage = "This node's Agent is too old to set scan concurrency; update it first"
 )
 
-// scanConcurrencySupported reports whether the node's Agent accepts
-// maxConcurrentScans in node_config_set. An older Agent decodes the setting
-// strictly and would refuse the whole change.
-func (s *Server) scanConcurrencySupported(ctx context.Context, member cluster.Member) (bool, error) {
-	var caps struct {
-		ScanConcurrencyProtocol int `json:"scanConcurrencyProtocol"`
-	}
+// settingCapabilities is what a node's Agent advertises of the node settings
+// it takes. An Agent that predates a protocol advertises nothing for it.
+type settingCapabilities struct {
+	ScanConcurrencyProtocol   int `json:"scanConcurrencyProtocol"`
+	ObjectConcurrencyProtocol int `json:"objectConcurrencyProtocol"`
+}
+
+// nodeSettingCapabilities asks a node's Agent once what it takes. An Agent
+// without capabilities takes none of the newer settings.
+func (s *Server) nodeSettingCapabilities(ctx context.Context, member cluster.Member) (settingCapabilities, error) {
+	var caps settingCapabilities
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	err := s.agentCall(callCtx, member.Session(), "capabilities", false, nil, &caps)
 	var agentErr *AgentError
 	if errors.As(err, &agentErr) && agentErr.Message == "unknown_operation" {
-		return false, nil
+		return settingCapabilities{}, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return caps.ScanConcurrencyProtocol >= agentservice.ScanConcurrencyProtocol, nil
+	return caps, err
 }
 
 // Agents before ObjectConcurrencyProtocol refuse child concurrency × objects
@@ -43,21 +44,17 @@ const (
 	objectConcurrencyUnsupportedMessage = "This node's Agent is too old for more than 1024 concurrent objects; update it first"
 )
 
-// objectConcurrencySupported reports whether the node's Agent accepts child
-// concurrency × objects per child above legacyObjectConcurrencyLimit.
-func (s *Server) objectConcurrencySupported(ctx context.Context, member cluster.Member) (bool, error) {
-	var caps struct {
-		ObjectConcurrencyProtocol int `json:"objectConcurrencyProtocol"`
-	}
+// savedConcurrency reads the child concurrency and objects per child a node
+// has saved, which a change of one of them keeps for the other. known is
+// false for an Agent that predates node_config, which checks the product
+// itself.
+func (s *Server) savedConcurrency(ctx context.Context, member cluster.Member) (config nodecontrol.ConcurrencyConfig, known bool, err error) {
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	err := s.agentCall(callCtx, member.Session(), "capabilities", false, nil, &caps)
+	err = s.agentCall(callCtx, member.Session(), "node_config", false, nil, &config)
 	var agentErr *AgentError
 	if errors.As(err, &agentErr) && agentErr.Message == "unknown_operation" {
-		return false, nil
+		return config, false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	return caps.ObjectConcurrencyProtocol >= agentservice.ObjectConcurrencyProtocol, nil
+	return config, err == nil, err
 }

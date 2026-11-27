@@ -234,6 +234,66 @@ func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
 	}
 }
 
+// A change of one of child concurrency and objects per child is checked with
+// the other as the node keeps it: 64 objects per child with the 32 child
+// tasks an older Agent keeps is refused before it is sent, a smaller change
+// goes through, and a current Agent takes either. A change of the child
+// concurrency reaches the tasks' windows on the node at once.
+func TestAOneFieldConcurrencyChangeIsCheckedAgainstTheOtherAsSaved(t *testing.T) {
+	f := newAgentHTTPFixture(t)
+	current := scanSettingTestAgent(t, f, "current")
+	old := "old.example"
+	code, session := f.join(t, f.invite(t, old), "old", agentCredential(t))
+	if code != 200 {
+		t.Fatal("join failed", code)
+	}
+	var sent atomic.Int32
+	serveScanReleaseAgent(t, f, task.Node{ID: session.NodeID, EnrollmentID: session.EnrollmentID}, func(command agenttransport.Command) (any, int) {
+		switch command.Operation {
+		case "node_config":
+			return map[string]any{"advertisedLocalRoots": []string{}, "maxConcurrentChildren": 32, "objectsPerChild": 4, "maxConcurrentScans": 2}, 200
+		case "capabilities":
+			// 4.1.49: scan concurrency, but at most 1024 objects at once.
+			return map[string]any{"scanConcurrencyProtocol": 1}, 200
+		case "node_config_set":
+			sent.Add(1)
+			return map[string]any{"advertisedLocalRoots": []string{}, "maxConcurrentChildren": 32, "objectsPerChild": 8, "maxConcurrentScans": 2}, 200
+		}
+		return map[string]string{"code": "unknown_operation"}, 404
+	})
+	put := func(address string, change map[string]any) (int, map[string]any) {
+		t.Helper()
+		status, _, body, err := localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+address, f.admin, "zh-CN", change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status, body
+	}
+	if status, body := put(old, map[string]any{"objectsPerChild": 64}); status != 409 || body["message"] != "此节点的 Agent 版本较旧，子任务并发与对象并发的乘积不能超过 1024，请先升级" || sent.Load() != 0 {
+		t.Fatalf("older Agent: %d %v, sent %d", status, body, sent.Load())
+	}
+	if status, body := put(old, map[string]any{"objectsPerChild": 8}); status != 200 || sent.Load() != 1 {
+		t.Fatalf("older Agent within its limit: %d %v", status, body)
+	}
+	member, err := f.master.nodeByAddress(current.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.master.tasks.reportSlots(member.ID, time.Now(), &agentservice.ChildExecution{MaxConcurrentChildren: 32, MaxUnfinishedChildren: 16384})
+	if status, body := put(current.address, map[string]any{"objectsPerChild": 64}); status != 200 {
+		t.Fatalf("current Agent: %d %v", status, body)
+	}
+	if status, body := put(current.address, map[string]any{"maxConcurrentChildren": 128}); status != 200 {
+		t.Fatalf("current Agent: %d %v", status, body)
+	}
+	f.master.tasks.mu.Lock()
+	slots := f.master.tasks.slots[member.ID].slots
+	f.master.tasks.mu.Unlock()
+	if slots != 128 {
+		t.Fatal("the tasks' windows on the node did not follow its new child concurrency:", slots)
+	}
+}
+
 // An Agent up to 4.1.46 rejects every node setting with the bare "invalid node
 // setting", including a local storage limit it does not have and a recorded
 // directory it cannot use. The Master names the node as too old for the limit

@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"time"
 
@@ -54,10 +53,8 @@ type Service struct {
 	workers      sync.WaitGroup
 	nodeConfigMu sync.Mutex
 	softwareMu   sync.RWMutex
-	// Scheduler turn state, used only by the scheduler goroutine: the order in
-	// which parent tasks last started a child on this node.
-	startSeq  uint64
-	lastStart map[int64]uint64
+	// sched is the run slot scheduler's state (see schedule.go).
+	sched scheduler
 }
 type Options struct {
 	Updater        softwareupdate.Controller
@@ -70,6 +67,15 @@ type Options struct {
 	// Logf writes service log lines about transfers (see execution.Options)
 	// unless Execution.Logf is set. Nil discards them.
 	Logf func(format string, args ...any)
+	// Tests only: scheduleEvery replaces the scheduler's timer, and a
+	// negative value leaves the scheduler goroutine out, so a test runs its
+	// rounds itself; roundDone hears of the scheduler's rounds (see
+	// scheduler); jobsDatabase wraps the execution database; storeFactory
+	// wraps the engine's storage factory.
+	scheduleEvery time.Duration
+	roundDone     func(ran, idle bool)
+	jobsDatabase  func(execution.Database) execution.Database
+	storeFactory  func(execution.StoreFactory) execution.StoreFactory
 }
 
 func New(store *state.Store, options Options) (*Service, error) {
@@ -105,7 +111,11 @@ func New(store *state.Store, options Options) (*Service, error) {
 	options.Execution.DecorateReader = nodes.Decorator(limits.Decorator)
 	options.Execution.CountTransferred = rates.Add
 	options.Execution.TaskLimits = taskLimits(limits)
-	jobs, err := execution.NewRepository(store, execution.RepositoryOptions{})
+	var jobsDatabase execution.Database = store
+	if options.jobsDatabase != nil {
+		jobsDatabase = options.jobsDatabase(jobsDatabase)
+	}
+	jobs, err := execution.NewRepository(jobsDatabase, execution.RepositoryOptions{})
 	if err != nil {
 		nodes.Close()
 		limits.Close()
@@ -155,7 +165,11 @@ func New(store *state.Store, options Options) (*Service, error) {
 		options.Execution.MaxConcurrentJobs = concurrency.MaxConcurrentChildren
 		options.Execution.WorkersPerJob = concurrency.ObjectsPerChild
 	}
-	engine, err := execution.NewEngine(jobs, mpu.Factory(temporary.Factory(shared.Factory(factory))), options.Execution)
+	engineFactory := mpu.Factory(temporary.Factory(shared.Factory(factory)))
+	if options.storeFactory != nil {
+		engineFactory = options.storeFactory(engineFactory)
+	}
+	engine, err := execution.NewEngine(jobs, engineFactory, options.Execution)
 	if err != nil {
 		temporary.Close()
 		nodes.Close()
@@ -199,8 +213,15 @@ func New(store *state.Store, options Options) (*Service, error) {
 	}
 	s.Comparisons = comparisons
 	s.MPU = mpu
-	s.workers.Add(3)
-	go s.schedule()
+	s.sched.every, s.sched.roundDone = options.scheduleEvery, options.roundDone
+	if s.sched.every == 0 {
+		s.sched.every = 200 * time.Millisecond
+	}
+	if s.sched.every > 0 {
+		s.workers.Add(1)
+		go s.schedule()
+	}
+	s.workers.Add(2)
 	go func() {
 		defer s.workers.Done()
 		mpu.Run(ctx)
@@ -244,187 +265,6 @@ func (s *Service) sweepNamespaces() {
 			_, _ = s.Temporary.SweepNamespaces(s.ctx)
 		}
 	}
-}
-
-func (s *Service) schedule() {
-	defer s.workers.Done()
-	timer := time.NewTicker(200 * time.Millisecond)
-	defer timer.Stop()
-	capacityChanged := s.Engine.CapacityChanged()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-s.wake:
-		case <-capacityChanged:
-			// An attempt ended: retry aborting uploads it could not abort
-			// and remove the staging directories it no longer uses.
-			s.MPU.Kick()
-			select {
-			case s.sweep <- struct{}{}:
-			default:
-			}
-		case <-timer.C:
-		}
-		// Subscribe before admission; an attempt may finish while this batch is
-		// still being started. Replacing this channel after admission loses it.
-		capacityChanged = s.Engine.CapacityChanged()
-		s.softwareMu.RLock()
-		if s.softwareUpdating() {
-			s.softwareMu.RUnlock()
-			continue
-		}
-		active, capacity := s.Engine.Concurrency()
-		if active >= capacity {
-			s.softwareMu.RUnlock()
-			continue
-		}
-		if !s.startFairly() {
-			s.softwareMu.RUnlock()
-			return
-		}
-		s.softwareMu.RUnlock()
-	}
-}
-
-// maxScheduledParents bounds the parent tasks one scheduling pass looks at.
-const maxScheduledParents = 4096
-
-// startFairly fills the free run slots one child at a time, each from the
-// parent task that runs the fewest children on this node; on a tie, from the
-// task that started a child least recently, so tasks take turns even with one
-// slot. Tasks share the node instead of the oldest taking every slot. A
-// parent's own children keep their order. Only the scheduler goroutine calls
-// it. It returns false once the service is closing.
-func (s *Service) startFairly() bool {
-	if s.lastStart == nil {
-		s.lastStart = map[int64]uint64{}
-	}
-	blocked := map[int64]bool{}
-	_, capacity := s.Engine.Concurrency()
-	for round := 0; round < capacity; round++ {
-		if s.ctx.Err() != nil {
-			return false
-		}
-		if active, capacity := s.Engine.Concurrency(); active >= capacity {
-			return true
-		}
-		heads, err := s.readyHeads()
-		if err != nil {
-			return true
-		}
-		running := s.Engine.RunningByParent()
-		s.forgetIdleParents(heads, running)
-		started := false
-		for _, record := range fairOrder(heads, running, s.lastStart, blocked) {
-			if s.startChild(record) || s.startNextOf(record) {
-				s.startSeq++
-				s.lastStart[record.Job.ParentID] = s.startSeq
-				started = true
-				break // Re-rank: this parent now runs one more child.
-			}
-			blocked[record.Job.ParentID] = true
-		}
-		if !started {
-			return true
-		}
-	}
-	return true
-}
-
-// readyHeads reads the first ready child of each parent task.
-func (s *Service) readyHeads() ([]execution.Record, error) {
-	parents, _, err := s.Jobs.ReadyParents(s.ctx, 0, maxScheduledParents)
-	if err != nil {
-		return nil, err
-	}
-	heads := make([]execution.Record, 0, len(parents))
-	for _, parent := range parents {
-		first, err := s.Jobs.ReadyChildren(s.ctx, parent.ParentID, "", 1)
-		if err != nil {
-			return nil, err
-		}
-		heads = append(heads, first...)
-	}
-	return heads, nil
-}
-
-// forgetIdleParents drops the turn record of parents with nothing ready and
-// nothing running on this node.
-func (s *Service) forgetIdleParents(heads []execution.Record, running map[int64]int) {
-	if len(s.lastStart) <= len(heads)+len(running) {
-		return
-	}
-	ready := make(map[int64]bool, len(heads))
-	for _, record := range heads {
-		ready[record.Job.ParentID] = true
-	}
-	for parent := range s.lastStart {
-		if !ready[parent] && running[parent] == 0 {
-			delete(s.lastStart, parent)
-		}
-	}
-}
-
-// fairOrder ranks each parent's first ready child: fewest running children
-// first, then the parent whose last start is oldest (never started first),
-// then the older parent. Parents that could not start are left out.
-func fairOrder(heads []execution.Record, running map[int64]int, lastStart map[int64]uint64, blocked map[int64]bool) []execution.Record {
-	ranked := make([]execution.Record, 0, len(heads))
-	for _, record := range heads {
-		if !blocked[record.Job.ParentID] {
-			ranked = append(ranked, record)
-		}
-	}
-	sort.SliceStable(ranked, func(i, j int) bool {
-		a, b := ranked[i].Job.ParentID, ranked[j].Job.ParentID
-		if running[a] != running[b] {
-			return running[a] < running[b]
-		}
-		if lastStart[a] != lastStart[b] {
-			return lastStart[a] < lastStart[b]
-		}
-		return a < b
-	})
-	return ranked
-}
-
-// startChild starts or recovers one ready child, reporting whether it now
-// runs.
-func (s *Service) startChild(record execution.Record) bool {
-	if s.Leases.AdmissionJob(record.Job) != nil || !s.Shared.Allows(record.Job) {
-		return false
-	}
-	before, _ := s.Engine.Concurrency()
-	var err error
-	if record.Status == execution.Recoverable {
-		err = s.Engine.TryRecover(s.ctx, record.Job.ChildID, record.Job.Generation)
-	} else {
-		err = s.Engine.TryStart(s.ctx, record.Job.ChildID, record.Job.Generation)
-	}
-	if err != nil {
-		return false
-	}
-	after, _ := s.Engine.Concurrency()
-	return after > before
-}
-
-// startNextOf tries the parent's later ready children when its first one
-// cannot start, so one stuck child never holds back its parent.
-func (s *Service) startNextOf(record execution.Record) bool {
-	jobs, err := s.Jobs.Pending(s.ctx, record.Job.ChildID, 16)
-	if err != nil {
-		return false
-	}
-	for _, job := range jobs {
-		if job.Job.ParentID != record.Job.ParentID {
-			return false
-		}
-		if s.startChild(job) {
-			return true
-		}
-	}
-	return false
 }
 
 // These operations commit their own immutable IDs, configuration revisions or

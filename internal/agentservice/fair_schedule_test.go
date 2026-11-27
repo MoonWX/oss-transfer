@@ -2,9 +2,14 @@ package agentservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,107 +19,435 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
 
-func head(parent int64) execution.Record {
-	return execution.Record{Job: execution.Job{ChildID: fmt.Sprintf("%d-1", parent), ParentID: parent}}
+// countingDatabase counts the transactions a scheduling round opens on the
+// execution database, and no others: attempts and background cleanup use the
+// same database meanwhile. onView, when set, runs before each such read.
+type countingDatabase struct {
+	execution.Database
+	views, updates atomic.Int64
+	onView         func()
 }
 
-func parents(records []execution.Record) []int64 {
-	out := make([]int64, len(records))
-	for i, record := range records {
-		out[i] = record.Job.ParentID
+// inRound reports whether the caller runs within a scheduling round.
+func inRound() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".(*Service).scheduleRound") {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
-	return out
 }
 
-// The parent running the fewest children goes first; on a tie, the one that
-// started a child least recently; parents that could not start wait.
-func TestFairOrderRanksByRunningChildrenThenByTurn(t *testing.T) {
-	heads := []execution.Record{head(1), head(2), head(3)}
-	got := parents(fairOrder(heads, map[int64]int{1: 3, 2: 1, 3: 2}, nil, nil))
-	if fmt.Sprint(got) != "[2 3 1]" {
-		t.Fatalf("by running children: %v", got)
+func (c *countingDatabase) View(fn func(*state.Tx) error) error {
+	if inRound() {
+		c.views.Add(1)
+		if c.onView != nil {
+			c.onView()
+		}
 	}
-	got = parents(fairOrder(heads, map[int64]int{}, map[int64]uint64{1: 7, 3: 2}, nil))
-	if fmt.Sprint(got) != "[2 3 1]" {
-		t.Fatalf("by last start: %v", got)
+	return c.Database.View(fn)
+}
+
+func (c *countingDatabase) Update(fn func(*state.Tx) error) error {
+	if inRound() {
+		c.updates.Add(1)
 	}
-	got = parents(fairOrder(heads, map[int64]int{}, nil, map[int64]bool{2: true}))
-	if fmt.Sprint(got) != "[1 3]" {
-		t.Fatalf("without the blocked parent: %v", got)
+	return c.Database.Update(fn)
+}
+
+// heldStores reports each child that opens its storage and holds it there
+// until the test releases that child. fail makes a child's next Open fail.
+type heldStores struct {
+	base   execution.StoreFactory
+	opened chan string
+	mu     sync.Mutex
+	gates  map[string]chan struct{}
+	fail   map[string]bool
+}
+
+func (h *heldStores) gate(child string) chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.gates[child] == nil {
+		h.gates[child] = make(chan struct{})
 	}
+	return h.gates[child]
+}
+
+func (h *heldStores) release(child string) { close(h.gate(child)) }
+
+func (h *heldStores) failNext(child string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.fail[child] = true
+}
+
+func (h *heldStores) Open(ctx context.Context, job execution.Job) (transferstore.Store, transferstore.Store, error) {
+	h.mu.Lock()
+	fail := h.fail[job.ChildID]
+	delete(h.fail, job.ChildID)
+	h.mu.Unlock()
+	if fail {
+		return nil, nil, errors.New("storage is not mounted")
+	}
+	h.opened <- job.ChildID
+	select {
+	case <-h.gate(job.ChildID):
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	return h.base.Open(ctx, job)
+}
+
+type scheduleFixture struct {
+	t        *testing.T
+	ctx      context.Context
+	service  *Service
+	db       *state.Store
+	counts   *countingDatabase
+	stores   *heldStores
+	source   string
+	target   string
+	object   transferstore.Object
+	limits   map[[2]uint64]bool
+	finished chan string
+}
+
+// newScheduleFixture opens an Agent whose children run from one local file,
+// held at Open until the test releases them. With scheduleEvery negative the
+// test runs the scheduler's rounds itself.
+func newScheduleFixture(t *testing.T, slots int, options Options) *scheduleFixture {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	f := &scheduleFixture{t: t, ctx: ctx, source: t.TempDir(), target: t.TempDir(), limits: map[[2]uint64]bool{}, finished: make(chan string, 256)}
+	if err := os.WriteFile(filepath.Join(f.source, "data"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := transferstore.NewLocal(f.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.object, err = store.Stat(ctx, "data")
+	store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.db, err = state.Open(filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.stores = &heldStores{opened: make(chan string, 256), gates: map[string]chan struct{}{}, fail: map[string]bool{}}
+	options.Execution.MaxConcurrentJobs, options.Execution.WorkersPerJob = slots, 1
+	options.jobsDatabase = func(db execution.Database) execution.Database {
+		f.counts = &countingDatabase{Database: db}
+		return f.counts
+	}
+	options.storeFactory = func(base execution.StoreFactory) execution.StoreFactory {
+		f.stores.base = base
+		return f.stores
+	}
+	f.service, err = New(f.db, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		f.stores.mu.Lock()
+		for child, gate := range f.stores.gates {
+			select {
+			case <-gate:
+			default:
+				close(gate)
+			}
+			delete(f.stores.gates, child)
+		}
+		f.stores.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := f.service.Close(closeCtx); err != nil {
+			t.Error(err)
+		}
+		_ = f.db.Close()
+	})
+	return f
+}
+
+func (f *scheduleFixture) accept(parent int64, number int, generation uint64) {
+	f.t.Helper()
+	if !f.limits[[2]uint64{uint64(parent), generation}] {
+		if err := f.service.Limits.ApplyParent(f.ctx, ratelimit.ParentLimit{ParentID: parent, Generation: generation, Revision: generation}); err != nil {
+			f.t.Fatal(err)
+		}
+		f.limits[[2]uint64{uint64(parent), generation}] = true
+	}
+	child := fmt.Sprintf("%d-%d", parent, number)
+	job := execution.Job{ChildID: child, ParentID: parent, Number: number, Generation: generation, Source: execution.Endpoint{Kind: "LOCAL", Root: f.source}, Destination: execution.Endpoint{Kind: "LOCAL", Root: f.target}, ConflictPolicy: "OVERWRITE", DiscoveryComplete: true, Items: []execution.Item{{ID: "data", Source: f.object, DestinationKey: child}}}
+	if _, err := f.service.Engine.Accept(f.ctx, job); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// opened returns the next child that opened its storage.
+func (f *scheduleFixture) opened() string {
+	f.t.Helper()
+	select {
+	case child := <-f.stores.opened:
+		return child
+	case <-f.ctx.Done():
+		f.t.Fatal("no child started")
+		return ""
+	}
+}
+
+// noneOpened checks that no child has opened its storage since the last look.
+func (f *scheduleFixture) noneOpened() {
+	f.t.Helper()
+	select {
+	case child := <-f.stores.opened:
+		f.t.Fatalf("%s started", child)
+	default:
+	}
+}
+
+// finish releases a held child and waits until its attempt has left the
+// engine.
+func (f *scheduleFixture) finish(child string) {
+	f.t.Helper()
+	f.stores.release(child)
+	record, err := f.service.Engine.Wait(f.ctx, child)
+	if err != nil || record.Status != execution.Completed {
+		f.t.Fatalf("%s: %s %v", child, record.Status, err)
+	}
+}
+
+func (f *scheduleFixture) round() bool {
+	f.t.Helper()
+	idle, done := f.service.scheduleRound()
+	if done {
+		f.t.Fatal("the scheduler is closing")
+	}
+	return idle
 }
 
 // With one run slot, a later task with a single child starts as soon as the
 // slot frees, although an earlier task has many children waiting: the two
 // take turns instead of the earlier one running all of its children first.
 func TestTasksTakeTurnsForANodesRunSlots(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	db, err := state.Open(filepath.Join(t.TempDir(), "agent.db"))
-	if err != nil {
-		t.Fatal(err)
+	f := newScheduleFixture(t, 1, Options{scheduleEvery: -1})
+	for number := 1; number <= 40; number++ {
+		f.accept(1, number, 1)
 	}
-	defer db.Close()
-	s, err := New(db, Options{Execution: execution.Options{MaxConcurrentJobs: 1, WorkersPerJob: 1}})
-	if err != nil {
-		t.Fatal(err)
+	f.accept(2, 1, 1)
+	for _, want := range []string{"1-1", "2-1", "1-2", "1-3"} {
+		f.round()
+		if child := f.opened(); child != want {
+			t.Fatalf("%s started where %s should have", child, want)
+		}
+		f.round() // Every slot is taken: nothing more starts.
+		f.noneOpened()
+		f.finish(want)
 	}
-	defer s.Close(context.Background())
-	source, target := t.TempDir(), t.TempDir()
-	if err = os.WriteFile(filepath.Join(source, "data"), []byte("data"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := transferstore.NewLocal(source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	object, err := store.Stat(ctx, "data")
-	store.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for parent := int64(1); parent <= 2; parent++ {
-		if err = s.Limits.ApplyParent(ctx, ratelimit.ParentLimit{ParentID: parent, Generation: 1, Revision: 1}); err != nil {
-			t.Fatal(err)
+}
+
+// Tasks with many children each keep within one running child of each other
+// as run slots free one at a time.
+func TestTasksShareANodesRunSlotsEvenly(t *testing.T) {
+	f := newScheduleFixture(t, 4, Options{scheduleEvery: -1})
+	for parent := int64(1); parent <= 3; parent++ {
+		for number := 1; number <= 12; number++ {
+			f.accept(parent, number, 1)
 		}
 	}
-	accept := func(parent int64, number int) {
-		job := execution.Job{ChildID: fmt.Sprintf("%d-%d", parent, number), ParentID: parent, Number: number, Generation: 1, Source: execution.Endpoint{Kind: "LOCAL", Root: source}, Destination: execution.Endpoint{Kind: "LOCAL", Root: target}, ConflictPolicy: "OVERWRITE", DiscoveryComplete: true, Items: []execution.Item{{ID: "data", Source: object, DestinationKey: fmt.Sprintf("%d-%d", parent, number)}}}
-		if _, err := s.Engine.Accept(ctx, job); err != nil {
-			t.Fatal(err)
+	f.round()
+	var running []string
+	for range 4 {
+		running = append(running, f.opened())
+	}
+	for step := 0; step < 20; step++ {
+		counts := map[byte]int{}
+		for _, child := range running {
+			counts[child[0]]++
+		}
+		low, high := 4, 0
+		for parent := byte('1'); parent <= '3'; parent++ {
+			low, high = min(low, counts[parent]), max(high, counts[parent])
+		}
+		if high-low > 1 {
+			t.Fatalf("step %d: running %v", step, running)
+		}
+		f.finish(running[0])
+		running = running[1:]
+		f.round()
+		running = append(running, f.opened())
+		f.noneOpened()
+	}
+}
+
+// A child whose last attempt has recorded its outcome but not yet left the
+// engine is busy: the round that finds it is not idle, so the attempt's exit
+// starts the next round, and the child runs again without the timer.
+func TestABusyChildStartsWhenItsLastAttemptExits(t *testing.T) {
+	exiting, leave := make(chan string, 8), make(chan struct{})
+	var hold atomic.Bool
+	hold.Store(true)
+	rounds := make(chan bool, 64)
+	f := newScheduleFixture(t, 2, Options{scheduleEvery: time.Hour, roundDone: func(ran, idle bool) {
+		if ran {
+			rounds <- idle
+		}
+	}, Execution: execution.Options{BeforeExit: func(job execution.Job) {
+		if job.ChildID == "1-1" && hold.CompareAndSwap(true, false) {
+			exiting <- job.ChildID
+			<-leave
+		}
+	}}})
+	f.stores.failNext("1-1")
+	f.accept(1, 1, 1)
+	f.service.signal()
+	<-rounds
+	select {
+	case <-exiting:
+	case <-f.ctx.Done():
+		t.Fatal("the failing attempt did not end")
+	}
+	if record, err := f.service.Engine.Get(f.ctx, "1-1"); err != nil || record.Status != execution.Recoverable {
+		t.Fatal(record.Status, err)
+	}
+	f.service.signal()
+	if idle := <-rounds; idle {
+		t.Fatal("a round that found a busy child was idle")
+	}
+	f.noneOpened()
+	close(leave)
+	if child := f.opened(); child != "1-1" {
+		t.Fatal(child)
+	}
+	f.finish("1-1")
+}
+
+// A round reads no child record and writes nothing for tasks it cannot start
+// for the task's sake: one deleted, one stopped, one without its lease.
+func TestTasksHeldBackAsAWholeCostNoChildReads(t *testing.T) {
+	f := newScheduleFixture(t, 2, Options{scheduleEvery: -1})
+	for parent := int64(1); parent <= 3; parent++ {
+		f.accept(parent, 1, 1)
+		f.accept(parent, 2, 1)
+	}
+	if err := f.db.Update(func(tx *state.Tx) error {
+		for parent, fence := range map[int64]execution.ParentFence{1: {ParentID: 1, Generation: 1, Stopped: true, Deleted: true}, 2: {ParentID: 2, Generation: 1, Stopped: true}} {
+			if err := tx.Put("execution_parents", fmt.Sprint(parent), fence); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Leases.Prepare(f.ctx, LeasePrepareRequest{ParentID: 3, Generation: 1, LeaseID: "lease", Sequence: 1, TTLMillis: 60000}); err != nil {
+		t.Fatal(err)
+	}
+	views, updates := f.counts.views.Load(), f.counts.updates.Load()
+	if !f.round() {
+		t.Fatal("a round with nothing it could start was not idle")
+	}
+	if read, written := f.counts.views.Load()-views, f.counts.updates.Load()-updates; read != 1 || written != 0 {
+		t.Fatalf("the round read %d times and wrote %d times", read, written)
+	}
+	f.noneOpened()
+}
+
+// Children of an earlier generation, not readmitted since their task resumed,
+// cost no write and no engine call; the readmitted children behind them start
+// within a few rounds.
+func TestChildrenAwaitingReadmissionAreSkippedWithoutWrites(t *testing.T) {
+	f := newScheduleFixture(t, 1, Options{scheduleEvery: -1})
+	for number := 1; number <= 25; number++ {
+		f.accept(2, number, 1)
+	}
+	if err := f.service.Engine.ResumeParent(f.ctx, 2, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	for number := 21; number <= 25; number++ {
+		f.accept(2, number, 2)
+	}
+	updates := f.counts.updates.Load()
+	for round := 1; round <= (25+7)/8+1; round++ {
+		f.round()
+		switch written := f.counts.updates.Load() - updates; written {
+		case 0:
+			f.noneOpened()
+		case 1:
+			// The one write began the attempt of a readmitted child.
+			if child := f.opened(); child != "2-21" {
+				t.Fatalf("round %d started %s", round, child)
+			}
+			return
+		default:
+			t.Fatalf("round %d wrote %d times", round, written)
 		}
 	}
-	// Hold admission while both tasks' children arrive, the earlier task's first.
-	s.softwareMu.Lock()
-	const earlier = 40
-	for number := 1; number <= earlier; number++ {
-		accept(1, number)
-	}
-	accept(2, 1)
-	s.softwareMu.Unlock()
-	s.signal()
-	started := func(child string) time.Time {
-		for {
-			record, err := s.Engine.Get(ctx, child)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if record.Status == execution.Completed && record.StartedAt != nil {
-				return *record.StartedAt
-			}
-			if record.Status == execution.Failed {
-				t.Fatalf("%s failed: %+v", child, record)
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("%s did not complete: %v", child, ctx.Err())
-			case <-time.After(5 * time.Millisecond):
-			}
+	t.Fatal("the readmitted children did not start")
+}
+
+// The scheduler takes the software update fence for each start alone: an
+// update or backup cleanup can take it between two starts of one round.
+func TestAnUpdateWaitsForOneStartAtMost(t *testing.T) {
+	f := newScheduleFixture(t, 2, Options{scheduleEvery: -1})
+	f.accept(1, 1, 1)
+	f.accept(2, 1, 1)
+	var between atomic.Bool
+	updates := f.counts.updates.Load()
+	f.counts.onView = func() {
+		if f.counts.updates.Load()-updates == 1 && f.service.softwareMu.TryLock() {
+			between.Store(true)
+			f.service.softwareMu.Unlock()
 		}
 	}
-	later := started("2-1")
-	if second := started("1-2"); !later.Before(second) {
-		t.Fatalf("the later task started at %v, after the earlier task's second child at %v", later, second)
+	f.round()
+	f.counts.onView = nil
+	f.opened()
+	f.opened()
+	if !between.Load() {
+		t.Fatal("the software update fence was held between two starts")
 	}
-	started(fmt.Sprintf("1-%d", earlier))
+}
+
+// While every ready task is held back, an attempt that ends starts no round;
+// a signal still does.
+func TestAnIdleSchedulerWaitsForASignal(t *testing.T) {
+	type report struct{ ran, idle bool }
+	rounds := make(chan report, 64)
+	f := newScheduleFixture(t, 2, Options{scheduleEvery: time.Hour, roundDone: func(ran, idle bool) { rounds <- report{ran, idle} }})
+	f.accept(1, 1, 1)
+	f.accept(2, 1, 1)
+	f.accept(2, 2, 1)
+	if _, err := f.service.Leases.Prepare(f.ctx, LeasePrepareRequest{ParentID: 1, Generation: 1, LeaseID: "lease", Sequence: 1, TTLMillis: 60000}); err != nil {
+		t.Fatal(err)
+	}
+	f.service.signal()
+	if got := <-rounds; !got.ran || got.idle {
+		t.Fatalf("%+v", got)
+	}
+	f.opened()
+	f.opened()
+	// The first child to end frees a slot: a round finds only the task
+	// without its lease, and is idle.
+	f.finish("2-1")
+	if got := <-rounds; !got.ran || !got.idle {
+		t.Fatalf("%+v", got)
+	}
+	f.finish("2-2")
+	if got := <-rounds; got.ran {
+		t.Fatal("an ended attempt started a round while the scheduler was idle")
+	}
+	f.service.signal()
+	if got := <-rounds; !got.ran || !got.idle {
+		t.Fatalf("%+v", got)
+	}
+	f.noneOpened()
 }

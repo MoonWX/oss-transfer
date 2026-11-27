@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"strings"
@@ -352,13 +353,24 @@ func (r *Repository) AssignPageAvailable(id int64, generation uint64, batches []
 }
 
 func (r *Repository) AssignPageForScanner(id int64, generation, epoch uint64, batches []Assignment, available map[string]bool) ([]Child, error) {
+	return r.AssignPageWithin(id, generation, epoch, batches, available, nil)
+}
+
+// AssignPageWithin is AssignPageForScanner that places at most room[node] new
+// child tasks on each node: a node without room takes none. A nil room places
+// as before, by the task-wide bound the caller applied.
+func (r *Repository) AssignPageWithin(id int64, generation, epoch uint64, batches []Assignment, available map[string]bool, room map[string]int) ([]Child, error) {
 	if available == nil {
 		available = map[string]bool{}
 	}
-	return r.assignPage(id, generation, epoch, batches, available)
+	return r.assignPage(id, generation, epoch, batches, available, room)
 }
 
-func (r *Repository) assignPage(id int64, generation, epoch uint64, batches []Assignment, available map[string]bool) ([]Child, error) {
+func (r *Repository) assignPage(id int64, generation, epoch uint64, batches []Assignment, available map[string]bool, room ...map[string]int) ([]Child, error) {
+	var left map[string]int
+	if len(room) > 0 && room[0] != nil {
+		left = maps.Clone(room[0])
+	}
 	if len(batches) == 0 || len(batches) > 16 {
 		return nil, errors.New("assignment page must contain 1 to 16 batches")
 	}
@@ -396,9 +408,21 @@ func (r *Repository) assignPage(id int64, generation, epoch uint64, batches []As
 			}
 		}
 		for _, batch := range batches {
-			child, err := assignChild(tx, &p, batch.Number, batch.Objects, batch.Legacy, other, available)
+			placeable := available
+			if left != nil {
+				placeable = map[string]bool{}
+				for node, free := range left {
+					if free > 0 && available[node] {
+						placeable[node] = true
+					}
+				}
+			}
+			child, err := assignChild(tx, &p, batch.Number, batch.Objects, batch.Legacy, other, placeable)
 			if err != nil {
 				return err
+			}
+			if left != nil {
+				left[child.Node.ID]--
 			}
 			if err := retainScanCheckpoint(&p, batch.Checkpoint); err != nil {
 				return err

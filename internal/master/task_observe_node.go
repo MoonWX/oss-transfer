@@ -33,6 +33,7 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 			}
 			var page agentservice.ChildRecordsResponse
 			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			issued := t.now()
 			err := t.server.agentCall(callCtx, nodeSession(group[0].Node), "children_get", false, request, &page)
 			cancel()
 			if batchReadFallback(err) {
@@ -40,6 +41,7 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 			} else if err != nil {
 				return observations, errors.Join(append(problems, err)...)
 			} else {
+				t.reportSlots(group[0].Node.ID, issued, page.Execution)
 				if len(page.Children) == 0 || len(page.Children) > len(group) {
 					return observations, task.ErrConflict
 				}

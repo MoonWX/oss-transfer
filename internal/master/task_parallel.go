@@ -56,6 +56,14 @@ func parallelChildNodes(ctx context.Context, groups [][]task.Child, visit func(i
 // of its children in this delivery: they stay assigned to it, observation
 // delivers them once it has room, and the step notes the wait (noteNoRoom).
 func (t *taskRuntime) deliverChildren(ctx context.Context, p task.Parent, children []task.Child) error {
+	return t.deliverPromised(ctx, p, children, nil)
+}
+
+// deliverPromised is deliverChildren that settles each delivered child task's
+// promise to its node (see task_slots.go): kept once the delivery reached the
+// node or may have, dropped when the node refused it. The caller drops the
+// promises of child tasks it did not get to.
+func (t *taskRuntime) deliverPromised(ctx context.Context, p task.Parent, children []task.Child, promises map[string]*slotPromise) error {
 	pass := t.newRangedPass()
 	return parallelChildNodes(ctx, groupChildrenByNode(children), func(_ int, group []task.Child) error {
 		for _, child := range group {
@@ -66,6 +74,8 @@ func (t *taskRuntime) deliverChildren(ctx context.Context, p task.Parent, childr
 			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err = t.server.agentCall(callCtx, nodeSession(child.Node), "child_accept", true, request, nil)
 			cancel()
+			var answered *AgentError
+			t.settlePromise(promises[child.Job.ChildID], errors.As(err, &answered))
 			if agentQueueFull(err) {
 				t.noteNoRoom(p.ID, child.Node.ID)
 				return nil

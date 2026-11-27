@@ -61,11 +61,15 @@ type taskRuntime struct {
 	// Nodes without room for more of a task's unfinished child tasks, found
 	// in its current step (see task_no_room.go).
 	noRoom map[int64]map[string]bool
+	// What each node last reported of its run slots and unfinished child
+	// tasks, and the deliveries promised to it since (see task_slots.go).
+	slots map[string]*nodeSlots
+	now   func() time.Time
 }
 
 func newTaskRuntime(s *Server) *taskRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &taskRuntime{repo: task.New(s.store), server: s, ctx: ctx, cancel: cancel, active: map[int64]*taskRun{}, sharedProofs: map[int64]string{}, rates: map[int64]taskRateCache{}, observeAfter: map[int64]int{}, stopProgress: map[int64]*stopObservation{}, wake: make(chan struct{}, 1)}
+	t := &taskRuntime{repo: task.New(s.store), server: s, ctx: ctx, cancel: cancel, active: map[int64]*taskRun{}, sharedProofs: map[int64]string{}, rates: map[int64]taskRateCache{}, observeAfter: map[int64]int{}, stopProgress: map[int64]*stopObservation{}, wake: make(chan struct{}, 1), now: time.Now}
 	t.leases = newTaskLeases(t)
 	t.cleanup = newTaskCleanupRuntime(t)
 	return t
@@ -829,7 +833,12 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	}
 	// Keep a bounded amount of queued work in front of Agents. The scanner may
 	// continue writing its manifest on disk while execution applies backpressure.
-	if pendingDispatchCapacity(p) > 0 {
+	if plan := t.planDispatch(p, available, false); plan.capacity == 0 && !scanFinished(p) {
+		// Nodes whose reserve or bound leaves the task no room say so.
+		for _, node := range plan.waiting {
+			t.noteNoRoom(p.ID, node)
+		}
+	} else if plan.capacity > 0 {
 		if err := t.dispatchAvailable(ctx, p, scanControl, available); err != nil {
 			return err
 		}
@@ -855,7 +864,9 @@ func (t *taskRuntime) dispatch(ctx context.Context, p task.Parent, control agent
 func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, control agentservice.ScanRequest, available map[string]bool) error {
 	scanner := nodeSession(p.ScannerNode())
 	control.Number = int64(p.DispatchedThrough)
-	limit := min(16, pendingDispatchCapacity(p))
+	plan := t.planDispatch(p, available, true)
+	defer t.dropUnsent(plan)
+	limit := min(16, plan.capacity)
 	if limit <= 0 {
 		return nil
 	}
@@ -883,7 +894,7 @@ func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, cont
 			available[node.ID] = true
 		}
 	}
-	children, err = t.repo.AssignPageForScanner(p.ID, p.Generation, p.ScannerEpoch(), batches, available)
+	children, err = t.repo.AssignPageWithin(p.ID, p.Generation, p.ScannerEpoch(), batches, available, plan.room)
 	if err != nil {
 		return errors.Join(collectionErr, err)
 	}
@@ -895,7 +906,7 @@ func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, cont
 	}
 	// A node without room keeps its children assigned; observation sends
 	// them once it has room, so the page is still acknowledged.
-	if err := t.deliverChildren(ctx, p, children); err != nil {
+	if err := t.deliverPromised(ctx, p, children, promisesOf(plan, children)); err != nil {
 		return err
 	}
 	var acknowledged discovery.State

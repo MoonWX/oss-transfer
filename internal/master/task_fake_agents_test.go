@@ -25,6 +25,7 @@ type fakeAgents struct {
 	mu      sync.Mutex
 	batches int64
 	acked   int64
+	acks    int
 	records map[string]map[string]execution.Record // node -> child -> record
 	accepts map[string][]string                    // node -> children accepted or refused, in order
 	refuse  func(node string, job execution.Job) bool
@@ -88,6 +89,7 @@ func (a *fakeAgents) answer(node string, command agenttransport.Command) (int, a
 			return 400, map[string]string{"message": err.Error()}
 		}
 		a.acked = max(a.acked, control.Number)
+		a.acks++
 		return 200, discovery.State{Spec: discovery.Spec{ParentID: a.p.ID}, Generation: a.p.Generation, Epoch: a.p.ScannerEpoch(), AckedThrough: a.acked}
 	case "child_accept":
 		var request agentservice.ChildAcceptRequest
@@ -163,4 +165,11 @@ func (a *fakeAgents) ackedThrough() int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.acked
+}
+
+// scanAcks counts the scan acknowledgements the scanner received.
+func (a *fakeAgents) scanAcks() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.acks
 }

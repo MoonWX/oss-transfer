@@ -238,3 +238,54 @@ func TestDispatchPlacesNewChildTasksWithinEachNodesRoom(t *testing.T) {
 		t.Fatal("promised:", promised)
 	}
 }
+
+func TestStepsDispatchAndObserveByTheTasksWindows(t *testing.T) {
+	for windows, want := range map[int]int{0: 1, 64: 1, 65: 2, 128: 2, 512: 8, 2048: 8} {
+		if got := dispatchPagesFor(windows); got != want {
+			t.Errorf("%d: %d pages, want %d", windows, got, want)
+		}
+	}
+	for windows, want := range map[int]int{0: 64, 64: 64, 256: 64, 512: 128, 1024: 256, 4096: 256} {
+		if got := observationsFor(windows); got != want {
+			t.Errorf("%d: %d observations, want %d", windows, got, want)
+		}
+	}
+	runtime, _ := newSlotsRuntime()
+	runtime.reportSlots("a", runtime.now(), report(256, 0))
+	all := map[string]bool{"a": true, "b": true}
+	if got := observationsFor(runtime.observeWindows(slotsTask("BALANCED", 5), all)); got != 128 {
+		t.Fatal("one node with 256 run slots:", got)
+	}
+	if got := observationsFor(runtime.observeWindows(slotsTask("BALANCED", 0, 5), all)); got != 64 {
+		t.Fatal("one node with the default window:", got)
+	}
+	// 512 and 64: nine pages' worth, at most eight.
+	if got := dispatchPagesFor(runtime.dispatchWindows(slotsTask("BALANCED", 0, 0), all)); got != maxDispatchPages {
+		t.Fatal(got)
+	}
+}
+
+// A task on a node with 256 run slots fills it in one step: eight pages, each
+// acknowledged to the scanner on its own; a node with the default window
+// gets one page a step as before.
+func TestAStepDispatchesAPagePer64OfTheTasksWindows(t *testing.T) {
+	for _, test := range []struct {
+		slots       int
+		pages, sent int
+	}{{256, 8, 1 + 7*16}, {32, 1, 1}} {
+		runtime, p, broker := schedulingFixture(t, 1)
+		agents := serveFakeAgents(t, broker, p, 200)
+		if test.slots != 32 {
+			runtime.reportSlots("0", runtime.now(), report(test.slots, 0))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		control := agentservice.ScanRequest{ParentID: p.ID, Generation: p.Generation, Epoch: p.ScannerEpoch()}
+		if err := runtime.dispatchPages(ctx, p, control, map[string]bool{"0": true}); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if agents.scanAcks() != test.pages || len(agents.accepted("0")) != test.sent {
+			t.Fatalf("%d run slots: %d pages, %d child tasks", test.slots, agents.scanAcks(), len(agents.accepted("0")))
+		}
+	}
+}

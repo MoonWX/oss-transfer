@@ -242,3 +242,68 @@ func (t *taskRuntime) dropUnsent(plan dispatchPlan) {
 		}
 	}
 }
+
+// Each step dispatches and observes in proportion to the task's windows, so
+// a task on several nodes, or on nodes with many run slots, refills them and
+// sees their finished child tasks in time: about a quarter of the windows a
+// step. A task on one node with the default window keeps one page of 16
+// batches and 64 observations a step.
+const (
+	maxDispatchPages  = 8
+	minObservations   = 64
+	maxObservations   = 256
+	dispatchTimeFloor = 5 * time.Second
+)
+
+// dispatchPagesFor is how many pages of up to 16 batches a step dispatches
+// for windows summing to windows: one per 64, from 1 to maxDispatchPages.
+func dispatchPagesFor(windows int) int {
+	return min(maxDispatchPages, max(1, (windows+defaultTaskWindow-1)/defaultTaskWindow))
+}
+
+// observationsFor is how many unfinished child tasks a step observes for
+// windows summing to windows: a quarter, from 64 to 256.
+func observationsFor(windows int) int { return min(maxObservations, max(minObservations, windows/4)) }
+
+// windowOf is a task's window on a node, by its report.
+func (t *taskRuntime) windowOf(node string, now time.Time) int {
+	if slots := t.nodeSlotsAt(node, now); slots != nil {
+		return taskWindow(slots.slots)
+	}
+	return defaultTaskWindow
+}
+
+// dispatchWindows sums a task's windows on the available nodes it places new
+// child tasks on.
+func (t *taskRuntime) dispatchWindows(p task.Parent, available map[string]bool) int {
+	nodes := p.PlacementNodes()
+	if p.Spec.DistributionMode != "BALANCED" && len(nodes) > 1 {
+		nodes = nodes[:1]
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now, sum := t.now(), 0
+	for _, node := range nodes {
+		if available == nil || available[node.ID] {
+			sum += t.windowOf(node.ID, now)
+		}
+	}
+	return sum
+}
+
+// observeWindows sums a task's windows on the available nodes that hold its
+// unfinished child tasks.
+func (t *taskRuntime) observeWindows(p task.Parent, available map[string]bool) int {
+	if p.Scheduling == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now, sum := t.now(), 0
+	for _, node := range p.ActiveNodes() {
+		if (available == nil || available[node.ID]) && p.Scheduling.Nodes[node.ID].Children > 0 {
+			sum += t.windowOf(node.ID, now)
+		}
+	}
+	return sum
+}

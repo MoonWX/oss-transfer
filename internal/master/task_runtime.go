@@ -722,7 +722,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	// Observations do not require the scanner. Preserve healthy peers' progress
 	// even when the original scanner is down or a shared-mount check must wait.
 	if p.Status == "RUNNING" {
-		if err := t.observeAvailable(ctx, p, 64, available); err != nil {
+		if err := t.observeAvailable(ctx, p, observationsFor(t.observeWindows(p, available)), available); err != nil {
 			memberErr = errors.Join(memberErr, err)
 		}
 	}
@@ -810,7 +810,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			return err
 		}
 		p.Status = "RUNNING"
-		if err := t.observeAvailable(ctx, p, 64, available); err != nil {
+		if err := t.observeAvailable(ctx, p, observationsFor(t.observeWindows(p, available)), available); err != nil {
 			memberErr = errors.Join(memberErr, err)
 		}
 	}
@@ -839,7 +839,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			t.noteNoRoom(p.ID, node)
 		}
 	} else if plan.capacity > 0 {
-		if err := t.dispatchAvailable(ctx, p, scanControl, available); err != nil {
+		if err := t.dispatchPages(ctx, p, scanControl, available); err != nil {
 			return err
 		}
 		// Work placed on a node whose share was released raises it now,
@@ -862,13 +862,45 @@ func (t *taskRuntime) dispatch(ctx context.Context, p task.Parent, control agent
 }
 
 func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, control agentservice.ScanRequest, available map[string]bool) error {
+	_, err := t.dispatchPage(ctx, p, control, available)
+	return err
+}
+
+// dispatchPages sends up to one page per 64 of the task's windows in a step
+// (dispatchPagesFor), each acknowledged to the scanner on its own. It stops
+// once the room is taken, the scanner has no batch ready, a page fails or
+// the step has less than dispatchTimeFloor left.
+func (t *taskRuntime) dispatchPages(ctx context.Context, p task.Parent, control agentservice.ScanRequest, available map[string]bool) error {
+	pages := dispatchPagesFor(t.dispatchWindows(p, available))
+	for page := 0; page < pages; page++ {
+		if page > 0 {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < dispatchTimeFloor {
+				return nil
+			}
+			current, err := t.repo.Get(p.ID)
+			if err != nil {
+				return err
+			}
+			p = current
+		}
+		sent, err := t.dispatchPage(ctx, p, control, available)
+		if err != nil || sent == 0 {
+			return err
+		}
+	}
+	return nil
+}
+
+// dispatchPage reads one page of up to 16 batches within the task's room,
+// assigns, delivers and acknowledges them, and reports how many it sent.
+func (t *taskRuntime) dispatchPage(ctx context.Context, p task.Parent, control agentservice.ScanRequest, available map[string]bool) (int, error) {
 	scanner := nodeSession(p.ScannerNode())
 	control.Number = int64(p.DispatchedThrough)
 	plan := t.planDispatch(p, available, true)
 	defer t.dropUnsent(plan)
 	limit := min(16, plan.capacity)
 	if limit <= 0 {
-		return nil
+		return 0, nil
 	}
 	if p.DispatchedThrough == 0 {
 		limit = 1 // Start the first transfer without collecting the rest of a page.
@@ -881,7 +913,7 @@ func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, cont
 		collectionErr = ctx.Err()
 	}
 	if len(batches) == 0 {
-		return collectionErr
+		return 0, collectionErr
 	}
 	// Retain the validated prefix even when a slow or unavailable scanner ends
 	// this collection. Otherwise every retry could reread the same prefix and
@@ -896,24 +928,24 @@ func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, cont
 	}
 	children, err = t.repo.AssignPageWithin(p.ID, p.Generation, p.ScannerEpoch(), batches, available, plan.room)
 	if err != nil {
-		return errors.Join(collectionErr, err)
+		return 0, errors.Join(collectionErr, err)
 	}
 	if collectionErr != nil {
-		return collectionErr
+		return 0, collectionErr
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	// A node without room keeps its children assigned; observation sends
 	// them once it has room, so the page is still acknowledged.
 	if err := t.deliverPromised(ctx, p, children, promisesOf(plan, children)); err != nil {
-		return err
+		return 0, err
 	}
 	var acknowledged discovery.State
 	if err := t.server.agentCall(ctx, scanner, "scan_ack", true, control, &acknowledged); err != nil {
-		return err
+		return 0, err
 	}
-	return t.releaseScanPrefix(ctx, p, acknowledged)
+	return len(batches), t.releaseScanPrefix(ctx, p, acknowledged)
 }
 
 func pendingDispatchCapacity(p task.Parent) int {

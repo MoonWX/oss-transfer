@@ -73,6 +73,9 @@ type parentState struct {
 	budget      bucket
 	ctx         context.Context
 	cancel      context.CancelCauseFunc
+	// waits counts this parent's reads waiting for bytes; ownWaits those
+	// whose wait its own share sets rather than the node's.
+	waits, ownWaits int
 }
 
 type Limiter struct {
@@ -417,26 +420,72 @@ func (l *Limiter) reserve(ctx context.Context, id int64, generation uint64, want
 			l.mu.Unlock()
 			return ticket, nil
 		}
+		own := p != l.nodeOnly && p.budget.delay(n) >= l.nodeBudget.delay(n)
+		p.waits++
+		if own {
+			p.ownWaits++
+		}
 		changed := l.changed
 		l.mu.Unlock()
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-		case <-changed:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		case <-yield:
-			timer.Stop()
-			return reservation{}, readorder.ErrPreempted
-		case <-ctx.Done():
-			timer.Stop()
-			return reservation{}, context.Cause(ctx)
+		err = waitReservation(ctx, delay, changed, yield)
+		l.mu.Lock()
+		p.waits--
+		if own {
+			p.ownWaits--
+		}
+		l.mu.Unlock()
+		if err != nil {
+			return reservation{}, err
 		}
 	}
+}
+
+// waitReservation waits out delay, or until the limits change.
+func waitReservation(ctx context.Context, delay time.Duration, changed, yield <-chan struct{}) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-changed:
+	case <-yield:
+		return readorder.ErrPreempted
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	return nil
+}
+
+// SaturatedParents lists the parents that their own limits hold back at now:
+// a read waits for bytes because of the parent's own share, not the node's,
+// or the parent's next LIST, HEAD or PUT request may go only after now. The
+// node bandwidth and request limits, and the automatic slowdown, hold back
+// every parent alike and do not count.
+func (l *Limiter) SaturatedParents(now time.Time) map[int64]bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var saturated map[int64]bool
+	for id, p := range l.parents {
+		if p.limit.Stopped || !p.saturated(now) {
+			continue
+		}
+		if saturated == nil {
+			saturated = map[int64]bool{}
+		}
+		saturated[id] = true
+	}
+	return saturated
+}
+
+func (p *parentState) saturated(now time.Time) bool {
+	if p.ownWaits > 0 {
+		return true
+	}
+	for index, rate := range []float64{p.limit.ListQPS, p.limit.HeadQPS, p.limit.PutQPS} {
+		if rate > 0 && p.requestNext[index].After(now) {
+			return true
+		}
+	}
+	return false
 }
 
 // Short reads refund only the revision that granted the reservation. Refunding

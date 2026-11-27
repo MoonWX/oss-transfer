@@ -36,6 +36,8 @@ type scheduler struct {
 	// roundDone, in tests, hears of each round, and with ran false of each
 	// ended attempt an idle scheduler passed over.
 	roundDone func(ran, idle bool)
+	// saturated, in tests, replaces the tasks their own limits hold back.
+	saturated func() map[int64]bool
 }
 
 type sharedWait struct {
@@ -109,9 +111,12 @@ func (s *Service) schedule() {
 }
 
 // scheduleRound fills the free run slots one child at a time. Each slot goes
-// to the task running the fewest children on this node; on a tie, to the task
-// that started a child least recently, so tasks take turns even with one
-// slot; then to the older task. A task's own children start in number order.
+// to a task that its own bandwidth or request limits do not hold back, if any
+// can take it; among those, to the task running the fewest children on this
+// node; on a tie, to the task that started a child least recently, so tasks
+// take turns even with one slot; then to the older task. A task held back by
+// its own limits still takes a slot no other task can use. A task's own
+// children start in number order.
 // The ranking reads index keys and task fences only; a task stopped, deleted,
 // without its lease, waiting for a shared directory or probing after its
 // children failed without progress (see execution.Engine.ParentHold) is passed
@@ -146,9 +151,10 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	if from == 0 && complete {
 		sch.forget(parents, running)
 	}
+	saturated := s.saturatedParents()
 	ranked := make(rankedParents, 0, len(parents))
 	for _, parent := range parents {
-		ranked = append(ranked, rankedParent{ReadyParent: parent, running: running[parent.ParentID], last: sch.lastStart[parent.ParentID]})
+		ranked = append(ranked, rankedParent{ReadyParent: parent, saturated: saturated[parent.ParentID], running: running[parent.ParentID], last: sch.lastStart[parent.ParentID]})
 	}
 	heap.Init(&ranked)
 	started, busy := false, false
@@ -342,21 +348,34 @@ func (s *Service) sharedVerified(parent int64, wait sharedWait) bool {
 	return true
 }
 
+// saturatedParents lists the tasks their own bandwidth or request limits
+// hold back now (see ratelimit.Limiter.SaturatedParents).
+func (s *Service) saturatedParents() map[int64]bool {
+	if s.sched.saturated != nil {
+		return s.sched.saturated()
+	}
+	return s.Limits.SaturatedParents(time.Now())
+}
+
 // rankedParent is a task competing for a run slot in one round.
 type rankedParent struct {
 	execution.ReadyParent
-	running int
-	last    uint64
+	saturated bool
+	running   int
+	last      uint64
 }
 
-// rankedParents orders tasks for the next run slot: fewest running children
-// first, then the oldest last start (a task that never started one first),
-// then the older task.
+// rankedParents orders tasks for the next run slot: tasks their own limits do
+// not hold back first, then fewest running children, then the oldest last
+// start (a task that never started one first), then the older task.
 type rankedParents []rankedParent
 
 func (r rankedParents) Len() int { return len(r) }
 func (r rankedParents) Less(i, j int) bool {
 	a, b := r[i], r[j]
+	if a.saturated != b.saturated {
+		return !a.saturated
+	}
 	if a.running != b.running {
 		return a.running < b.running
 	}

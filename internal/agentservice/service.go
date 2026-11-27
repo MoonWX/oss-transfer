@@ -69,11 +69,13 @@ type Options struct {
 	Logf func(format string, args ...any)
 	// Tests only: scheduleEvery replaces the scheduler's timer, and a
 	// negative value leaves the scheduler goroutine out, so a test runs its
-	// rounds itself; roundDone hears of the scheduler's rounds (see
-	// scheduler); jobsDatabase wraps the execution database; storeFactory
-	// wraps the engine's storage factory.
+	// rounds itself; roundDone hears of the scheduler's rounds and saturated
+	// replaces the tasks their own limits hold back (see scheduler);
+	// jobsDatabase wraps the execution database; storeFactory wraps the
+	// engine's storage factory.
 	scheduleEvery time.Duration
 	roundDone     func(ran, idle bool)
+	saturated     func() map[int64]bool
 	jobsDatabase  func(execution.Database) execution.Database
 	storeFactory  func(execution.StoreFactory) execution.StoreFactory
 }
@@ -213,7 +215,7 @@ func New(store *state.Store, options Options) (*Service, error) {
 	}
 	s.Comparisons = comparisons
 	s.MPU = mpu
-	s.sched.every, s.sched.roundDone = options.scheduleEvery, options.roundDone
+	s.sched.every, s.sched.roundDone, s.sched.saturated = options.scheduleEvery, options.roundDone, options.saturated
 	if s.sched.every == 0 {
 		s.sched.every = 200 * time.Millisecond
 	}

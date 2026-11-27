@@ -475,3 +475,45 @@ func TestAnIdleSchedulerWaitsForASignal(t *testing.T) {
 	}
 	f.noneOpened()
 }
+
+// A task its own limits hold back yields a freed slot to a task that can use
+// it, and takes the slot when no other task has a ready child.
+func TestATaskHeldBackByItsOwnLimitYieldsRunSlots(t *testing.T) {
+	var saturated sync.Map
+	f := newScheduleFixture(t, 3, Options{scheduleEvery: -1, saturated: func() map[int64]bool {
+		out := map[int64]bool{}
+		saturated.Range(func(key, _ any) bool { out[key.(int64)] = true; return true })
+		return out
+	}})
+	for number := 1; number <= 3; number++ {
+		f.accept(1, number, 1)
+	}
+	f.accept(2, 1, 1)
+	f.accept(2, 2, 1)
+	f.accept(3, 1, 1)
+	f.round()
+	running := map[string]bool{}
+	for range 3 {
+		running[f.opened()] = true
+	}
+	if !running["1-1"] || !running["2-1"] || !running["3-1"] {
+		t.Fatal(running)
+	}
+	// Task 1 and task 2 run one child each, and task 1 started first: the
+	// freed slot would be task 1's turn, but its own limit holds it back.
+	saturated.Store(int64(1), true)
+	f.finish("3-1")
+	f.round()
+	if child := f.opened(); child != "2-2" {
+		t.Fatal(child)
+	}
+	// Task 2 has nothing more ready: the slot goes to task 1 after all.
+	f.finish("2-2")
+	f.round()
+	if child := f.opened(); child != "1-2" {
+		t.Fatal(child)
+	}
+	f.finish("1-1")
+	f.finish("1-2")
+	f.finish("2-1")
+}

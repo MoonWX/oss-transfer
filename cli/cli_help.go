@@ -284,6 +284,7 @@ const cliNodeHelp = `执行节点
 Agent 地址注册后不能直接修改，替换节点需重新加入。
 node network 保留旧版地址配置；新邀请默认使用 CLI 当前连接地址，可用 --master-url 指定 Agent 可访问的地址。
 服务端会检查节点身份、运行任务及主节点限制；未响应节点会明确列出。
+--child-concurrency（1–256，默认 32）和 --object-concurrency（每个子任务的对象并发，1–64，默认 4）立即生效。两者乘积超过 1024 时，版本较旧的 Agent 需先升级，节点的打开文件数上限也要足够。
 --scan-concurrency 设置同时运行的扫描数（1–16，默认 2）；node list 的“扫描”列中，1/2 表示正在运行 1 个扫描、上限为 2。调低后，正在运行的扫描不会中断；运行中的扫描数少于新上限后，才会开始新的扫描。版本较旧的 Agent 扫描并发固定为 2，升级后才能修改。
 移除节点后，保存在该节点上的任务报告（逐个对象的结果）和对象比对结果将无法再获取；需要保留时请先用 task report 和 object export 导出。
 队列与速率原始状态可使用 --json 查看，节点限速请使用 limit list。
@@ -313,6 +314,7 @@ const cliAgentHelp = `Agent 管理
 --master-url 指定 Agent 可访问的 Master 地址；省略时使用 CLI 当前连接地址。
 邀请有效期为 30 分钟，仅可加入一次。在要加入的主机上运行其中一条命令：Linux / macOS / FreeBSD 原生安装命令、Windows PowerShell 命令，或 Docker 命令（也适用于 Docker Desktop）。
 --local-root 使用 Agent 所在系统的绝对路径；配置会替换该节点已有的根目录列表。
+--child-concurrency（1–256，默认 32）和 --object-concurrency（每个子任务的对象并发，1–64，默认 4）立即生效。两者乘积超过 1024 时，版本较旧的 Agent 需先升级，节点的打开文件数上限也要足够。
 --scan-concurrency 设置同时运行的扫描数（1–16，默认 2）。调低后，正在运行的扫描不会中断；运行中的扫描数少于新上限后，才会开始新的扫描。版本较旧的 Agent 扫描并发固定为 2，升级后才能修改。
 移除节点后，保存在该节点上的任务报告（逐个对象的结果）和对象比对结果将无法再获取；需要保留时请先用 task report 和 object export 导出。
 `

@@ -38,3 +38,20 @@ func TestHelpStatesWhatStopKeepsAndWhatPartialMeans(t *testing.T) {
 		}
 	}
 }
+
+// The node and agent help give the concurrency ranges and what a product
+// above 1024 needs, in every language.
+func TestHelpGivesTheConcurrencyRanges(t *testing.T) {
+	for locale, want := range map[string]string{
+		"zh": "--child-concurrency（1–256，默认 32）和 --object-concurrency（每个子任务的对象并发，1–64，默认 4）立即生效。两者乘积超过 1024 时，版本较旧的 Agent 需先升级，节点的打开文件数上限也要足够。",
+		"en": "--child-concurrency (1–256, default 32) and --object-concurrency (objects per child task, 1–64, default 4) take effect at once. A product above 1024 requires an up-to-date Agent and a high enough open-file limit on the node.",
+		"ja": "--child-concurrency（1–256、既定 32）と --object-concurrency（サブタスクごとのオブジェクト並列数、1–64、既定 4）はすぐに反映されます。両者の積が 1024 を超える場合は、古い Agent を先に更新し、ノードのオープンファイル数の上限も十分に確保してください。",
+	} {
+		for _, topic := range []string{"node", "agent"} {
+			code, out, _ := runMockCLI(t, []string{"--lang", locale, "help", topic}, func(http.ResponseWriter, *http.Request) { t.Fatal("network during help") })
+			if code != 0 || !strings.Contains(out, want) {
+				t.Errorf("%s help %s: exit %d\n%s", locale, topic, code, out)
+			}
+		}
+	}
+}

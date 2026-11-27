@@ -655,6 +655,7 @@ Use the Node ID column from node list to select a node in commands. Add nodes wi
 Agent addresses cannot be edited after registration; join again when replacing a node.
 node network retains legacy address settings. New invitations use the current CLI connection address; --master-url sets an address the Agent can reach.
 The server checks identity, active tasks and Master restrictions. Unresponsive nodes are listed.
+--child-concurrency (1–256, default 32) and --object-concurrency (objects per child task, 1–64, default 4) take effect at once. A product above 1024 requires an up-to-date Agent and a high enough open-file limit on the node.
 --scan-concurrency sets how many scans can run at once (1–16, default 2); in the Scans column of node list, 1/2 means that 1 scan is running under a limit of 2. Lowering it does not interrupt running scans; new scans start only once fewer scans than the new limit are running. Agents running an older version keep a fixed scan concurrency of 2 until they are updated.
 Removing a node makes the task reports (per-object results) and object comparison results stored on it unavailable; export them first with task report and object export if you need them.
 Use --json for queue/raw rate data; use limit list for limits.
@@ -681,6 +682,7 @@ Use --json for queue/raw rate data; use limit list for limits.
 登録済み Agent のアドレスは直接変更できません。置き換え時は再参加してください。
 node network は旧版のアドレス設定を保持します。新しい招待は CLI の接続先を使用します。Agent が接続できるアドレスは --master-url で指定できます。
 サーバーが ID、実行中タスク、Master の制約を確認します。応答しないノードも表示します。
+--child-concurrency（1–256、既定 32）と --object-concurrency（サブタスクごとのオブジェクト並列数、1–64、既定 4）はすぐに反映されます。両者の積が 1024 を超える場合は、古い Agent を先に更新し、ノードのオープンファイル数の上限も十分に確保してください。
 --scan-concurrency は同時に実行できるスキャンの数です（1–16、既定値 2）。node list の「スキャン」列の 1/2 は、上限 2 のうち 1 件のスキャンが実行中であることを示します。値を下げても実行中のスキャンは中断されません。実行中のスキャンが新しい上限を下回ってから、新しいスキャンを開始します。古いバージョンの Agent はスキャン並列数が 2 に固定されており、アップグレードするまで変更できません。
 ノードを削除すると、そのノードに保存されているタスクレポート（オブジェクトごとの結果）とオブジェクト比較の結果は取得できなくなります。必要な場合は先に task report と object export でエクスポートしてください。
 キューや速度の生データは --json、上限は limit list で確認できます。
@@ -707,6 +709,7 @@ Usage: oss-transfer-cli agent <subcommand> [arguments]
 --master-url sets the address Agents use to reach Master; it defaults to the current CLI connection address.
 Invitations expire after 30 minutes and can be used once. On the host to add, run one of the commands: the native installer for Linux, macOS or FreeBSD, the Windows PowerShell command, or the Docker command (also for Docker Desktop).
 --local-root uses absolute paths on the Agent OS and replaces the existing root list.
+--child-concurrency (1–256, default 32) and --object-concurrency (objects per child task, 1–64, default 4) take effect at once. A product above 1024 requires an up-to-date Agent and a high enough open-file limit on the node.
 --scan-concurrency sets how many scans can run at once (1–16, default 2). Lowering it does not interrupt running scans; new scans start only once fewer scans than the new limit are running. Agents running an older version keep a fixed scan concurrency of 2 until they are updated.
 Removing a node makes the task reports (per-object results) and object comparison results stored on it unavailable; export them first with task report and object export if you need them.
 `, `Agent 管理
@@ -731,6 +734,7 @@ Removing a node makes the task reports (per-object results) and object compariso
 --master-url は Agent が接続する Master の URL です。省略時は CLI の接続先を使用します。
 招待の有効期限は 30 分で、1 回のみ使用できます。追加するホストで、Linux / macOS / FreeBSD のネイティブインストールコマンド、Windows PowerShell コマンド、Docker コマンド（Docker Desktop でも可）のいずれかを実行してください。
 --local-root は Agent の OS 上の絶対パスです。既存のルート一覧を置き換えます。
+--child-concurrency（1–256、既定 32）と --object-concurrency（サブタスクごとのオブジェクト並列数、1–64、既定 4）はすぐに反映されます。両者の積が 1024 を超える場合は、古い Agent を先に更新し、ノードのオープンファイル数の上限も十分に確保してください。
 --scan-concurrency は同時に実行できるスキャンの数です（1–16、既定値 2）。値を下げても実行中のスキャンは中断されません。実行中のスキャンが新しい上限を下回ってから、新しいスキャンを開始します。古いバージョンの Agent はスキャン並列数が 2 に固定されており、アップグレードするまで変更できません。
 ノードを削除すると、そのノードに保存されているタスクレポート（オブジェクトごとの結果）とオブジェクト比較の結果は取得できなくなります。必要な場合は先に task report と object export でエクスポートしてください。
 `},

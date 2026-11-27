@@ -18,6 +18,14 @@ const (
 	localCopyBuffer             = 256 << 10
 )
 
+// localCopyBufferFor is the buffer a streamed write of size bytes copies
+// through: the object's size, from 4 KiB to localCopyBuffer. Thousands of
+// small objects moving at once no longer hold localCopyBuffer each, memory
+// that no upload budget counts.
+func localCopyBufferFor(size int64) int {
+	return int(min(localCopyBuffer, max(4<<10, size)))
+}
+
 // LocalRangedOptions controls ranged writes, which fetch a large object
 // through WriteOptions.Ranges in concurrent byte ranges instead of one
 // stream. The file itself is always written sequentially, in offset order.

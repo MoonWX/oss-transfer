@@ -513,7 +513,7 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, err
 		}
 	} else {
-		written, err := io.CopyBuffer(s.pacedWriter(ctx, sink), io.LimitReader(reader, options.Size), make([]byte, localCopyBuffer))
+		written, err := io.CopyBuffer(s.pacedWriter(ctx, sink), io.LimitReader(reader, options.Size), make([]byte, localCopyBufferFor(options.Size)))
 		if err != nil {
 			return result, err
 		}

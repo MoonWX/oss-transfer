@@ -309,7 +309,7 @@ func (s *Service) startFairly() bool {
 		if active, capacity := s.Engine.Concurrency(); active >= capacity {
 			return true
 		}
-		heads, err := s.Jobs.ReadyHeads(s.ctx, maxScheduledParents)
+		heads, err := s.readyHeads()
 		if err != nil {
 			return true
 		}
@@ -330,6 +330,23 @@ func (s *Service) startFairly() bool {
 		}
 	}
 	return true
+}
+
+// readyHeads reads the first ready child of each parent task.
+func (s *Service) readyHeads() ([]execution.Record, error) {
+	parents, _, err := s.Jobs.ReadyParents(s.ctx, 0, maxScheduledParents)
+	if err != nil {
+		return nil, err
+	}
+	heads := make([]execution.Record, 0, len(parents))
+	for _, parent := range parents {
+		first, err := s.Jobs.ReadyChildren(s.ctx, parent.ParentID, "", 1)
+		if err != nil {
+			return nil, err
+		}
+		heads = append(heads, first...)
+	}
+	return heads, nil
 }
 
 // forgetIdleParents drops the turn record of parents with nothing ready and

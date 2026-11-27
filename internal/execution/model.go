@@ -241,6 +241,10 @@ type Options struct {
 	// start and end with its counts, and its first failed objects (at most
 	// LoggedObjectFailures per attempt, then a count). Nil discards them.
 	Logf func(format string, args ...any)
+	// BeforeExit, when set, runs after an attempt has recorded its outcome
+	// and before it leaves the engine and frees its run slot. Tests use it
+	// to hold an attempt in between.
+	BeforeExit func(Job)
 }
 
 // LoggedObjectFailures bounds the object failures one child task attempt

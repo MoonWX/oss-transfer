@@ -229,6 +229,55 @@ func (e *Engine) start(ctx context.Context, child string, generation uint64, res
 	if err != nil {
 		return err
 	}
+	e.launch(record, parentCtx)
+	return nil
+}
+
+// TryStartChild starts a scheduler's ready child without waiting: a
+// recoverable child as TryRecover does, any other as TryStart does. It reads
+// the child's record once, in the transaction that begins the attempt.
+// started reports that this call began an attempt. busy reports that the
+// child's previous attempt has not left the engine yet, though it may have
+// recorded its outcome already: the child can start once that attempt exits,
+// which CapacityChanged announces. ErrCapacity means every run slot is taken.
+// A child that runs already, or has finished, is neither started nor busy.
+func (e *Engine) TryStartChild(ctx context.Context, child string, generation uint64, recoverable bool) (started, busy bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return false, false, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	if e.active[child] != nil {
+		record, err := e.repo.Get(ctx, child)
+		if err != nil {
+			return false, false, err
+		}
+		return false, record.Status != Running, nil
+	}
+	if len(e.active) >= e.opts.MaxConcurrentJobs {
+		return false, false, ErrCapacity
+	}
+	var parentCtx context.Context
+	record, err := e.repo.beginScheduled(ctx, child, generation, recoverable, func(job Job) (err error) {
+		parentCtx, err = e.jobContext(job)
+		return err
+	})
+	if errors.Is(err, errFinished) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	e.launch(record, parentCtx)
+	return true, false, nil
+}
+
+// launch runs an attempt that begin has recorded. The caller holds e.mu.
+func (e *Engine) launch(record Record, parentCtx context.Context) {
+	child, generation := record.Job.ChildID, record.Job.Generation
 	// The attempt ends with its lease, for the lease's reason.
 	// The lease's callback uses cancelIO, never cancel, which is assigned
 	// after the callback may already run.
@@ -249,7 +298,6 @@ func (e *Engine) start(ctx context.Context, child string, generation uint64, res
 	e.active[child] = attempt
 	e.lifetimes.Store(child, attempt)
 	go e.runAttempt(ioCtx, record, attempt)
-	return nil
 }
 
 // logf writes a service log line when the engine has a log.
@@ -305,6 +353,9 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 			_, _ = e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, fmt.Errorf("persist object results: %w", finishErr))
 		}
 		attempt.cancel(nil)
+		if e.opts.BeforeExit != nil {
+			e.opts.BeforeExit(record.Job)
+		}
 		e.lifetimes.Delete(record.Job.ChildID)
 		e.mu.Lock()
 		delete(e.active, record.Job.ChildID)

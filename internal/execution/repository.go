@@ -264,53 +264,6 @@ func runnable(r Record) bool {
 	return r.Status == Recoverable || (r.Status == Waiting && (r.Job.DiscoveryComplete || r.Counters.Succeeded+r.Counters.Skipped+r.Counters.Failed < r.Counters.Total))
 }
 
-// ReadyHeads returns the first runnable child of each parent task, in parent
-// order, for at most limit parents. A parent's children keep their order; the
-// scheduler chooses among parents.
-func (r *Repository) ReadyHeads(ctx context.Context, limit int) ([]Record, error) {
-	if limit < 1 {
-		return nil, errors.New("ready head limit must be positive")
-	}
-	var out []Record
-	err := r.db.View(func(tx *state.Tx) error {
-		after := ""
-		for len(out) < limit {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			next := ""
-			err := tx.Scan(readyBucket, "", after, 1, func(key string, raw json.RawMessage) error {
-				var child string
-				if err := json.Unmarshal(raw, &child); err != nil {
-					return err
-				}
-				job, err := load(tx, child)
-				if err != nil {
-					return err
-				}
-				if !runnable(job) {
-					return errors.New("inconsistent execution ready index")
-				}
-				out = append(out, job)
-				parent, _, _ := strings.Cut(key, "/")
-				// Past every child number of this parent: the next key is the
-				// next parent's first ready child.
-				next = parent + "/99999999999999999999"
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if next == "" {
-				return nil
-			}
-			after = next
-		}
-		return nil
-	})
-	return out, err
-}
-
 // Pending visits only runnable records through an index updated in the same
 // transaction as each job. Completed history and stopped jobs are never scanned.
 func (r *Repository) Pending(ctx context.Context, after string, limit int) ([]Record, error) {
@@ -588,6 +541,49 @@ func (r *Repository) begin(ctx context.Context, child string, generation uint64,
 			}
 			recount(j)
 		}
+		return nil
+	})
+}
+
+// errFinished ends a scheduled start of a child that has finished meanwhile.
+var errFinished = errors.New("child has finished")
+
+// beginScheduled is begin for a scheduler's start of a ready child, which it
+// read at generation: a recoverable child as TryRecover begins it, any other
+// as TryStart does. It checks the child in the same transaction, admits its
+// job with admit, and returns errFinished for a child that has finished.
+func (r *Repository) beginScheduled(ctx context.Context, child string, generation uint64, recoverable bool, admit func(Job) error) (Record, error) {
+	return r.mutate(ctx, child, func(tx *state.Tx, j *Record) error {
+		if j.ReleasedAssignment != nil {
+			return ErrAssignment
+		}
+		if j.Job.Generation != generation {
+			return ErrGeneration
+		}
+		if recoverable && j.Status != Recoverable {
+			return ErrNotRecoverable
+		}
+		if j.Status == Deleted {
+			return ErrDeleted
+		}
+		if terminal(j.Status) {
+			return errFinished
+		}
+		if err := checkParent(tx, j.Job.ParentID, generation); err != nil {
+			return err
+		}
+		switch j.Status {
+		case Running:
+			return ErrRunning
+		case Stopped:
+			return ErrStopped
+		}
+		if err := admit(j.Job); err != nil {
+			return err
+		}
+		j.Attempt++
+		j.Status = Running
+		j.Error = ""
 		return nil
 	})
 }

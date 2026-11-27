@@ -130,13 +130,33 @@ func (r *Repository) ReadyChildren(ctx context.Context, parentID int64, after st
 	return out, err
 }
 
+// Loads is what this node holds: its unfinished child tasks of every task
+// against their bound, and the listed parents' queued and running children.
+type Loads struct {
+	Unfinished, MaxUnfinished int64
+	Parents                   map[int64]ParentLoad
+}
+
 // ParentLoads counts each listed parent's ready and running children on this
 // node in one read transaction, from index keys alone.
 func (r *Repository) ParentLoads(ctx context.Context, parentIDs []int64) (map[int64]ParentLoad, error) {
-	loads := make(map[int64]ParentLoad, len(parentIDs))
+	loads, err := r.Loads(ctx, parentIDs)
+	return loads.Parents, err
+}
+
+// Loads reads the node's unfinished child tasks and each listed parent's
+// queued and running children in one read transaction, from the admission
+// counter and index keys alone.
+func (r *Repository) Loads(ctx context.Context, parentIDs []int64) (Loads, error) {
+	loads := Loads{MaxUnfinished: r.maxPending, Parents: make(map[int64]ParentLoad, len(parentIDs))}
 	err := r.db.View(func(tx *state.Tx) error {
+		var current usage
+		if _, err := tx.Get(metaBucket, "usage", &current); err != nil {
+			return err
+		}
+		loads.Unfinished = current.Pending
 		for _, id := range parentIDs {
-			if _, counted := loads[id]; counted || id < 1 {
+			if _, counted := loads.Parents[id]; counted || id < 1 {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
@@ -155,7 +175,7 @@ func (r *Repository) ParentLoads(ctx context.Context, parentIDs []int64) (map[in
 					return err
 				}
 			}
-			loads[id] = load
+			loads.Parents[id] = load
 		}
 		return nil
 	})

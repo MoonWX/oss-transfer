@@ -79,7 +79,7 @@ func TestAgentJDOSSProtocolSelectionPreservesAdmissionAndSharedPools(t *testing.
 		t.Fatal(err)
 	}
 	factory := &storageconfig.Factory{HTTPClient: &http.Client{Transport: pool, Timeout: 5 * time.Second}}
-	configureNodeFactory(factory, nodes)
+	configureNodeFactory(factory, nodes, 2048)
 	ctx := nodecontrol.WithRequestContext(context.Background(), nodecontrol.RequestContext{TaskID: 7, Generation: 1})
 	var store *transferstore.S3
 	var jdStore *transferstore.S3

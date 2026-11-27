@@ -203,8 +203,9 @@ func TestNodeHTTPSettingsReachEachAgentAndSurviveRestart(t *testing.T) {
 	}
 }
 
-// A current Agent takes up to 256 x 64 concurrent objects; an older one is
-// refused before the change is sent, with a reason that says to upgrade it.
+// A current Agent takes more than 1024 concurrent objects, within its
+// open-file limit; an older one is refused before the change is sent, with a
+// reason that says to upgrade it.
 func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
 	f := newAgentHTTPFixture(t)
 	current := scanSettingTestAgent(t, f, "current")
@@ -220,7 +221,9 @@ func TestObjectConcurrencyAboveTheOldLimitNeedsACurrentAgent(t *testing.T) {
 		}
 		return map[string]string{"code": "unknown_operation"}, 404
 	})
-	change := map[string]any{"maxConcurrentChildren": 256, "objectsPerChild": 64}
+	// 1088 objects need 7552 descriptors, well within the open-file limit
+	// Go raises a test process to.
+	change := map[string]any{"maxConcurrentChildren": 64, "objectsPerChild": 17}
 	status, _, body, err := localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+current.address, f.admin, "zh-CN", change)
 	if err != nil || status != 200 {
 		t.Fatalf("current Agent: %d %v %v", status, body, err)
@@ -280,17 +283,60 @@ func TestAOneFieldConcurrencyChangeIsCheckedAgainstTheOtherAsSaved(t *testing.T)
 		t.Fatal(err)
 	}
 	f.master.tasks.reportSlots(member.ID, time.Now(), &agentservice.ChildExecution{MaxConcurrentChildren: 32, MaxUnfinishedChildren: 16384})
-	if status, body := put(current.address, map[string]any{"objectsPerChild": 64}); status != 200 {
+	// 32 × 33 and 40 × 33 need fewer than 9000 descriptors.
+	if status, body := put(current.address, map[string]any{"objectsPerChild": 33}); status != 200 {
 		t.Fatalf("current Agent: %d %v", status, body)
 	}
-	if status, body := put(current.address, map[string]any{"maxConcurrentChildren": 128}); status != 200 {
+	if status, body := put(current.address, map[string]any{"maxConcurrentChildren": 40}); status != 200 {
 		t.Fatalf("current Agent: %d %v", status, body)
 	}
 	f.master.tasks.mu.Lock()
 	slots := f.master.tasks.slots[member.ID].slots
 	f.master.tasks.mu.Unlock()
-	if slots != 128 {
+	if slots != 40 {
 		t.Fatal("the tasks' windows on the node did not follow its new child concurrency:", slots)
+	}
+}
+
+// A node whose open-file limit allows fewer objects at once than a setting
+// asks for is refused before the change is sent, with the number it allows
+// in the user's language; the Agent's own refusal is translated too.
+func TestObjectConcurrencyAboveTheOpenFileLimitIsRefused(t *testing.T) {
+	f := newAgentHTTPFixture(t)
+	address := "limited.example"
+	code, session := f.join(t, f.invite(t, address), "limited", agentCredential(t))
+	if code != 200 {
+		t.Fatal("join failed", code)
+	}
+	var sent atomic.Int32
+	serveScanReleaseAgent(t, f, task.Node{ID: session.NodeID, EnrollmentID: session.EnrollmentID}, func(command agenttransport.Command) (any, int) {
+		switch command.Operation {
+		case "node_config":
+			return map[string]any{"maxConcurrentChildren": 32, "objectsPerChild": 4}, 200
+		case "capabilities":
+			return map[string]any{"scanConcurrencyProtocol": 1, "objectConcurrencyProtocol": 1, "maxConcurrentObjects": 2048}, 200
+		case "node_config_set":
+			sent.Add(1)
+			return map[string]string{"code": "invalid_request", "message": nodecontrol.ErrOpenFiles.Error()}, 400
+		}
+		return map[string]string{"code": "unknown_operation"}, 404
+	})
+	for language, want := range map[string]string{
+		"zh-CN": "此节点的打开文件数上限最多支持 2048 个对象同时传输，请先调高该上限",
+		"en-US": "This node's open-file limit supports at most 2048 concurrent objects; raise the limit first",
+		"ja-JP": "このノードのオープンファイル数の上限では、同時に転送できるオブジェクトは最大 2048 個です。先に上限を引き上げてください",
+	} {
+		status, _, body, err := localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+address, f.admin, language, map[string]any{"maxConcurrentChildren": 256, "objectsPerChild": 64})
+		if err != nil || status != 409 || body["message"] != want {
+			t.Fatalf("%s: %d %v %v", language, status, body, err)
+		}
+	}
+	if sent.Load() != 0 {
+		t.Fatal("a refused change was sent")
+	}
+	status, _, body, err := localizedRequest(f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+address, f.admin, "zh-CN", map[string]any{"maxConcurrentChildren": 64, "objectsPerChild": 32})
+	if err != nil || status != 400 || body["message"] != "节点设置无效：此节点的打开文件数上限不足以支持这么多对象同时传输" {
+		t.Fatalf("the Agent's refusal: %d %v %v", status, body, err)
 	}
 }
 

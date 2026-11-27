@@ -55,6 +55,9 @@ type Service struct {
 	softwareMu   sync.RWMutex
 	// sched is the run slot scheduler's state (see schedule.go).
 	sched scheduler
+	// maxObjects is how many objects the node's open-file limit lets move
+	// at once (nodecontrol.AllowedObjects); 0 on a system without one.
+	maxObjects int
 }
 type Options struct {
 	Updater        softwareupdate.Controller
@@ -78,6 +81,8 @@ type Options struct {
 	saturated     func() map[int64]bool
 	jobsDatabase  func(execution.Database) execution.Database
 	storeFactory  func(execution.StoreFactory) execution.StoreFactory
+	// openFiles replaces the node's open-file limit in tests.
+	openFiles func() uint64
 }
 
 func New(store *state.Store, options Options) (*Service, error) {
@@ -103,12 +108,21 @@ func New(store *state.Store, options Options) (*Service, error) {
 	if options.NodeControl.Logf == nil {
 		options.NodeControl.Logf = options.Logf
 	}
+	if options.openFiles == nil {
+		options.openFiles = nodecontrol.OpenFileLimit
+	}
+	files := options.openFiles()
+	allowed, maxObjects := nodecontrol.AllowedObjects(files), 0
+	if files > 0 {
+		maxObjects = allowed
+		options.NodeControl.MaxConcurrentObjects = allowed
+	}
 	nodes, err := nodecontrol.New(store, limits, options.NodeControl)
 	if err != nil {
 		limits.Close()
 		return nil, err
 	}
-	configureNodeFactory(factory, nodes)
+	configureNodeFactory(factory, nodes, nodecontrol.IdleConnections(allowed))
 	rates := NewTaskRates()
 	options.Execution.DecorateReader = nodes.Decorator(limits.Decorator)
 	options.Execution.CountTransferred = rates.Add
@@ -164,8 +178,17 @@ func New(store *state.Store, options Options) (*Service, error) {
 	options.Execution.ParentContext = leases.ParentContext
 	options.Execution.JobContext = leases.JobContext
 	if concurrency, saved := nodes.SavedConcurrency(); saved {
-		options.Execution.MaxConcurrentJobs = concurrency.MaxConcurrentChildren
-		options.Execution.WorkersPerJob = concurrency.ObjectsPerChild
+		// A node moved under a lower open-file limit, such as into another
+		// container, runs what its limit allows rather than failing later
+		// with too many open files and losing its Master connection.
+		effective, reduced := nodecontrol.EffectiveConcurrency(concurrency, max(nodecontrol.LegacyObjectLimit, maxObjects))
+		if reduced && options.Logf != nil {
+			options.Logf("Warning: the saved concurrency of %d child tasks × %d objects needs more open files than this node's limit of %d; running %d × %d until the limit is raised or the setting lowered", concurrency.MaxConcurrentChildren, concurrency.ObjectsPerChild, files, effective.MaxConcurrentChildren, effective.ObjectsPerChild)
+		} else if product := effective.MaxConcurrentChildren * effective.ObjectsPerChild; files > 0 && product > maxObjects && options.Logf != nil {
+			options.Logf("Warning: this node's open-file limit of %d allows %d objects at once, fewer than the %d its concurrency sets; raise the limit (LimitNOFILE, or the container's nofile ulimit)", files, maxObjects, product)
+		}
+		options.Execution.MaxConcurrentJobs = effective.MaxConcurrentChildren
+		options.Execution.WorkersPerJob = effective.ObjectsPerChild
 	}
 	engineFactory := mpu.Factory(temporary.Factory(shared.Factory(factory)))
 	if options.storeFactory != nil {
@@ -190,7 +213,7 @@ func New(store *state.Store, options Options) (*Service, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{store: store, Inventory: inventory.New(store), Rates: rates, Nodes: nodes, Configs: configs, Factory: factory, Jobs: jobs, Engine: engine, Scanner: scanner, Limits: limits, Shared: shared, Temporary: temporary, TempRecovery: recovery, MPURecovery: mpuRecovery, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), sweep: make(chan struct{}, 1)}
+	s := &Service{store: store, Inventory: inventory.New(store), Rates: rates, Nodes: nodes, Configs: configs, Factory: factory, Jobs: jobs, Engine: engine, Scanner: scanner, Limits: limits, Shared: shared, Temporary: temporary, TempRecovery: recovery, MPURecovery: mpuRecovery, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), sweep: make(chan struct{}, 1), maxObjects: maxObjects}
 	s.Leases = leases
 	leases.quiesce = func(ctx context.Context, parentID int64, cause error) error {
 		return errors.Join(engine.QuiesceParent(ctx, parentID, cause), scanner.QuiesceParent(ctx, parentID))

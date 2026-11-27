@@ -27,15 +27,19 @@ import (
 func TestAgentHTTPPoolHonorsCustomClient(t *testing.T) {
 	custom := &http.Client{Timeout: 7 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	factory := &storageconfig.Factory{HTTPClient: custom}
-	configureNodeFactory(factory, nil)
+	configureNodeFactory(factory, nil, 2048)
 	if factory.HTTPClient != custom || factory.HTTPClient.Timeout != 7*time.Second {
 		t.Fatal("custom client replaced")
 	}
-	factory = &storageconfig.Factory{}
-	configureNodeFactory(factory, nil)
-	pool, ok := factory.HTTPClient.Transport.(*http.Transport)
-	if !ok || pool == http.DefaultTransport || pool.MaxIdleConnsPerHost != 1024 || pool.MaxIdleConns != 2048 {
-		t.Fatal("missing bounded shared idle pool")
+	// The shared idle pool keeps two connections per object the node's
+	// open-file limit lets move at once, from 2048 to 32768.
+	for files, idle := range map[uint64]int{1048576: 32768, 524287: 32768, 92160: 30378, 65535: 21502, 4095: 2048, 0: 32768} {
+		factory = &storageconfig.Factory{}
+		configureNodeFactory(factory, nil, nodecontrol.IdleConnections(nodecontrol.AllowedObjects(files)))
+		pool, ok := factory.HTTPClient.Transport.(*http.Transport)
+		if !ok || pool == http.DefaultTransport || pool.MaxIdleConnsPerHost != idle || pool.MaxIdleConns != idle {
+			t.Fatalf("an open-file limit of %d: idle pool %d per host, %d in all", files, pool.MaxIdleConnsPerHost, pool.MaxIdleConns)
+		}
 	}
 }
 
@@ -101,7 +105,7 @@ func TestAgentHTTPPoolPerformance(t *testing.T) {
 			if mode == "old_idle_2" {
 				factory.HTTPClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 			}
-			configureNodeFactory(factory, nodes)
+			configureNodeFactory(factory, nodes, 2048)
 			pool := factory.HTTPClient.Transport.(*http.Transport)
 			pool.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // local fixture certificate
 			defer pool.CloseIdleConnections()

@@ -463,6 +463,10 @@ func (s *Service) LeaseCapabilities() map[string]any {
 		"scanProtocol": discovery.ScanProtocol}
 	capabilities["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
 	capabilities["objectConcurrencyProtocol"] = ObjectConcurrencyProtocol
+	if s.maxObjects > 0 {
+		// Above 1024, objects at once within the node's open-file limit.
+		capabilities["maxConcurrentObjects"] = s.maxObjects
+	}
 	if s.Comparisons != nil {
 		capabilities["comparisonProtocol"] = comparison.Protocol
 	}

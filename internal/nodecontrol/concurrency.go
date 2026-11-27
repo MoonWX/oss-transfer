@@ -81,6 +81,10 @@ func (c *Controller) UpdateConfig(ctx context.Context, change ConfigChange) (Con
 		if err := ValidateConcurrency(value.MaxConcurrentChildren, value.ObjectsPerChild); err != nil {
 			return Config{}, err
 		}
+		// Up to the limit of earlier Agents every setting stays allowed.
+		if product := value.MaxConcurrentChildren * value.ObjectsPerChild; product > LegacyObjectLimit && c.options.MaxConcurrentObjects > 0 && product > c.options.MaxConcurrentObjects {
+			return Config{}, ErrOpenFiles
+		}
 		next.Concurrency = &value
 	}
 	if change.MaxConcurrentScans != nil {

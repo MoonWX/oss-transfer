@@ -21,6 +21,9 @@ const (
 type settingCapabilities struct {
 	ScanConcurrencyProtocol   int `json:"scanConcurrencyProtocol"`
 	ObjectConcurrencyProtocol int `json:"objectConcurrencyProtocol"`
+	// MaxConcurrentObjects is how many objects the node's open-file limit
+	// lets move at once, when it has such a limit.
+	MaxConcurrentObjects int `json:"maxConcurrentObjects"`
 }
 
 // nodeSettingCapabilities asks a node's Agent once what it takes. An Agent
@@ -42,6 +45,8 @@ func (s *Server) nodeSettingCapabilities(ctx context.Context, member cluster.Mem
 const (
 	legacyObjectConcurrencyLimit        = 1024
 	objectConcurrencyUnsupportedMessage = "This node's Agent is too old for more than 1024 concurrent objects; update it first"
+	// Localized as a template, then given the number.
+	objectConcurrencyOpenFilesMessage = "This node's open-file limit supports at most %d concurrent objects; raise the limit first"
 )
 
 // savedConcurrency reads the child concurrency and objects per child a node

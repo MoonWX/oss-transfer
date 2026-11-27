@@ -3,6 +3,7 @@ package master
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -260,6 +261,10 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		}
 		if checkProduct && product > legacyObjectConcurrencyLimit && caps.ObjectConcurrencyProtocol < agentservice.ObjectConcurrencyProtocol {
 			fail(w, 409, objectConcurrencyUnsupportedMessage)
+			return
+		}
+		if checkProduct && product > legacyObjectConcurrencyLimit && caps.MaxConcurrentObjects > 0 && product > caps.MaxConcurrentObjects {
+			fail(w, 409, fmt.Sprintf(localize(w, objectConcurrencyOpenFilesMessage), caps.MaxConcurrentObjects))
 			return
 		}
 	}

@@ -213,6 +213,35 @@ test("out-of-range concurrency stays in the editor without submitting", async ({
   expect(state.writes).toEqual([]);
 });
 
+test("a concurrency the node refuses keeps the editor open with the reason", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  const reason =
+    "此节点的打开文件数上限最多支持 2048 个对象同时传输，请先调高该上限";
+  await page.route("**/api/master/nodes/storage-node", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    state.writes.push(route.request().postDataJSON());
+    await route.fulfill({
+      status: 409,
+      json: { success: false, message: reason },
+    });
+  });
+  await page.goto("/nodes");
+  await page.getByRole("button", { name: "编辑节点", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑节点", exact: true });
+  await dialog
+    .getByRole("spinbutton", { name: "子任务并发", exact: true })
+    .fill("256");
+  await dialog
+    .getByRole("spinbutton", { name: "每个子任务的对象并发", exact: true })
+    .fill("64");
+  await dialog.getByRole("button", { name: "保存节点", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(reason);
+  await expect(dialog).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+});
+
 const scanHelp =
   "同时运行的扫描数，1–16，默认 2。每个对象存储扫描同一时间有一个 LIST 请求在途，所有扫描共用节点的 LIST 上限；每个清单扫描最多同时发出 16 个 HEAD，受节点的 HEAD 上限约束；每个本地目录扫描最多同时查询 32 个条目，源端为 NFS 时调高会挤占传输所需的连接。";
 const scanLowering =

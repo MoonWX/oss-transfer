@@ -48,6 +48,10 @@ type Options struct {
 	// Logf writes service log lines, such as a saved setting that New
 	// ignored. Nil discards them.
 	Logf func(format string, args ...any)
+	// MaxConcurrentObjects bounds child concurrency × objects per child
+	// above LegacyObjectLimit, by the node's open-file limit (see
+	// AllowedObjects). Zero leaves the product to the ranges alone.
+	MaxConcurrentObjects int
 }
 
 type RequestContext struct {

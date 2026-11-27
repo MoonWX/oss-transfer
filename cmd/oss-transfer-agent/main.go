@@ -193,6 +193,8 @@ func serve(ctx context.Context, config servicehost.Config, options agent.Options
 	// the service log.
 	transferstore.SetRetryLogger(func(line string) { servicehost.Logf("%s", line) })
 	defer transferstore.SetRetryLogger(nil)
+	// Bound the threads that local file calls hold by this process's limit.
+	transferstore.ConfigureFileCalls(servicehost.Logf)
 	options.Logf = servicehost.Logf
 	service, err := agentservice.New(db, agentservice.Options{SpoolDirectory: filepath.Join(config.DataDirectory, "spool"), NodeControl: nodeOptions, Updater: updater, Comparison: config.Comparison.Options(filepath.Join(config.DataDirectory, "comparisons")), Logf: servicehost.Logf})
 	if err != nil {

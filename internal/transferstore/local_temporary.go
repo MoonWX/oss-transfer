@@ -65,16 +65,16 @@ func removeLocalTemp(ctx context.Context, record LocalTempRecord, emptyOnly bool
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	root, err := os.OpenRoot(record.ParentPath)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return false, err // A missing mount may return; retain its durable record.
 	}
 	defer root.Close()
-	parent, err := root.Stat(".")
+	parent, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Stat(".") })
 	if err != nil {
 		return false, err
 	}
-	identity, err := storageIdentity(root, ".", parent)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(root, ".", parent) })
 	if err != nil {
 		return false, err
 	}
@@ -83,7 +83,7 @@ func removeLocalTemp(ctx context.Context, record LocalTempRecord, emptyOnly bool
 	}
 	removed, err := removeLocalTempEntry(ctx, root, record.Name, record.FileIdentity, emptyOnly)
 	if err == nil && removed {
-		err = syncTempNamespace(root)
+		err = syncTempNamespaceIn(ctx, root)
 	}
 	return removed, err
 }
@@ -94,7 +94,7 @@ func removeLocalTempEntry(ctx context.Context, root *os.Root, name, expectedIden
 	if expectedIdentity == "" {
 		return false, ErrTempIdentity
 	}
-	info, err := root.Lstat(name)
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(name) })
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -104,7 +104,7 @@ func removeLocalTempEntry(ctx context.Context, root *os.Root, name, expectedIden
 	if !info.Mode().IsRegular() || (emptyOnly && info.Size() != 0) {
 		return false, ErrTempIdentity
 	}
-	identity, err := storageIdentity(root, name, info)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(root, name, info) })
 	if err != nil {
 		return false, err
 	}
@@ -114,7 +114,7 @@ func removeLocalTempEntry(ctx context.Context, root *os.Root, name, expectedIden
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	current, err := root.Lstat(name)
+	current, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(name) })
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -124,7 +124,7 @@ func removeLocalTempEntry(ctx context.Context, root *os.Root, name, expectedIden
 	if !current.Mode().IsRegular() || !os.SameFile(info, current) || (emptyOnly && current.Size() != 0) {
 		return false, ErrTempIdentity
 	}
-	if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := fileCall(ctx, func() error { return root.Remove(name) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
 	return true, nil

@@ -1,6 +1,6 @@
 package transferstore
 
-import "os"
+import "io"
 
 // ReportsProgress: Write counts the bytes it has written to the temporary
 // file into WriteOptions.Progress as accepted by the destination. Chunks a
@@ -13,7 +13,7 @@ var _ ProgressReporter = (*Local)(nil)
 // bytes are in the file Write publishes once it holds all of them. The
 // bytes count as sent too, for the speed.
 type progressFile struct {
-	file     *os.File
+	file     io.Writer
 	progress WriteProgress
 }
 

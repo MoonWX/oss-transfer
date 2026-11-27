@@ -163,6 +163,28 @@ func (rootScanFS) OpenDir(dir *os.Root) (*os.File, error)               { return
 // entry of a directory opened through an os.Root before returning any.
 func (rootScanFS) ReadNames(file *os.File, n int) ([]string, error) { return file.Readdirnames(n) }
 
+// gatedScanFS makes each of the scan's calls inside the file gate.
+type gatedScanFS struct {
+	ctx context.Context
+	fs  localScanFS
+}
+
+func (g gatedScanFS) Lstat(dir *os.Root, name string) (fs.FileInfo, error) {
+	return fileValue(g.ctx, func() (fs.FileInfo, error) { return g.fs.Lstat(dir, name) })
+}
+
+func (g gatedScanFS) OpenRoot(dir *os.Root, name string) (*os.Root, error) {
+	return fileValue(g.ctx, func() (*os.Root, error) { return g.fs.OpenRoot(dir, name) })
+}
+
+func (g gatedScanFS) OpenDir(dir *os.Root) (*os.File, error) {
+	return fileValue(g.ctx, func() (*os.File, error) { return g.fs.OpenDir(dir) })
+}
+
+func (g gatedScanFS) ReadNames(file *os.File, n int) ([]string, error) {
+	return fileValue(g.ctx, func() ([]string, error) { return g.fs.ReadNames(file, n) })
+}
+
 // localScanTuning replaces the scan's source access and bounds in tests.
 type localScanTuning struct {
 	fs           localScanFS
@@ -313,6 +335,7 @@ func (s *Local) newScan(ctx context.Context, options ListOptions, limit int, emi
 		}
 		scan.lookupsWhileListing = scan.lookupsWhileListing && !tuning.holdLookups
 	}
+	scan.fs = gatedScanFS{ctx: ctx, fs: scan.fs}
 	scan.slots, scan.released = make(chan struct{}, scan.window), make(chan struct{}, 1)
 	scan.page, scan.endPage = context.WithCancel(ctx)
 	return scan
@@ -405,7 +428,7 @@ func (scan *localScan) openRootFrame(frame *localScanFrame) error {
 		_ = file.Close()
 		return ErrSourceChanged
 	}
-	if err := frame.adopt(file, info); err != nil {
+	if err := frame.adopt(scan.ctx, file, info); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -436,7 +459,7 @@ func (scan *localScan) reopenFrame(parent, frame *localScanFrame) error {
 		err = ErrSourceChanged
 	}
 	if err == nil {
-		if err = frame.adopt(file, info); err != nil {
+		if err = frame.adopt(scan.ctx, file, info); err != nil {
 			_ = file.Close()
 		}
 	}
@@ -450,8 +473,8 @@ func (scan *localScan) reopenFrame(parent, frame *localScanFrame) error {
 
 // adopt checks an opened directory against the identity a cursor saved for
 // the frame, and keeps it open for reading the frame's names.
-func (frame *localScanFrame) adopt(file *os.File, info fs.FileInfo) error {
-	identity, err := openedIdentity(file, info)
+func (frame *localScanFrame) adopt(ctx context.Context, file *os.File, info fs.FileInfo) error {
+	identity, err := identityValue(ctx, func() (string, error) { return openedIdentity(file, info) })
 	if err != nil {
 		return err
 	}
@@ -976,7 +999,7 @@ func (scan *localScan) object(ctx context.Context, lookup *localLookup, dir *os.
 		return Object{}, err
 	}
 	end := scan.activity.call()
-	identity, err := storageIdentity(dir, name, info)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(dir, name, info) })
 	end()
 	if err != nil {
 		return Object{}, scanPathError(err, key)
@@ -1011,7 +1034,7 @@ func (scan *localScan) staging(ctx context.Context, lookup *localLookup, dir *os
 	}
 	end = scan.activity.call()
 	defer end()
-	return validNamespaceMarker(directory, owner, id), nil
+	return validNamespaceMarker(ctx, directory, owner, id), nil
 }
 
 // descend opens the directory an entry lookup found and makes it the top
@@ -1037,7 +1060,7 @@ func (scan *localScan) descend(parent *localScanFrame, name, key string, looked 
 		}
 	}
 	child := &localScanFrame{Name: name, key: key, dir: dir}
-	if err := child.adopt(file, info); err != nil {
+	if err := child.adopt(scan.ctx, file, info); err != nil {
 		_ = file.Close()
 		_ = dir.Close()
 		return err
@@ -1296,7 +1319,7 @@ func (scan *localScan) openDir(dir *os.Root, key string) (*os.File, fs.FileInfo,
 	if err != nil {
 		return nil, nil, scanPathError(err, key)
 	}
-	info, err := file.Stat()
+	info, err := fileValue(scan.ctx, file.Stat)
 	if err != nil {
 		_ = file.Close()
 		return nil, nil, scanPathError(err, key)

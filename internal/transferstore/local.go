@@ -125,19 +125,19 @@ func (s *Local) Stat(ctx context.Context, key string) (Object, error) {
 	if err := s.localOperation(ctx); err != nil {
 		return Object{}, err
 	}
-	info, err := s.root.Lstat(name)
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return s.root.Lstat(name) })
 	if err != nil {
 		return Object{}, localError(err)
 	}
 	if strings.HasSuffix(key, "/") && info.IsDir() {
-		object, err := storageObject(s.root, name, info)
+		object, err := identityValue(ctx, func() (Object, error) { return storageObject(s.root, name, info) })
 		object.Key, object.Size = key, 0
 		return object, err
 	}
 	if !info.Mode().IsRegular() {
 		return Object{}, fmt.Errorf("%w: source is not a regular file", ErrInvalidKey)
 	}
-	return storageObject(s.root, key, info)
+	return identityValue(ctx, func() (Object, error) { return storageObject(s.root, key, info) })
 }
 
 // walkCompare matches WalkDir's sorted, depth-first ordering. Raw string
@@ -180,7 +180,7 @@ func (s *Local) List(ctx context.Context, options ListOptions) (Page, error) {
 			return walkErr
 		}
 		// Symlinks and special files are not migration objects, as in the legacy scanner.
-		if key != "." && entry.IsDir() && isLocalTempNamespace(s.root, key) {
+		if key != "." && entry.IsDir() && isLocalTempNamespace(ctx, s.root, key) {
 			return fs.SkipDir
 		}
 		if entry.IsDir() {
@@ -194,7 +194,7 @@ func (s *Local) List(ctx context.Context, options ListOptions) (Page, error) {
 			(after != "" && walkCompare(key, after) <= 0) {
 			return nil
 		}
-		info, err := entry.Info()
+		info, err := fileValue(ctx, entry.Info)
 		if err != nil {
 			return err
 		}
@@ -206,7 +206,7 @@ func (s *Local) List(ctx context.Context, options ListOptions) (Page, error) {
 			page.NextCursor = makeCursor("local", s.scope, options.Prefix, options.StartAfter, page.Objects[limit-1].Key)
 			return fs.SkipAll
 		}
-		object, err := storageObject(s.root, key, info)
+		object, err := identityValue(ctx, func() (Object, error) { return storageObject(s.root, key, info) })
 		if err != nil {
 			return err
 		}
@@ -241,7 +241,7 @@ func (s *Local) Scan(ctx context.Context, options ListOptions, emit func(Object)
 		if walkErr != nil {
 			return walkErr
 		}
-		if key != "." && entry.IsDir() && isLocalTempNamespace(s.root, key) {
+		if key != "." && entry.IsDir() && isLocalTempNamespace(ctx, s.root, key) {
 			return fs.SkipDir
 		}
 		if entry.IsDir() {
@@ -254,7 +254,7 @@ func (s *Local) Scan(ctx context.Context, options ListOptions, emit func(Object)
 			(options.StartAfter != "" && key <= options.StartAfter) || (after != "" && walkCompare(key, after) <= 0) {
 			return nil
 		}
-		info, err := entry.Info()
+		info, err := fileValue(ctx, entry.Info)
 		if err != nil {
 			return err
 		}
@@ -262,7 +262,7 @@ func (s *Local) Scan(ctx context.Context, options ListOptions, emit func(Object)
 		if err != nil || probe {
 			return err
 		}
-		object, err := storageObject(s.root, key, info)
+		object, err := identityValue(ctx, func() (Object, error) { return storageObject(s.root, key, info) })
 		if err != nil {
 			return err
 		}
@@ -275,7 +275,7 @@ func (s *Local) Open(ctx context.Context, key string, options OpenOptions) (io.R
 	if err != nil {
 		return nil, Object{}, err
 	}
-	reader := cancellable(ctx, s.pacedReader(ctx, file), func() error { return verifyPinned(key, file, info, object) })
+	reader := cancellable(ctx, s.pacedReader(ctx, gateReadCloser(ctx, file)), func() error { return verifyPinned(ctx, key, file, info, object) })
 	return reader, object, nil
 }
 
@@ -287,7 +287,7 @@ func (s *Local) OpenRanges(ctx context.Context, key string, options OpenOptions)
 	if err != nil {
 		return nil, Object{}, err
 	}
-	return &localRanges{store: s, key: key, file: file, info: info, object: object}, object, nil
+	return &localRanges{store: s, ctx: ctx, key: key, file: file, info: info, object: object}, object, nil
 }
 
 func (s *Local) openPinned(ctx context.Context, key string, options OpenOptions) (*os.File, os.FileInfo, Object, error) {
@@ -301,51 +301,51 @@ func (s *Local) openPinned(ctx context.Context, key string, options OpenOptions)
 	if err := s.localOperation(ctx); err != nil {
 		return nil, nil, Object{}, err
 	}
-	info, err := s.root.Lstat(name)
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return s.root.Lstat(name) })
 	if err != nil {
 		return nil, nil, Object{}, localError(err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, Object{}, fmt.Errorf("%w: source is not a regular file", ErrInvalidKey)
 	}
-	file, err := s.root.Open(name)
+	file, err := fileValue(ctx, func() (*os.File, error) { return s.root.Open(name) })
 	if err != nil {
 		return nil, nil, Object{}, localError(err)
 	}
 	beforeOpen := info
-	info, err = file.Stat()
+	info, err = fileValue(ctx, file.Stat)
 	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
+		_ = closeLocal(ctx, file)
 		if err == nil {
 			err = ErrInvalidKey
 		}
 		return nil, nil, Object{}, err
 	}
 	if !os.SameFile(beforeOpen, info) {
-		_ = file.Close()
+		_ = closeLocal(ctx, file)
 		return nil, nil, Object{}, ErrSourceChanged
 	}
-	object, err := openedObject(key, file, info)
+	object, err := identityValue(ctx, func() (Object, error) { return openedObject(key, file, info) })
 	if err != nil {
-		_ = file.Close()
+		_ = closeLocal(ctx, file)
 		return nil, nil, Object{}, err
 	}
 	if err := checkExpected(object, options.Expected); err != nil {
-		_ = file.Close()
+		_ = closeLocal(ctx, file)
 		return nil, nil, Object{}, err
 	}
 	return file, info, object, nil
 }
 
-func verifyPinned(key string, file *os.File, info os.FileInfo, object Object) error {
-	latest, err := file.Stat()
+func verifyPinned(ctx context.Context, key string, file *os.File, info os.FileInfo, object Object) error {
+	latest, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return err
 	}
 	if !os.SameFile(info, latest) {
 		return ErrSourceChanged
 	}
-	actual, err := openedObject(key, file, latest)
+	actual, err := identityValue(ctx, func() (Object, error) { return openedObject(key, file, latest) })
 	if err != nil {
 		return err
 	}
@@ -354,13 +354,14 @@ func verifyPinned(key string, file *os.File, info os.FileInfo, object Object) er
 
 type localRanges struct {
 	store  *Local
+	ctx    context.Context
 	key    string
 	file   *os.File
 	info   os.FileInfo
 	object Object
 }
 
-func (r *localRanges) Close() error { return r.file.Close() }
+func (r *localRanges) Close() error { return closeLocal(r.ctx, r.file) }
 
 func (r *localRanges) OpenRange(ctx context.Context, offset, length int64) (io.ReadCloser, error) {
 	if offset < 0 || length <= 0 || offset > r.object.Size-length {
@@ -370,8 +371,8 @@ func (r *localRanges) OpenRange(ctx context.Context, offset, length int64) (io.R
 		return nil, err
 	}
 	// Closing a range must not close the shared handle.
-	section := r.store.pacedReader(ctx, io.NopCloser(io.NewSectionReader(r.file, offset, length)))
-	return cancellable(ctx, section, func() error { return verifyPinned(r.key, r.file, r.info, r.object) }), nil
+	section := r.store.pacedReader(ctx, io.NopCloser(io.NewSectionReader(gatedReaderAt{ctx, r.file}, offset, length)))
+	return cancellable(ctx, section, func() error { return verifyPinned(ctx, r.key, r.file, r.info, r.object) }), nil
 }
 
 func (s *Local) Write(ctx context.Context, key string, input io.Reader, options WriteOptions) (result WriteResult, err error) {
@@ -395,7 +396,7 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 		if err := requireEOF(reader); err != nil {
 			return result, err
 		}
-		if err := s.root.MkdirAll(name, 0o755); err != nil {
+		if err := fileCall(ctx, func() error { return s.root.MkdirAll(name, 0o755) }); err != nil {
 			return result, err
 		}
 		result.Object, err = s.Stat(ctx, key)
@@ -410,10 +411,10 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 		return result, statErr
 	}
 	parent, base := path.Dir(name), path.Base(name)
-	if err := s.root.MkdirAll(parent, 0o755); err != nil {
+	if err := fileCall(ctx, func() error { return s.root.MkdirAll(parent, 0o755) }); err != nil {
 		return result, err
 	}
-	directory, err := s.root.OpenRoot(parent)
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return s.root.OpenRoot(parent) })
 	if err != nil {
 		return result, err
 	}
@@ -429,7 +430,7 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			// Deferred first, so it runs after the temporary file is gone.
 			defer releaser.ReleaseNamespace(namespace)
 		}
-		temporaryDirectory, err = OpenLocalTempNamespace(directory, namespace)
+		temporaryDirectory, err = openLocalTempNamespace(ctx, directory, namespace)
 		if err != nil {
 			return result, err
 		}
@@ -450,29 +451,31 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 	if err := s.localOperation(ctx); err != nil {
 		return result, err
 	}
-	file, err := temporaryDirectory.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	file, err := fileValue(ctx, func() (*os.File, error) {
+		return temporaryDirectory.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	})
 	if err != nil {
 		return result, err
 	}
-	createdInfo, statErr := file.Stat()
+	createdInfo, statErr := fileValue(ctx, file.Stat)
 	if statErr != nil {
-		file.Close()
+		_ = closeLocal(ctx, file)
 		return result, statErr
 	}
-	createdIdentity, identityErr := openedIdentity(file, createdInfo)
+	createdIdentity, identityErr := identityValue(ctx, func() (string, error) { return openedIdentity(file, createdInfo) })
 	if identityErr != nil {
-		file.Close()
+		_ = closeLocal(ctx, file)
 		return result, identityErr
 	}
 	registered := false
 	defer func() {
-		_ = file.Close()
+		_ = closeLocal(ctx, file)
 		if _, removeErr := removeLocalTempEntry(context.WithoutCancel(ctx), temporaryDirectory, temporary, createdIdentity, false); removeErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove temporary file: %w", removeErr))
 			return // Keep its durable entry if cleanup did not succeed.
 		}
 		if registered {
-			if syncErr := syncTempNamespace(temporaryDirectory); syncErr != nil {
+			if syncErr := syncTempNamespaceIn(context.WithoutCancel(ctx), temporaryDirectory); syncErr != nil {
 				err = errors.Join(err, fmt.Errorf("sync temporary cleanup: %w", syncErr))
 				return // Keep the journal until removal is durable.
 			}
@@ -482,11 +485,11 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 		}
 	}()
 	if s.tempRegistry != nil {
-		parentInfo, statErr := temporaryDirectory.Stat(".")
+		parentInfo, statErr := fileValue(ctx, func() (fs.FileInfo, error) { return temporaryDirectory.Stat(".") })
 		if statErr != nil {
 			return result, statErr
 		}
-		parentIdentity, identityErr := storageIdentity(temporaryDirectory, ".", parentInfo)
+		parentIdentity, identityErr := identityValue(ctx, func() (string, error) { return storageIdentity(temporaryDirectory, ".", parentInfo) })
 		if identityErr != nil {
 			return result, identityErr
 		}
@@ -499,9 +502,9 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 		}
 		registered = true
 	}
-	var sink io.Writer = file
+	var sink io.Writer = gatedWriter{ctx, file}
 	if options.Progress != nil {
-		sink = &progressFile{file: file, progress: options.Progress}
+		sink = &progressFile{file: sink, progress: options.Progress}
 	}
 	if options.Ranges != nil && s.RangedWrite(options.Size) && s.windowSlots(options.RangeBudget) >= 2 {
 		// Ranges are fetched concurrently but appended in order, exactly as a
@@ -521,36 +524,42 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, err
 		}
 	}
-	if err := file.Sync(); err != nil {
+	if err := fileCall(ctx, file.Sync); err != nil {
 		return result, err
 	}
-	info, err := file.Stat()
+	info, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return result, err
 	}
 	if info.Size() != options.Size {
 		return result, fmt.Errorf("%w: expected %d, wrote %d", ErrSizeMismatch, options.Size, info.Size())
 	}
-	object, err := openedObject(key, file, info)
+	object, err := identityValue(ctx, func() (Object, error) { return openedObject(key, file, info) })
 	if err != nil {
 		return result, err
 	}
-	publicationIdentity, err := openedIdentity(file, info)
+	publicationIdentity, err := identityValue(ctx, func() (string, error) { return openedIdentity(file, info) })
 	if err != nil {
 		return result, err
 	}
-	if err := file.Close(); err != nil {
+	if err := closeLocal(ctx, file); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
+	// One token covers the publication's lookup, directory opens and rename
+	// or link.
 	if options.Overwrite {
-		err = publishTempAcrossRoots(temporaryDirectory, directory, temporary, base, true, publicationIdentity)
+		err = fileCall(ctx, func() error {
+			return publishTempAcrossRoots(temporaryDirectory, directory, temporary, base, true, publicationIdentity)
+		})
 	} else {
 		// A hard link publishes a complete file without replacing a target created
 		// concurrently. Rename alone would race SKIP on Unix.
-		err = publishTempAcrossRoots(temporaryDirectory, directory, temporary, base, false, publicationIdentity)
+		err = fileCall(ctx, func() error {
+			return publishTempAcrossRoots(temporaryDirectory, directory, temporary, base, false, publicationIdentity)
+		})
 		if errors.Is(err, fs.ErrExist) {
 			prior, statErr := s.Stat(ctx, key)
 			return WriteResult{Object: prior, Skipped: statErr == nil}, statErr
@@ -565,8 +574,20 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, fmt.Errorf("object committed but temporary link removal failed: %w", err)
 		}
 	}
-	if err := syncPublished(directory, base); err != nil {
+	if err := syncPublishedIn(context.WithoutCancel(ctx), directory, base); err != nil {
 		return result, fmt.Errorf("object committed but publication sync failed: %w", err)
 	}
 	return result, nil
+}
+
+// syncPublishedIn makes a publication durable inside the file gate: one
+// token for the directory's open, fsync and close.
+func syncPublishedIn(ctx context.Context, directory *os.Root, name string) error {
+	return fileCall(ctx, func() error { return syncPublished(directory, name) })
+}
+
+// syncTempNamespaceIn makes a staging directory's change durable inside the
+// file gate.
+func syncTempNamespaceIn(ctx context.Context, directory *os.Root) error {
+	return fileCall(ctx, func() error { return syncTempNamespace(directory) })
 }

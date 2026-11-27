@@ -175,7 +175,7 @@ func (s *Local) headScanPages(ctx context.Context, options ListOptions, emit fun
 		}
 		key := path.Join(frame.key, entry.Name())
 		if entry.IsDir() {
-			if !isLocalTempNamespace(s.root, key) &&
+			if !isLocalTempNamespace(context.Background(), s.root, key) &&
 				(strings.HasPrefix(key+"/", options.Prefix) || strings.HasPrefix(options.Prefix, key+"/")) {
 				child := headScanFrame{Name: entry.Name(), key: key}
 				if !scanEntryName(child.Name) {

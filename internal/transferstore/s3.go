@@ -538,7 +538,8 @@ func (p *partBody) close() error {
 		if p.cleanup != nil {
 			p.closeErr = p.cleanup()
 		} else if p.file != nil {
-			p.closeErr = errors.Join(p.file.Close(), os.Remove(p.name))
+			ctx := context.Background()
+			p.closeErr = errors.Join(closeLocal(ctx, p.file), fileCall(ctx, func() error { return os.Remove(p.name) }))
 		}
 		p.reader = nil
 		if p.release != nil {
@@ -564,12 +565,13 @@ func readPartWithLimit(reader io.Reader, size int64, spool string, memoryLimit i
 		}
 		return &partBody{reader: bytes.NewReader(data)}, nil
 	}
-	file, err := os.CreateTemp(spool, "oss-transfer-part-*")
+	ctx := context.Background()
+	file, err := fileValue(ctx, func() (*os.File, error) { return os.CreateTemp(spool, "oss-transfer-part-*") })
 	if err != nil {
 		return nil, err
 	}
-	body := &partBody{reader: file, file: file, name: file.Name()}
-	count, err := io.CopyBuffer(file, io.LimitReader(reader, size), make([]byte, 256*1024))
+	body := &partBody{reader: gatedFileBody{ctx, file}, file: file, name: file.Name()}
+	count, err := io.CopyBuffer(gatedWriter{ctx, file}, io.LimitReader(reader, size), make([]byte, 256*1024))
 	if err == nil && count != size {
 		err = fmt.Errorf("%w: source shorter than declared length", ErrSizeMismatch)
 	}

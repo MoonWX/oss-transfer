@@ -59,16 +59,17 @@ type SharedProbeRoot struct {
 }
 
 func OpenSharedProbeRoot(directory string) (*SharedProbeRoot, error) {
-	root, err := os.OpenRoot(directory)
+	ctx := context.Background()
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return nil, err
 	}
-	info, err := root.Stat(".")
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Stat(".") })
 	if err != nil {
 		root.Close()
 		return nil, err
 	}
-	identity, err := storageIdentity(root, ".", info)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(root, ".", info) })
 	if err != nil {
 		root.Close()
 		return nil, err
@@ -102,22 +103,22 @@ func isSharedProbeFile(ctx context.Context, root *os.Root, key string, info fs.F
 	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(template)) {
 		return false, nil
 	}
-	file, err := root.Open(key)
+	file, err := fileValue(ctx, func() (*os.File, error) { return root.Open(key) })
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil // The concurrent proof cleanup already removed this entry.
 	}
 	if err != nil {
 		return false, err
 	}
-	defer file.Close()
-	opened, err := file.Stat()
+	defer closeLocal(ctx, file)
+	opened, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return false, err
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return false, ErrSourceChanged
 	}
-	contents, err := io.ReadAll(io.LimitReader(contextReader{ctx, file}, int64(len(template)+1)))
+	contents, err := io.ReadAll(io.LimitReader(contextReader{ctx, gatedReader{ctx, file}}, int64(len(template)+1)))
 	if err != nil {
 		return false, err
 	}
@@ -162,7 +163,7 @@ func EnsureSharedProbe(ctx context.Context, directory string, probe SharedProbe)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(directory)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -179,7 +180,7 @@ func ensureSharedProbe(ctx context.Context, root *os.Root, probe SharedProbe) er
 		return err
 	}
 	// Readable across Agent users; the random nonce is a probe, not a credential.
-	file, err := root.OpenFile(probe.Key, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := fileValue(ctx, func() (*os.File, error) { return root.OpenFile(probe.Key, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644) })
 	if errors.Is(err, fs.ErrExist) {
 		_, err = readSharedProbe(ctx, root, probe)
 		return err
@@ -189,24 +190,24 @@ func ensureSharedProbe(ctx context.Context, root *os.Root, probe SharedProbe) er
 	}
 	complete := false
 	defer func() {
-		file.Close()
+		_ = closeLocal(ctx, file)
 		if !complete {
-			_ = root.Remove(probe.Key)
+			_ = fileCall(context.WithoutCancel(ctx), func() error { return root.Remove(probe.Key) })
 		}
 	}()
-	if _, err := file.Write(contents); err != nil {
+	if _, err := (gatedWriter{ctx, file}).Write(contents); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	if err := fileCall(ctx, file.Sync); err != nil {
 		return err
 	}
-	if err := file.Close(); err != nil {
+	if err := closeLocal(ctx, file); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := syncPublished(root, probe.Key); err != nil {
+	if err := syncPublishedIn(ctx, root, probe.Key); err != nil {
 		return err
 	}
 	complete = true
@@ -221,27 +222,27 @@ func readSharedProbe(ctx context.Context, root *os.Root, probe SharedProbe) (fs.
 	if err != nil {
 		return nil, err
 	}
-	before, err := root.Lstat(probe.Key)
+	before, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(probe.Key) })
 	if err != nil {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() || before.Size() != int64(len(expected)) {
 		return nil, ErrSharedProbe
 	}
-	file, err := root.Open(probe.Key)
+	file, err := fileValue(ctx, func() (*os.File, error) { return root.Open(probe.Key) })
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	opened, err := file.Stat()
+	defer closeLocal(ctx, file)
+	opened, err := fileValue(ctx, file.Stat)
 	if err != nil || !os.SameFile(before, opened) {
 		return nil, ErrSharedProbe
 	}
-	actual, err := io.ReadAll(io.LimitReader(contextReader{ctx, file}, int64(len(expected)+1)))
+	actual, err := io.ReadAll(io.LimitReader(contextReader{ctx, gatedReader{ctx, file}}, int64(len(expected)+1)))
 	if err != nil {
 		return nil, err
 	}
-	after, err := file.Stat()
+	after, err := fileValue(ctx, file.Stat)
 	if err != nil || !os.SameFile(opened, after) || after.Size() != opened.Size() || !after.ModTime().Equal(opened.ModTime()) || subtle.ConstantTimeCompare(actual, expected) != 1 {
 		return nil, ErrSharedProbe
 	}
@@ -254,7 +255,7 @@ func VerifySharedProbe(ctx context.Context, directory string, probe SharedProbe)
 	if _, err := probeContents(probe); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(directory)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func CleanupSharedProbe(ctx context.Context, directory string, probe SharedProbe
 	}
 	sharedProbeMutation.Lock()
 	defer sharedProbeMutation.Unlock()
-	root, err := os.OpenRoot(directory)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -291,7 +292,7 @@ func cleanupSharedProbe(ctx context.Context, root *os.Root, probe SharedProbe) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	current, err := root.Lstat(probe.Key)
+	current, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(probe.Key) })
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -301,7 +302,7 @@ func cleanupSharedProbe(ctx context.Context, root *os.Root, probe SharedProbe) e
 	if !current.Mode().IsRegular() || !os.SameFile(verified, current) || current.Size() != verified.Size() || !current.ModTime().Equal(verified.ModTime()) {
 		return ErrSharedProbe
 	}
-	if err := root.Remove(probe.Key); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := fileCall(ctx, func() error { return root.Remove(probe.Key) }); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove shared storage probe: %w", err)
 	}
 	return nil

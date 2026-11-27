@@ -48,7 +48,7 @@ func (s *S3) readPartPayload(ctx context.Context, reader io.Reader, size, memory
 	if err != nil {
 		return nil, err
 	}
-	count, err := io.CopyBuffer(body.file, io.LimitReader(reader, size), make([]byte, 256*1024))
+	count, err := io.CopyBuffer(gatedWriter{ctx, body.file}, io.LimitReader(reader, size), make([]byte, 256*1024))
 	if err == nil && count != size {
 		err = fmt.Errorf("%w: source shorter than declared length", ErrSizeMismatch)
 	}
@@ -75,10 +75,10 @@ func newTrackedSpool(ctx context.Context, spool string, registry LocalTempRegist
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(absolute, 0700); err != nil {
+	if err := fileCall(ctx, func() error { return os.MkdirAll(absolute, 0700) }); err != nil {
 		return nil, err
 	}
-	directory, err := os.OpenRoot(absolute)
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(absolute) })
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +89,7 @@ func newTrackedSpool(ctx context.Context, spool string, registry LocalTempRegist
 	}
 	id := hex.EncodeToString(nonce[:])
 	name := trackedTempName(registry.OwnerID(), id)
-	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	file, err := fileValue(ctx, func() (*os.File, error) { return directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600) })
 	if err != nil {
 		directory.Close()
 		return nil, err
@@ -97,11 +97,11 @@ func newTrackedSpool(ctx context.Context, spool string, registry LocalTempRegist
 	registered := false
 	var once sync.Once
 	var cleanupError error
-	body := &partBody{reader: file, file: file, name: filepath.Join(absolute, name)}
+	body := &partBody{reader: gatedFileBody{ctx, file}, file: file, name: filepath.Join(absolute, name)}
 	body.cleanup = func() error {
 		once.Do(func() {
-			closeErr := file.Close()
-			removeErr := directory.Remove(name)
+			closeErr := closeLocal(ctx, file)
+			removeErr := fileCall(context.WithoutCancel(ctx), func() error { return directory.Remove(name) })
 			if errors.Is(removeErr, fs.ErrNotExist) {
 				removeErr = nil
 			}
@@ -113,19 +113,19 @@ func newTrackedSpool(ctx context.Context, spool string, registry LocalTempRegist
 		})
 		return cleanupError
 	}
-	parentInfo, err := directory.Stat(".")
+	parentInfo, err := fileValue(ctx, func() (fs.FileInfo, error) { return directory.Stat(".") })
 	if err != nil {
 		return nil, errors.Join(err, body.close())
 	}
-	parentIdentity, err := storageIdentity(directory, ".", parentInfo)
+	parentIdentity, err := identityValue(ctx, func() (string, error) { return storageIdentity(directory, ".", parentInfo) })
 	if err != nil {
 		return nil, errors.Join(err, body.close())
 	}
-	info, err := file.Stat()
+	info, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return nil, errors.Join(err, body.close())
 	}
-	identity, err := openedIdentity(file, info)
+	identity, err := identityValue(ctx, func() (string, error) { return openedIdentity(file, info) })
 	if err != nil {
 		return nil, errors.Join(err, body.close())
 	}
@@ -135,4 +135,19 @@ func newTrackedSpool(ctx context.Context, spool string, registry LocalTempRegist
 	}
 	registered = true
 	return body, nil
+}
+
+// gatedFileBody is a spool file an upload reads inside the file gate. It
+// keeps the random access the request replay needs (see s3RequestReplay).
+type gatedFileBody struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (b gatedFileBody) Read(p []byte) (int, error) { return gatedReader{b.ctx, b.file}.Read(p) }
+func (b gatedFileBody) ReadAt(p []byte, offset int64) (int, error) {
+	return gatedReaderAt{b.ctx, b.file}.ReadAt(p, offset)
+}
+func (b gatedFileBody) Seek(offset int64, whence int) (int64, error) {
+	return b.file.Seek(offset, whence)
 }

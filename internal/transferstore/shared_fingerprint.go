@@ -208,19 +208,19 @@ func ValidateSharedFingerprints(fingerprints []SharedFingerprint) error {
 // describes one stable file inside the root. It also returns that file's
 // final metadata for SharedFingerprintMemo.
 func fingerprintFile(ctx context.Context, root *os.Root, name string) (SharedFingerprint, fs.FileInfo, error) {
-	before, err := root.Lstat(name)
+	before, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(name) })
 	if err != nil {
 		return SharedFingerprint{}, nil, err
 	}
 	if !before.Mode().IsRegular() {
 		return SharedFingerprint{}, nil, fmt.Errorf("%q is not a regular file", name)
 	}
-	file, err := root.Open(name)
+	file, err := fileValue(ctx, func() (*os.File, error) { return root.Open(name) })
 	if err != nil {
 		return SharedFingerprint{}, nil, err
 	}
-	defer file.Close()
-	opened, err := file.Stat()
+	defer closeLocal(ctx, file)
+	opened, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return SharedFingerprint{}, nil, err
 	}
@@ -229,7 +229,7 @@ func fingerprintFile(ctx context.Context, root *os.Root, name string) (SharedFin
 	}
 	size := opened.Size()
 	hash := sha256.New()
-	reader := contextReader{ctx, file}
+	reader := contextReader{ctx, gatedReader{ctx, file}}
 	if size <= 2*sharedFingerprintEdge {
 		if _, err := io.Copy(hash, io.LimitReader(reader, size)); err != nil {
 			return SharedFingerprint{}, nil, err
@@ -238,11 +238,11 @@ func fingerprintFile(ctx context.Context, root *os.Root, name string) (SharedFin
 		if _, err := io.CopyN(hash, reader, sharedFingerprintEdge); err != nil {
 			return SharedFingerprint{}, nil, err
 		}
-		if _, err := io.Copy(hash, io.NewSectionReader(file, size-sharedFingerprintEdge, sharedFingerprintEdge)); err != nil {
+		if _, err := io.Copy(hash, io.NewSectionReader(gatedReaderAt{ctx, file}, size-sharedFingerprintEdge, sharedFingerprintEdge)); err != nil {
 			return SharedFingerprint{}, nil, err
 		}
 	}
-	after, err := file.Stat()
+	after, err := fileValue(ctx, file.Stat)
 	if err != nil {
 		return SharedFingerprint{}, nil, err
 	}
@@ -330,7 +330,7 @@ func walkFingerprintCandidates(ctx context.Context, root *os.Root, limit int, sa
 		pending[index] = pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		directories++
-		file, err := root.Open(directory)
+		file, err := fileValue(ctx, func() (*os.File, error) { return root.Open(directory) })
 		if err != nil {
 			if directory == "." {
 				return walk, err
@@ -338,7 +338,7 @@ func walkFingerprintCandidates(ctx context.Context, root *os.Root, limit int, sa
 			walk.unreadable++
 			continue
 		}
-		list, err := file.ReadDir(sharedFingerprintDirectoryBatch)
+		list, err := fileValue(ctx, func() ([]fs.DirEntry, error) { return file.ReadDir(sharedFingerprintDirectoryBatch) })
 		file.Close()
 		if err != nil && !errors.Is(err, io.EOF) {
 			if directory == "." {
@@ -399,7 +399,7 @@ func SampleSharedFingerprints(ctx context.Context, directory string, limit int, 
 	if limit < 1 || limit > SharedFingerprintMaxFiles {
 		limit = SharedFingerprintMaxFiles
 	}
-	root, err := os.OpenRoot(directory)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +414,7 @@ func SampleSharedFingerprints(ctx context.Context, directory string, limit int, 
 	var readErr error
 	now := time.Now()
 	for _, name := range walk.candidates {
-		info, err := root.Lstat(name)
+		info, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(name) })
 		if err == nil && !info.Mode().IsRegular() {
 			err = fmt.Errorf("%q is not a regular file", name)
 		}
@@ -473,7 +473,7 @@ func verifySharedFingerprints(ctx context.Context, directory string, expected []
 	if err := ValidateSharedFingerprints(expected); err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(directory)
+	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -556,7 +556,7 @@ func (m *SharedFingerprintMemo) fingerprint(ctx context.Context, root *os.Root, 
 		return fingerprint, err
 	}
 	key := filepath.Clean(directory) + "\x00" + name
-	current, err := root.Lstat(name)
+	current, err := fileValue(ctx, func() (fs.FileInfo, error) { return root.Lstat(name) })
 	if err != nil {
 		return SharedFingerprint{}, err
 	}

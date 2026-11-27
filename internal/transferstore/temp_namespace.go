@@ -52,11 +52,11 @@ func CreateLocalTempNamespace(ctx context.Context, parent *os.Root, parentPath, 
 	if err := ctx.Err(); err != nil {
 		return record, err
 	}
-	info, err := parent.Stat(".")
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return parent.Stat(".") })
 	if err != nil {
 		return record, err
 	}
-	identity, err := storageIdentity(parent, ".", info)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(parent, ".", info) })
 	if err != nil {
 		return record, err
 	}
@@ -66,45 +66,38 @@ func CreateLocalTempNamespace(ctx context.Context, parent *os.Root, parentPath, 
 	}
 	id := hex.EncodeToString(nonce[:])
 	name := namespaceName(owner, id)
-	if err := createTempNamespace(parent, name); err != nil {
+	if err := fileCall(ctx, func() error { return createTempNamespace(parent, name) }); err != nil {
 		return record, err
 	}
 	// A crash here can leave an empty unregistered directory. Never adopt or
 	// remove such a directory just because its name resembles ours.
-	directory, err := parent.OpenRoot(name)
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return parent.OpenRoot(name) })
 	if err != nil {
 		return record, err
 	}
 	defer directory.Close()
-	if err := secureTempNamespace(directory); err != nil {
+	if err := fileCall(ctx, func() error { return secureTempNamespace(directory) }); err != nil {
 		return record, err
 	}
-	info, err = directory.Stat(".")
+	info, err = fileValue(ctx, func() (fs.FileInfo, error) { return directory.Stat(".") })
 	if err != nil {
 		return record, err
 	}
-	directoryIdentity, err := storageIdentity(directory, ".", info)
+	directoryIdentity, err := identityValue(ctx, func() (string, error) { return storageIdentity(directory, ".", info) })
 	if err != nil {
 		return record, err
 	}
-	marker, err := directory.OpenFile(namespaceMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := writeNamespaceMarker(ctx, directory, owner, id); err != nil {
 		return record, err
 	}
-	_, writeErr := io.WriteString(marker, namespaceContents(owner, id))
-	syncErr := marker.Sync()
-	closeErr := marker.Close()
-	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+	if err := syncPublishedIn(ctx, directory, namespaceMarker); err != nil {
 		return record, err
 	}
-	if err := syncPublished(directory, namespaceMarker); err != nil {
-		return record, err
-	}
-	if err := syncTempNamespace(parent); err != nil {
+	if err := syncTempNamespaceIn(ctx, parent); err != nil {
 		return record, err
 	}
 	record = LocalTempNamespace{Owner: owner, ID: id, ParentPath: parentPath, ParentIdentity: identity, Name: name, DirectoryIdentity: directoryIdentity}
-	check, err := OpenLocalTempNamespace(parent, record)
+	check, err := openLocalTempNamespace(ctx, parent, record)
 	if err != nil {
 		return record, err
 	}
@@ -118,10 +111,14 @@ func CreateLocalTempNamespace(ctx context.Context, parent *os.Root, parentPath, 
 // be replaced by a fresh namespace. An existing entry with the recorded name
 // is never treated as gone; OpenLocalTempNamespace still verifies it.
 func LocalTempNamespaceGone(parent *os.Root, record LocalTempNamespace) (bool, error) {
+	return localTempNamespaceGone(context.Background(), parent, record)
+}
+
+func localTempNamespaceGone(ctx context.Context, parent *os.Root, record LocalTempNamespace) (bool, error) {
 	if err := ValidateLocalTempNamespace(record); err != nil {
 		return false, err
 	}
-	if _, err := parent.Lstat(record.Name); err != nil {
+	if _, err := fileValue(ctx, func() (fs.FileInfo, error) { return parent.Lstat(record.Name) }); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
 		}
@@ -133,28 +130,32 @@ func LocalTempNamespaceGone(parent *os.Root, record LocalTempNamespace) (bool, e
 // OpenLocalTempNamespace pins the original parent and rejects replacements,
 // symlinks, changed permissions and missing/modified ownership markers.
 func OpenLocalTempNamespace(parent *os.Root, record LocalTempNamespace) (*os.Root, error) {
+	return openLocalTempNamespace(context.Background(), parent, record)
+}
+
+func openLocalTempNamespace(ctx context.Context, parent *os.Root, record LocalTempNamespace) (*os.Root, error) {
 	if err := ValidateLocalTempNamespace(record); err != nil {
 		return nil, err
 	}
-	info, err := parent.Stat(".")
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return parent.Stat(".") })
 	if err != nil {
 		return nil, err
 	}
-	identity, err := storageIdentity(parent, ".", info)
+	identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(parent, ".", info) })
 	if err != nil {
 		return nil, err
 	}
 	if identity != record.ParentIdentity {
 		return nil, ErrTempIdentity
 	}
-	info, err = parent.Lstat(record.Name)
+	info, err = fileValue(ctx, func() (fs.FileInfo, error) { return parent.Lstat(record.Name) })
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 		return nil, ErrTempIdentity
 	}
-	directory, err := parent.OpenRoot(record.Name)
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return parent.OpenRoot(record.Name) })
 	if err != nil {
 		return nil, err
 	}
@@ -164,29 +165,29 @@ func OpenLocalTempNamespace(parent *os.Root, record LocalTempNamespace) (*os.Roo
 			directory.Close()
 		}
 	}()
-	info, err = directory.Stat(".")
+	info, err = fileValue(ctx, func() (fs.FileInfo, error) { return directory.Stat(".") })
 	if err != nil {
 		return nil, err
 	}
-	identity, err = storageIdentity(directory, ".", info)
+	identity, err = identityValue(ctx, func() (string, error) { return storageIdentity(directory, ".", info) })
 	if err != nil {
 		return nil, err
 	}
 	if identity != record.DirectoryIdentity {
 		return nil, ErrTempIdentity
 	}
-	if err := verifyTempNamespace(directory); err != nil {
+	if err := fileCall(ctx, func() error { return verifyTempNamespace(directory) }); err != nil {
 		return nil, err
 	}
-	if !validNamespaceMarker(directory, record.Owner, record.ID) {
+	if !validNamespaceMarker(ctx, directory, record.Owner, record.ID) {
 		return nil, ErrTempIdentity
 	}
 	valid = true
 	return directory, nil
 }
 
-func validNamespaceMarker(directory *os.Root, owner, id string) bool {
-	info, err := directory.Lstat(namespaceMarker)
+func validNamespaceMarker(ctx context.Context, directory *os.Root, owner, id string) bool {
+	info, err := fileValue(ctx, func() (fs.FileInfo, error) { return directory.Lstat(namespaceMarker) })
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
@@ -194,26 +195,26 @@ func validNamespaceMarker(directory *os.Root, owner, id string) bool {
 	if info.Size() != int64(len(expected)) {
 		return false
 	}
-	file, err := directory.Open(namespaceMarker)
+	file, err := fileValue(ctx, func() (*os.File, error) { return directory.Open(namespaceMarker) })
 	if err != nil {
 		return false
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, int64(len(expected)+1)))
+	defer closeLocal(ctx, file)
+	data, err := io.ReadAll(io.LimitReader(gatedReader{ctx, file}, int64(len(expected)+1)))
 	return err == nil && string(data) == expected
 }
 
-func isLocalTempNamespace(root *os.Root, key string) bool {
+func isLocalTempNamespace(ctx context.Context, root *os.Root, key string) bool {
 	owner, id, ok := localTempNamespaceName(filepath.Base(filepath.FromSlash(key)))
 	if !ok {
 		return false
 	}
-	directory, err := root.OpenRoot(key)
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return root.OpenRoot(key) })
 	if err != nil {
 		return false
 	}
 	defer directory.Close()
-	return validNamespaceMarker(directory, owner, id)
+	return validNamespaceMarker(ctx, directory, owner, id)
 }
 
 // localTempNamespaceName parses a directory name that can be a staging
@@ -233,24 +234,24 @@ func localTempNamespaceName(name string) (owner, id string, ok bool) {
 // It removes only empty, regular, owner-matching files that have no durable file
 // record. Registered/replaced files and nonempty or foreign files are retained.
 func RemoveUnregisteredNamespaceTemps(ctx context.Context, record LocalTempNamespace, registered map[string]bool) (int, error) {
-	parent, err := os.OpenRoot(record.ParentPath)
+	parent, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return 0, err
 	}
 	defer parent.Close()
-	directory, err := OpenLocalTempNamespace(parent, record)
+	directory, err := openLocalTempNamespace(ctx, parent, record)
 	if err != nil {
 		return 0, err
 	}
 	defer directory.Close()
-	stream, err := directory.Open(".")
+	stream, err := fileValue(ctx, func() (*os.File, error) { return directory.Open(".") })
 	if err != nil {
 		return 0, err
 	}
 	defer stream.Close()
 	removed := 0
 	for {
-		entries, readErr := stream.ReadDir(128)
+		entries, readErr := fileValue(ctx, func() ([]fs.DirEntry, error) { return stream.ReadDir(128) })
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return removed, err
@@ -264,7 +265,7 @@ func RemoveUnregisteredNamespaceTemps(ctx context.Context, record LocalTempNames
 			if !validHex(id, 16) || registered[filepath.Join(record.ParentPath, record.Name, name)] {
 				continue
 			}
-			info, err := directory.Lstat(name)
+			info, err := fileValue(ctx, func() (fs.FileInfo, error) { return directory.Lstat(name) })
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -274,7 +275,7 @@ func RemoveUnregisteredNamespaceTemps(ctx context.Context, record LocalTempNames
 			if !info.Mode().IsRegular() || info.Size() != 0 {
 				return removed, fmt.Errorf("unregistered nonempty or unsafe temporary file retained: %s", name)
 			}
-			identity, err := storageIdentity(directory, name, info)
+			identity, err := identityValue(ctx, func() (string, error) { return storageIdentity(directory, name, info) })
 			if err != nil {
 				return removed, err
 			}
@@ -315,24 +316,24 @@ func RemoveEmptyLocalTempNamespace(ctx context.Context, record LocalTempNamespac
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	parent, err := os.OpenRoot(record.ParentPath)
+	parent, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return false, err // A missing mount may return; keep the record.
 	}
 	defer parent.Close()
-	if gone, err := LocalTempNamespaceGone(parent, record); err != nil || gone {
+	if gone, err := localTempNamespaceGone(ctx, parent, record); err != nil || gone {
 		return gone, err
 	}
-	directory, err := OpenLocalTempNamespace(parent, record)
+	directory, err := openLocalTempNamespace(ctx, parent, record)
 	if err != nil {
 		return false, err
 	}
-	stream, err := directory.Open(".")
+	stream, err := fileValue(ctx, func() (*os.File, error) { return directory.Open(".") })
 	if err != nil {
 		directory.Close()
 		return false, err
 	}
-	entries, readErr := stream.ReadDir(2)
+	entries, readErr := fileValue(ctx, func() ([]fs.DirEntry, error) { return stream.ReadDir(2) })
 	stream.Close()
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
 		directory.Close()
@@ -342,28 +343,37 @@ func RemoveEmptyLocalTempNamespace(ctx context.Context, record LocalTempNamespac
 		directory.Close()
 		return false, nil
 	}
-	err = directory.Remove(namespaceMarker)
+	err = fileCall(ctx, func() error { return directory.Remove(namespaceMarker) })
 	directory.Close()
 	if err != nil {
 		return false, err
 	}
-	if err := parent.Remove(record.Name); err != nil {
+	if err := fileCall(ctx, func() error { return parent.Remove(record.Name) }); err != nil {
 		// Put the marker back so the namespace stays usable.
-		return false, errors.Join(err, restoreNamespaceMarker(parent, record))
+		return false, errors.Join(err, restoreNamespaceMarker(context.WithoutCancel(ctx), parent, record))
 	}
-	return true, syncTempNamespace(parent)
+	return true, syncTempNamespaceIn(context.WithoutCancel(ctx), parent)
 }
 
-func restoreNamespaceMarker(parent *os.Root, record LocalTempNamespace) error {
-	directory, err := parent.OpenRoot(record.Name)
+func restoreNamespaceMarker(ctx context.Context, parent *os.Root, record LocalTempNamespace) error {
+	directory, err := fileValue(ctx, func() (*os.Root, error) { return parent.OpenRoot(record.Name) })
 	if err != nil {
 		return err
 	}
 	defer directory.Close()
-	marker, err := directory.OpenFile(namespaceMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	return writeNamespaceMarker(ctx, directory, record.Owner, record.ID)
+}
+
+// writeNamespaceMarker creates a namespace's marker and makes its contents
+// durable, each call inside the file gate.
+func writeNamespaceMarker(ctx context.Context, directory *os.Root, owner, id string) error {
+	marker, err := fileValue(ctx, func() (*os.File, error) {
+		return directory.OpenFile(namespaceMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	})
 	if err != nil {
 		return err
 	}
-	_, writeErr := io.WriteString(marker, namespaceContents(record.Owner, record.ID))
-	return errors.Join(writeErr, marker.Sync(), marker.Close())
+	_, writeErr := io.WriteString(gatedWriter{ctx, marker}, namespaceContents(owner, id))
+	syncErr := fileCall(ctx, marker.Sync)
+	return errors.Join(writeErr, syncErr, closeLocal(ctx, marker))
 }

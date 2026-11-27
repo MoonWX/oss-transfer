@@ -58,6 +58,9 @@ type taskRuntime struct {
 	shares shareRuntime
 	// Why each joining node has not joined yet (see task_join_problems.go).
 	joins joinProblems
+	// Nodes without room for more of a task's unfinished child tasks, found
+	// in its current step (see task_no_room.go).
+	noRoom map[int64]map[string]bool
 }
 
 func newTaskRuntime(s *Server) *taskRuntime {
@@ -667,6 +670,8 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 		return nil
 	}
 	defer t.sampleRates(ctx, p)
+	t.takeNoRoom(p.ID)
+	defer t.takeNoRoom(p.ID)
 	snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
 	if err != nil {
 		return err
@@ -702,6 +707,14 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 		memberErr = t.failoverProblems(p, available, prepared, problems)
 	}
 	defer func() { resultErr = errors.Join(memberErr, membershipErr, resultErr) }()
+	// A node that refused a child task for lack of room waits, which the
+	// step says unless the task has ended.
+	ended := false
+	defer func() {
+		if !ended {
+			memberErr = errors.Join(memberErr, t.noRoomProblems(p, t.takeNoRoom(p.ID)))
+		}
+	}()
 	// Observations do not require the scanner. Preserve healthy peers' progress
 	// even when the original scanner is down or a shared-mount check must wait.
 	if p.Status == "RUNNING" {
@@ -730,7 +743,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			return err
 		}
 		if finished {
-			memberErr = nil
+			memberErr, ended = nil, true
 			return nil
 		}
 		if removedScannerDone(p) {
@@ -828,7 +841,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	}
 	finished, err := t.repo.FinishIfReady(p.ID, p.Generation)
 	if finished {
-		memberErr = nil
+		memberErr, ended = nil, true
 	}
 	return err
 }
@@ -880,6 +893,8 @@ func (t *taskRuntime) dispatchAvailable(ctx context.Context, p task.Parent, cont
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// A node without room keeps its children assigned; observation sends
+	// them once it has room, so the page is still acknowledged.
 	if err := t.deliverChildren(ctx, p, children); err != nil {
 		return err
 	}

@@ -78,6 +78,15 @@ export const runtimeMessageRules: readonly {
     message: "执行节点 {node} 正在更新，已分配的工作仍保留在该节点",
     values: ["node"],
   },
+  // A wait, not a failure: the node holds as many unfinished child tasks as
+  // it takes.
+  {
+    pattern:
+      /^Agent (.+) has no room for more unfinished child tasks for now \(stopped tasks count until deleted\); more work is sent as room frees$/,
+    message:
+      "执行节点 {node} 暂时没有空位接收更多未完成的子任务（已停止任务的子任务在删除前也计入），有空位后继续下发",
+    values: ["node"],
+  },
   {
     pattern: /^Agent (.+) could not be fenced for removal: (.+)$/s,
     message: "无法隔离待移出的执行节点 {node}：{reason}",

@@ -256,3 +256,20 @@ func TestStorageTestOfABucketScopedKeyDoesNotClaimAListing(t *testing.T) {
 		t.Fatalf("en: %d %s", code, out)
 	}
 }
+
+// A node without room for more child tasks is a wait, explained in every
+// language beside the Master's own line.
+func TestTaskShowExplainsANodeWithoutRoom(t *testing.T) {
+	raw := "Agent storage (10.0.0.2) has no room for more unfinished child tasks for now (stopped tasks count until deleted); more work is sent as room frees"
+	for locale, want := range map[cliLocale]string{
+		localeZH: "执行节点 storage (10.0.0.2) 暂时没有空位接收更多未完成的子任务（已停止任务的子任务在删除前也计入），有空位后继续下发",
+		localeEN: "Agent storage (10.0.0.2) has no room for more unfinished child tasks for now (stopped tasks count until deleted); more work is sent as room frees",
+		localeJA: "Agent storage (10.0.0.2) には、未完了のサブタスクを受け入れる空きが今はありません（停止したタスクのサブタスクも削除するまで数えます）。空きができると続きを配布します",
+	} {
+		var out strings.Builder
+		renderTaskDetail(&cliLocaleWriter{Writer: &out, locale: locale}, map[string]interface{}{"taskIndex": 1, "status": "RUNNING", "errorMessage": raw})
+		if !strings.Contains(out.String(), cliText(&cliLocaleWriter{locale: locale}, "原因说明")) || !strings.Contains(out.String(), want) || !strings.Contains(out.String(), raw) {
+			t.Fatalf("%s:\n%s", locale, out.String())
+		}
+	}
+}

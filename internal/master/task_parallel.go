@@ -51,6 +51,10 @@ func parallelChildNodes(ctx context.Context, groups [][]task.Child, visit func(i
 	return errors.Join(append(problems, ctx.Err())...)
 }
 
+// deliverChildren delivers each node's children in order, nodes in parallel.
+// A node without room for more unfinished child tasks gets none of the rest
+// of its children in this delivery: they stay assigned to it, observation
+// delivers them once it has room, and the step notes the wait (noteNoRoom).
 func (t *taskRuntime) deliverChildren(ctx context.Context, p task.Parent, children []task.Child) error {
 	pass := t.newRangedPass()
 	return parallelChildNodes(ctx, groupChildrenByNode(children), func(_ int, group []task.Child) error {
@@ -62,6 +66,10 @@ func (t *taskRuntime) deliverChildren(ctx context.Context, p task.Parent, childr
 			callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err = t.server.agentCall(callCtx, nodeSession(child.Node), "child_accept", true, request, nil)
 			cancel()
+			if agentQueueFull(err) {
+				t.noteNoRoom(p.ID, child.Node.ID)
+				return nil
+			}
 			if err != nil {
 				return err
 			}

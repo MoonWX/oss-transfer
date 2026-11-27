@@ -90,7 +90,8 @@ func (t *taskRuntime) observeOne(ctx context.Context, pass *rangedPass, p task.P
 	if err == nil && (record.Job.ChildID != child.Job.ChildID || record.Job.Generation == 0) {
 		return nil, task.ErrConflict
 	}
-	if !agentStatus(err, 404) && !(err == nil && (record.Job.Generation < p.Generation || record.Job.Assignment < child.Job.Assignment)) {
+	missing := agentStatus(err, 404)
+	if !missing && !(err == nil && (record.Job.Generation < p.Generation || record.Job.Assignment < child.Job.Assignment)) {
 		if err != nil {
 			return nil, err
 		}
@@ -99,6 +100,10 @@ func (t *taskRuntime) observeOne(ctx context.Context, pass *rangedPass, p task.P
 	if p.Status != "RUNNING" {
 		return nil, nil
 	}
+	adds := redeliveryAddsUnfinished(missing, record)
+	if adds && t.hasNoRoom(p.ID, child.Node.ID) {
+		return nil, nil // The node refused another child task in this step.
+	}
 	request, err := t.acceptRequest(callCtx, pass, p, child)
 	if err != nil {
 		return nil, err
@@ -106,6 +111,12 @@ func (t *taskRuntime) observeOne(ctx context.Context, pass *rangedPass, p task.P
 	err = t.server.agentCall(callCtx, nodeSession(child.Node), "child_accept", true, request, nil)
 	var agentErr *AgentError
 	if child.Job.SharedLocalSource && errors.As(err, &agentErr) && agentErr.Message == agentservice.ErrSharedVerificationRequired.Error() {
+		return nil, nil
+	}
+	if agentQueueFull(err) {
+		// The node waits for room; it is still available, and observing its
+		// other children goes on.
+		t.noteNoRoom(p.ID, child.Node.ID)
 		return nil, nil
 	}
 	return nil, err

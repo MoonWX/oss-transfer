@@ -327,6 +327,36 @@ test("a scan that waits for an upgraded node says so", async ({ page }) => {
   ]);
 });
 
+const NO_ROOM =
+  "Agent storage (10.0.1.12) has no room for more unfinished child tasks for now (stopped tasks count until deleted); more work is sent as room frees";
+
+for (const [language, expected] of [
+  [
+    "zh-CN",
+    "执行节点 storage (10.0.1.12) 暂时没有空位接收更多未完成的子任务（已停止任务的子任务在删除前也计入），有空位后继续下发",
+  ],
+  ["en-US", NO_ROOM],
+  [
+    "ja-JP",
+    "Agent storage (10.0.1.12) には、未完了のサブタスクを受け入れる空きが今はありません（停止したタスクのサブタスクも削除するまで数えます）。空きができると続きを配布します",
+  ],
+] as const) {
+  test(`a node without room for more child tasks is a translated wait (${language})`, async ({
+    page,
+  }) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("oss-transfer-language", value),
+      language,
+    );
+    const { responses } = await setup(page, () => ({ errorMessage: NO_ROOM }));
+    while (!(await alert(page).isVisible())) {
+      await nextRefresh(page, responses);
+      expect(responses()).toBeLessThan(20);
+    }
+    await expect(alert(page).locator("p")).toHaveText([expected]);
+  });
+}
+
 test("every runtime message rule has a complete catalog entry", () => {
   for (const language of ["en", "ja"] as const) {
     const catalog = buildCatalog(language);

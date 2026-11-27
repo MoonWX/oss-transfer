@@ -30,6 +30,14 @@ type Database interface {
 	Update(func(*state.Tx) error) error
 }
 type RepositoryOptions struct{ MaxPendingJobs int64 }
+
+// DefaultMaxPendingJobs bounds the unfinished children one node holds. A
+// pending child keeps its object list (at most 128 objects) in the node's
+// database, so the bound keeps that database to a few hundred MiB. The Master
+// also gives each task at most 64 unfinished children per node, so a node
+// holds the work of many tasks at once.
+const DefaultMaxPendingJobs = 16384
+
 type Repository struct {
 	db         Database
 	maxPending int64
@@ -52,7 +60,7 @@ func NewRepository(db Database, opts RepositoryOptions) (*Repository, error) {
 		return nil, errors.New("execution database is required")
 	}
 	if opts.MaxPendingJobs == 0 {
-		opts.MaxPendingJobs = 1024
+		opts.MaxPendingJobs = DefaultMaxPendingJobs
 	}
 	if opts.MaxPendingJobs < 1 {
 		return nil, errors.New("MaxPendingJobs must be positive")
@@ -257,6 +265,53 @@ func runnable(r Record) bool {
 
 // Pending visits only runnable records through an index updated in the same
 // transaction as each job. Completed history and stopped jobs are never scanned.
+// ReadyHeads returns the first runnable child of each parent task, in parent
+// order, for at most limit parents. A parent's children keep their order; the
+// scheduler chooses among parents.
+func (r *Repository) ReadyHeads(ctx context.Context, limit int) ([]Record, error) {
+	if limit < 1 {
+		return nil, errors.New("ready head limit must be positive")
+	}
+	var out []Record
+	err := r.db.View(func(tx *state.Tx) error {
+		after := ""
+		for len(out) < limit {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			next := ""
+			err := tx.Scan(readyBucket, "", after, 1, func(key string, raw json.RawMessage) error {
+				var child string
+				if err := json.Unmarshal(raw, &child); err != nil {
+					return err
+				}
+				job, err := load(tx, child)
+				if err != nil {
+					return err
+				}
+				if !runnable(job) {
+					return errors.New("inconsistent execution ready index")
+				}
+				out = append(out, job)
+				parent, _, _ := strings.Cut(key, "/")
+				// Past every child number of this parent: the next key is the
+				// next parent's first ready child.
+				next = parent + "/99999999999999999999"
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if next == "" {
+				return nil
+			}
+			after = next
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (r *Repository) Pending(ctx context.Context, after string, limit int) ([]Record, error) {
 	if limit < 1 || limit > 256 {
 		return nil, errors.New("pending limit must be 1..256")

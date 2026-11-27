@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -53,6 +54,10 @@ type Service struct {
 	workers      sync.WaitGroup
 	nodeConfigMu sync.Mutex
 	softwareMu   sync.RWMutex
+	// Scheduler turn state, used only by the scheduler goroutine: the order in
+	// which parent tasks last started a child on this node.
+	startSeq  uint64
+	lastStart map[int64]uint64
 }
 type Options struct {
 	Updater        softwareupdate.Controller
@@ -245,7 +250,6 @@ func (s *Service) schedule() {
 	defer s.workers.Done()
 	timer := time.NewTicker(200 * time.Millisecond)
 	defer timer.Stop()
-	var after string
 	capacityChanged := s.Engine.CapacityChanged()
 	for {
 		select {
@@ -275,41 +279,135 @@ func (s *Service) schedule() {
 			s.softwareMu.RUnlock()
 			continue
 		}
-		jobs, err := s.Jobs.Pending(s.ctx, after, 16)
-		if err != nil {
+		if !s.startFairly() {
 			s.softwareMu.RUnlock()
-			continue
-		}
-		if len(jobs) < 16 {
-			after = ""
-		} else {
-			after = jobs[len(jobs)-1].Job.ChildID
-		}
-		for _, record := range jobs {
-			if s.Leases.AdmissionJob(record.Job) != nil {
-				continue
-			}
-			if !s.Shared.Allows(record.Job) {
-				continue
-			}
-			if s.ctx.Err() != nil {
-				s.softwareMu.RUnlock()
-				return
-			}
-			if record.Status == execution.Recoverable {
-				_ = s.Engine.TryRecover(s.ctx, record.Job.ChildID, record.Job.Generation)
-			} else {
-				_ = s.Engine.TryStart(s.ctx, record.Job.ChildID, record.Job.Generation)
-			}
+			return
 		}
 		s.softwareMu.RUnlock()
-		if len(jobs) == 16 {
-			active, capacity := s.Engine.Concurrency()
-			if active < capacity {
-				s.signal()
+	}
+}
+
+// maxScheduledParents bounds the parent tasks one scheduling pass looks at.
+const maxScheduledParents = 4096
+
+// startFairly fills the free run slots one child at a time, each from the
+// parent task that runs the fewest children on this node; on a tie, from the
+// task that started a child least recently, so tasks take turns even with one
+// slot. Tasks share the node instead of the oldest taking every slot. A
+// parent's own children keep their order. Only the scheduler goroutine calls
+// it. It returns false once the service is closing.
+func (s *Service) startFairly() bool {
+	if s.lastStart == nil {
+		s.lastStart = map[int64]uint64{}
+	}
+	blocked := map[int64]bool{}
+	_, capacity := s.Engine.Concurrency()
+	for round := 0; round < capacity; round++ {
+		if s.ctx.Err() != nil {
+			return false
+		}
+		if active, capacity := s.Engine.Concurrency(); active >= capacity {
+			return true
+		}
+		heads, err := s.Jobs.ReadyHeads(s.ctx, maxScheduledParents)
+		if err != nil {
+			return true
+		}
+		running := s.Engine.RunningByParent()
+		s.forgetIdleParents(heads, running)
+		started := false
+		for _, record := range fairOrder(heads, running, s.lastStart, blocked) {
+			if s.startChild(record) || s.startNextOf(record) {
+				s.startSeq++
+				s.lastStart[record.Job.ParentID] = s.startSeq
+				started = true
+				break // Re-rank: this parent now runs one more child.
 			}
+			blocked[record.Job.ParentID] = true
+		}
+		if !started {
+			return true
 		}
 	}
+	return true
+}
+
+// forgetIdleParents drops the turn record of parents with nothing ready and
+// nothing running on this node.
+func (s *Service) forgetIdleParents(heads []execution.Record, running map[int64]int) {
+	if len(s.lastStart) <= len(heads)+len(running) {
+		return
+	}
+	ready := make(map[int64]bool, len(heads))
+	for _, record := range heads {
+		ready[record.Job.ParentID] = true
+	}
+	for parent := range s.lastStart {
+		if !ready[parent] && running[parent] == 0 {
+			delete(s.lastStart, parent)
+		}
+	}
+}
+
+// fairOrder ranks each parent's first ready child: fewest running children
+// first, then the parent whose last start is oldest (never started first),
+// then the older parent. Parents that could not start are left out.
+func fairOrder(heads []execution.Record, running map[int64]int, lastStart map[int64]uint64, blocked map[int64]bool) []execution.Record {
+	ranked := make([]execution.Record, 0, len(heads))
+	for _, record := range heads {
+		if !blocked[record.Job.ParentID] {
+			ranked = append(ranked, record)
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i].Job.ParentID, ranked[j].Job.ParentID
+		if running[a] != running[b] {
+			return running[a] < running[b]
+		}
+		if lastStart[a] != lastStart[b] {
+			return lastStart[a] < lastStart[b]
+		}
+		return a < b
+	})
+	return ranked
+}
+
+// startChild starts or recovers one ready child, reporting whether it now
+// runs.
+func (s *Service) startChild(record execution.Record) bool {
+	if s.Leases.AdmissionJob(record.Job) != nil || !s.Shared.Allows(record.Job) {
+		return false
+	}
+	before, _ := s.Engine.Concurrency()
+	var err error
+	if record.Status == execution.Recoverable {
+		err = s.Engine.TryRecover(s.ctx, record.Job.ChildID, record.Job.Generation)
+	} else {
+		err = s.Engine.TryStart(s.ctx, record.Job.ChildID, record.Job.Generation)
+	}
+	if err != nil {
+		return false
+	}
+	after, _ := s.Engine.Concurrency()
+	return after > before
+}
+
+// startNextOf tries the parent's later ready children when its first one
+// cannot start, so one stuck child never holds back its parent.
+func (s *Service) startNextOf(record execution.Record) bool {
+	jobs, err := s.Jobs.Pending(s.ctx, record.Job.ChildID, 16)
+	if err != nil {
+		return false
+	}
+	for _, job := range jobs {
+		if job.Job.ParentID != record.Job.ParentID {
+			return false
+		}
+		if s.startChild(job) {
+			return true
+		}
+	}
+	return false
 }
 
 // These operations commit their own immutable IDs, configuration revisions or

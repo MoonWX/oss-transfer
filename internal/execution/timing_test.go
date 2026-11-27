@@ -13,7 +13,7 @@ func TestChildTimingAndAdmissionUsageSurviveRecovery(t *testing.T) {
 		t.Fatal(r, err)
 	}
 	created := r.CreatedAt
-	if n, capacity, err := f.repo.Unfinished(); err != nil || n != 1 || capacity != 1024 {
+	if n, capacity, err := f.repo.Unfinished(); err != nil || n != 1 || capacity != DefaultMaxPendingJobs {
 		t.Fatal(n, capacity, err)
 	}
 	r, err = f.repo.begin(bg, f.job.ChildID, 1, false, false)

@@ -50,6 +50,17 @@ func (e *Engine) Concurrency() (active, capacity int) {
 	return len(e.active), e.opts.MaxConcurrentJobs
 }
 
+// RunningByParent counts the attempts each parent task runs on this node.
+func (e *Engine) RunningByParent() map[int64]int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	counts := make(map[int64]int, len(e.active))
+	for _, attempt := range e.active {
+		counts[attempt.parentID]++
+	}
+	return counts
+}
+
 // CapacityChanged closes when an attempt exits or the concurrency limit changes.
 // Schedulers take the channel before checking capacity to avoid losing a wakeup.
 func (e *Engine) CapacityChanged() <-chan struct{} {

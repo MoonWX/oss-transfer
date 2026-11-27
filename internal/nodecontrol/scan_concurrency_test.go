@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -180,5 +181,45 @@ func TestScanConcurrencyChangeLeavesChildConcurrencyUnset(t *testing.T) {
 	}
 	if stored := storedScanConcurrency(t, g.db); stored != nil {
 		t.Fatalf("a child concurrency change stored scan concurrency %d", *stored)
+	}
+}
+
+// A saved child concurrency outside today's bounds, such as one a later
+// version allowed before a downgrade, is dropped with a log line: the node
+// starts with the default concurrency and keeps its other settings.
+func TestAnInvalidSavedConcurrencyStartsWithTheDefault(t *testing.T) {
+	var mu sync.Mutex
+	var lines []string
+	f := newFixture(t, Options{Logf: func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+	}})
+	must(t, f.controller.Close())
+	f.controller = nil
+	must(t, f.db.Update(func(tx *state.Tx) error {
+		var saved persisted
+		if _, err := tx.Get("node-control", "settings", &saved); err != nil {
+			return err
+		}
+		saved.Concurrency = &ConcurrencyConfig{MaxConcurrentChildren: 512, ObjectsPerChild: 64}
+		saved.ScanConcurrency = scanConcurrencyValue(6)
+		return tx.Put("node-control", "settings", saved)
+	}))
+	var err error
+	f.controller, err = New(f.db, f.limits, f.options)
+	if err != nil {
+		t.Fatalf("an invalid saved concurrency stopped the start: %v", err)
+	}
+	if config := f.controller.Config(); config.MaxConcurrentChildren != execution.DefaultChildConcurrency || config.ObjectsPerChild != execution.DefaultObjectConcurrency || config.MaxConcurrentScans != 6 {
+		t.Fatalf("started with %+v", config)
+	}
+	if _, saved := f.controller.SavedConcurrency(); saved {
+		t.Fatal("the invalid value still counts as saved")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := "ignoring invalid saved node concurrency of 512 child tasks × 64 objects; using 32 × 4"; len(lines) != 1 || lines[0] != want {
+		t.Fatalf("logged %q, want %q", lines, want)
 	}
 }

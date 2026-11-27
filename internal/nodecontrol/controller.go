@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
@@ -119,8 +120,9 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 	}
 	c := &Controller{db: db, bytes: bytes, options: options, configured: configured, processID: hex.EncodeToString(nonce[:]), now: time.Now, next: map[string]time.Time{}, requests: newTaskRequestCounter(), changed: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 	var ignoredScans *int
+	var ignoredConcurrency *ConcurrencyConfig
 	err := db.Update(func(tx *state.Tx) error {
-		ignoredScans = nil
+		ignoredScans, ignoredConcurrency = nil, nil
 		found, err := tx.Get("node-control", "settings", &c.data)
 		if err != nil {
 			return err
@@ -144,14 +146,13 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 		if _, err := validatedRoots(c.data.Roots); err != nil {
 			return err
 		}
-		if value := c.data.Concurrency; value != nil {
-			if err := ValidateConcurrency(value.MaxConcurrentChildren, value.ObjectsPerChild); err != nil {
-				return errors.New("invalid saved node concurrency")
-			}
+		// A child concurrency or scan concurrency outside today's bounds, for
+		// example one a later version allowed before a downgrade, must not
+		// stop the Agent from starting. It is dropped, and the default applies.
+		if value := c.data.Concurrency; value != nil && ValidateConcurrency(value.MaxConcurrentChildren, value.ObjectsPerChild) != nil {
+			ignoredConcurrency = value
+			c.data.Concurrency = nil
 		}
-		// A scan concurrency outside today's bounds, for example one a later
-		// version allowed before a downgrade, must not stop the Agent from
-		// starting. It is dropped, and the default applies.
 		if value := c.data.ScanConcurrency; value != nil && ValidateScanConcurrency(*value) != nil {
 			ignoredScans = value
 			c.data.ScanConcurrency = nil
@@ -179,6 +180,9 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 	}
 	if ignoredScans != nil && options.Logf != nil {
 		options.Logf("ignoring invalid saved scan concurrency %d; using %d", *ignoredScans, DefaultScanConcurrency)
+	}
+	if ignoredConcurrency != nil && options.Logf != nil {
+		options.Logf("ignoring invalid saved node concurrency of %d child tasks × %d objects; using %d × %d", ignoredConcurrency.MaxConcurrentChildren, ignoredConcurrency.ObjectsPerChild, execution.DefaultChildConcurrency, execution.DefaultObjectConcurrency)
 	}
 	// The byte limiter enforces node bandwidth and persists it separately. On
 	// every start it is set to the target, as the request limits are: the saved

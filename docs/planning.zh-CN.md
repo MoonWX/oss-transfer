@@ -209,7 +209,7 @@ Master 从不访问存储端点。连接检查、存储桶列表、对象比对�
 | --- | --- | --- | --- |
 | 节点带宽 | 2,000 Mbps | 主机带宽达到 10 Gbps 或更高 | **执行节点 → 实时状态 → 调整**，或 `oss-transfer-cli limit set bandwidth 8 --unit Gbps --all` |
 | 节点 LIST / PUT / HEAD 上限 | 每秒 100 / 1,400 / 2,800 次 | 小对象很多，且服务商允许更高速率 | **调整**，或 `limit set list 500 --all` |
-| 子任务并发和每个子任务的对象数 | 32 和 4 | 延迟高或对象小，带宽没有用满（最多 256、64，合计 1,024 个对象） | **执行节点 → 编辑节点**，或 `node update <节点> --child-concurrency 64 --object-concurrency 8` |
+| 子任务并发和每个子任务的对象数 | 32 和 4 | 延迟高或对象小，带宽没有用满（最多 256、64，合计 16,384 个对象） | **执行节点 → 编辑节点**，或 `node update <节点> --child-concurrency 64 --object-concurrency 8` |
 | 对象比对结果预算 | 每个执行节点 2 GiB，保留 30 天 | 预计会有大量差异 | 执行节点 `service.json` 中的 `comparison`（见[结果的保存和清理](operations.zh-CN.md#结果的保存和清理)） |
 
 每次只调高一项，观察限流状态和错误率再决定下一步。

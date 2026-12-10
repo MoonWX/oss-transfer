@@ -209,7 +209,7 @@ Small objects are limited mainly by request rates and latency; large objects are
 | --- | --- | --- | --- |
 | Node bandwidth | 2,000 Mbps | The host has 10 Gbps or more | **Execution nodes → Live status → Adjust**, or `oss-transfer-cli limit set bandwidth 8 --unit Gbps --all` |
 | Node LIST / PUT / HEAD limits | 100 / 1,400 / 2,800 per second | Many small objects and the provider allows higher rates | **Adjust**, or `limit set list 500 --all` |
-| Child task concurrency and objects per child task | 32 and 4 | High latency or small objects leave bandwidth unused (maximum 256, 64, for a total of 1,024 objects) | **Execution nodes → Edit node**, or `node update <node> --child-concurrency 64 --object-concurrency 8` |
+| Child task concurrency and objects per child task | 32 and 4 | High latency or small objects leave bandwidth unused (maximum 256, 64, for a total of 16,384 objects) | **Execution nodes → Edit node**, or `node update <node> --child-concurrency 64 --object-concurrency 8` |
 | Comparison result budget | 2 GiB per execution node, kept 30 days | You expect many differences | `comparison` in the execution node's `service.json` (see [result storage](operations.md#result-storage-and-retention)) |
 
 Raise one setting at a time and observe the throttling status and error rate before deciding the next step.

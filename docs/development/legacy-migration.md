@@ -145,9 +145,9 @@ Retry, concurrency and multipart settings use the Go execution profile after con
 | Setting | Value |
 | --- | --- |
 | Request retries | AWS SDK standard policy, at most 3 attempts including the original request; throttled requests (HTTP 429 or 503, or a throttling error code) get up to 10 attempts with randomized backoff ([storage throttling](../operations.md#storage-throttling)) |
-| Object execution | Up to 32 active child tasks per Agent and 4 object workers per child by default; each node accepts 1–256 children and 1–64 objects per child, with children × objects at most 1,024 ([node concurrency](../operations.md#node-concurrency)) |
+| Object execution | Up to 32 active child tasks per Agent and 4 object workers per child by default; each node accepts 1–256 children and 1–64 objects per child, with children × objects at most 16,384 ([node concurrency](../operations.md#node-concurrency)) |
 | Discovery | Up to 2 scans per Agent; batches of at most 128 objects or 256 MiB of described content; oversized objects use a separate batch |
-| Admission | At most 1,024 unfinished child jobs per Agent; new work waits when the budget is full |
+| Admission | At most 16,384 unfinished child jobs per Agent; new work waits when the budget is full |
 | Multipart upload | 8 MiB parts, up to 4 concurrent part requests and 32 MiB of payload buffers per streamed write; large request bodies may use spool files |
 | Large objects | Objects of 128 MiB or more move as parallel byte ranges within one Agent: 4 ranges per object, and up to 16 per object while the node has idle object slots, all within the Agent's 256 MiB transfer memory budget. Transfers to object storage send the ranges as multipart parts (16 MiB parts for objects of 1 GiB or more), but stream each object when the task has its own bandwidth, LIST / GET or PUT limit. Downloads to a local directory fetch 8 MiB ranges and write them in order; under a bandwidth or LIST / GET limit an object holds at most about one second of its reads in ranges and is streamed below two ranges per second ([large objects](../operations.md#large-objects)) |
 | Result persistence | Batches of 128 results or every 1 second; final results and child completion commit together immediately |

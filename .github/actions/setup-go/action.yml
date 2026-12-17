@@ -34,7 +34,7 @@ runs:
       shell: bash
       env:
         PURPOSE: ${{ inputs.purpose }}
-        DEPENDENCIES: ${{ hashFiles('go.sum', 'cli/go.sum') }}
+        DEPENDENCIES: ${{ hashFiles('go.sum', 'cli/go.sum', 'eventqueue/go.sum') }}
       run: |
         [[ "$PURPOSE" =~ ^[a-z]+$ ]] || { echo "Invalid Go cache purpose: $PURPOSE" >&2; exit 1; }
         prefix="go-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION)-$PURPOSE-"

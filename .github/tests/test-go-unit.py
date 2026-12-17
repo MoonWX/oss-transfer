@@ -67,6 +67,15 @@ class ShardPlanTests(unittest.TestCase):
         # All three weigh 10 when TestNew arrives; ties go to the fewest tests.
         self.assertEqual(next(shard["tests"] for shard in shards if "TestNew" in shard["tests"]), ["TestA", "TestNew"])
 
+    def test_unequal_measured_totals_spread_untimed_tests(self):
+        known = {"TestA": 10.0, "TestB": 9.999, "TestC": 9.998}
+        new = [f"TestNew{i:03d}" for i in range(239)]
+        shards, unknown = UNIT.plan_shards([*known, *reversed(new)], known, 3)
+        self.assertEqual(unknown, new)
+        self.assertEqual([len(s["tests"]) - 1 for s in shards], [79, 80, 80])
+        self.assertEqual([s["seconds"] for s in shards], [10.0, 9.999, 9.998])
+        self.assertEqual(sorted(name for s in shards for name in s["tests"]), sorted([*known, *new]))
+
     def test_more_shards_than_tests_never_creates_an_empty_shard(self):
         shards, _ = UNIT.plan_shards(["TestOnly"], {}, 3)
         self.assertEqual([shard["tests"] for shard in shards], [["TestOnly"]])

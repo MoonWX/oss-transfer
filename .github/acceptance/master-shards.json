@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-test seconds for go test -race ./internal/master, measured locally on Apple Silicon (go1.26.5). Shards are assigned longest-first; tests missing here go to the lightest shard, so stale entries cost balance, never coverage.",
+  "_comment": "Per-test seconds for go test -race ./internal/master, measured locally on Apple Silicon (go1.26.5). Measured tests use longest-first assignment. Untimed tests are interleaved across shards, beginning with the lightest.",
   "package": "internal/master",
   "shards": 3,
   "packageOrder": [

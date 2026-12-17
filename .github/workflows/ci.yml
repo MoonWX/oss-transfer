@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ['install.sh', 'build.sh', 'Dockerfile', 'docker-compose.yml', '.dockerignore', 'cmd/**', 'internal/**', 'go.mod', 'go.sum', 'VERSION', 'scripts/build.sh', 'scripts/sync-installer-source.py', '.github/actions/**', 'deploy/native/**', 'docs/migration.md', 'frontend/**', 'cli/**', 'eventqueue/**', '.github/acceptance/**', '.github/tests/**', '.github/scripts/resolve-ci-artifacts.py', '.github/workflows/ci.yml', '.github/workflows/release.yml', 'deploy/verify-release-image.sh']
+    paths: ['install.sh', 'build.sh', 'Dockerfile', 'docker-compose.yml', '.dockerignore', 'cmd/**', 'internal/**', 'go.mod', 'go.sum', 'VERSION', 'scripts/**', 'deploy/manual/**', '.github/actions/**', 'deploy/native/**', 'docs/migration.md', 'frontend/**', 'cli/**', 'eventqueue/**', '.github/acceptance/**', '.github/tests/**', '.github/scripts/resolve-ci-artifacts.py', '.github/workflows/ci.yml', '.github/workflows/release.yml', 'deploy/verify-release-image.sh']
   schedule:
     # Nightly full scope (02:40 UTC+8): every Go test on every platform and
     # every transfer scenario on the emulated and FreeBSD platforms.
@@ -101,8 +101,12 @@ jobs:
               status=1
             fi
             # shellcheck disable=SC2016 # Expanded by the per-file shell.
-            printf '%s\0' .github/tests/test-*.py | xargs -0 -P4 -I{} sh -c \
+            printf '%s\0' .github/tests/test-*.py scripts/tests/test_*.py | xargs -0 -P4 -I{} sh -c \
               'python3 "$1" -v > "$2/$(basename "$1" .py).log" 2>&1 || { echo "$1" >> "$2/failed"; exit 1; }' _ {} "$checks" || status=1
+            if ! node --test scripts/tests/*.test.mjs > "$checks/test-event-relay.log" 2>&1; then
+              echo 'node --test scripts/tests' >> "$checks/failed"
+              status=1
+            fi
             if [[ -n "${messages:-}" ]] && ! wait "$messages"; then echo 'npm run test:messages' >> "$checks/failed"; status=1; fi
             exit "$status"
           ) &

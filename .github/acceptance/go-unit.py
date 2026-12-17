@@ -80,14 +80,19 @@ def platform_tests(listed, directory, files):
 
 
 def plan_shards(names, seconds, count):
-    """Assign longest-first to the lightest shard; unknown tests go to the lightest too."""
+    """Balance measured work first, then interleave untimed tests across shards."""
     known = sorted((name for name in names if name in seconds), key=lambda name: (-seconds[name], name))
     unknown = sorted(name for name in names if name not in seconds)
     shards = [{"tests": [], "seconds": 0.0} for _ in range(max(1, min(count, len(names))))]
-    for name in known + unknown:
+    for name in known:
         lightest = min(shards, key=lambda shard: (shard["seconds"], len(shard["tests"])))
         lightest["tests"].append(name)
-        lightest["seconds"] += float(seconds.get(name, 0))
+        lightest["seconds"] += float(seconds[name])
+    # Even a tiny difference between measured totals would otherwise send
+    # every new test (weight zero) to the same shard indefinitely.
+    order = sorted(shards, key=lambda shard: (shard["seconds"], len(shard["tests"])))
+    for index, name in enumerate(unknown):
+        order[index % len(order)]["tests"].append(name)
     check_union(shards, names)
     return sorted(shards, key=lambda shard: -shard["seconds"]), unknown
 
@@ -213,7 +218,7 @@ def main():
         print(f"Union check: {len(selected)} of {len(names)} listed tests in {timings['package']} = "
               f"{' + '.join(str(len(s['tests'])) for s in shards)} across {len(shards)} shards", flush=True)
         if unknown:
-            print("Untimed tests assigned to the lightest shard: " + ", ".join(unknown), flush=True)
+            print(f"Distributed {len(unknown)} untimed tests across {len(shards)} shards", flush=True)
         commands = [(f"master-{index}", ["go", "test", "-count=1", TIMEOUT, *race,
                                         "-run", run_pattern(shard["tests"]), master])
                     for index, shard in enumerate(shards, 1)]

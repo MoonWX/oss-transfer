@@ -53,7 +53,7 @@ type S3Config struct {
 	RangedReadMinSize int64
 	// PartLender lets ranged uploads borrow part slots while the node is idle.
 	PartLender *PartLender
-	// Parts exceeding their buffer share or 64 MiB are spooled here for retries.
+	// A streamed part too large for the write buffer or 64 MiB is spooled here for retries.
 	SpoolDirectory string
 	// RetryMaxAttempts bounds attempts for ordinary retryable errors (default 3).
 	RetryMaxAttempts int
@@ -684,6 +684,22 @@ func (s *S3) multipart(ctx context.Context, key string, reader io.Reader, option
 	return result, err
 }
 
+// streamBudget reduces concurrency if a complete part fits the write
+// budget but an equal share per configured slot would force every part to
+// disk. Large parts keep the spool path and a bounded copy buffer. Waiting
+// for the node-wide resident budget never spills a part to disk.
+func (s *S3) streamBudget(partSize int64) (int, int64) {
+	concurrency := min(s.partConcurrency, int(s.maxBufferedBytes/(256*1024)))
+	maxPart := min(maxMemoryPart, s.maxBufferedBytes)
+	if s.uploadMemory != nil {
+		maxPart = min(maxPart, s.uploadMemory.capacity)
+	}
+	if partSize <= maxPart {
+		concurrency = min(concurrency, int(s.maxBufferedBytes/partSize))
+	}
+	return concurrency, min(maxPart, s.maxBufferedBytes/int64(concurrency))
+}
+
 // uploadParts reads the source once in order. A slot is acquired before allocating
 // or spooling a part, so a slow server cannot accumulate unbounded queued bodies.
 func (s *S3) uploadParts(ctx context.Context, key string, input io.Reader, size, partSize int64, uploadID *string, progress WriteProgress) ([]types.CompletedPart, error) {
@@ -691,10 +707,7 @@ func (s *S3) uploadParts(ctx context.Context, key string, input io.Reader, size,
 	stop := interruptInput(uploadContext, input)
 	defer func() { stop(); cancel() }()
 	reader := contextReader{uploadContext, input}
-	// Each active slot has its own share of the payload budget, including the
-	// last (smaller) part of an otherwise disk-spooled upload.
-	concurrency := min(s.partConcurrency, int(s.maxBufferedBytes/(256*1024)))
-	memoryLimit := min(maxMemoryPart, s.maxBufferedBytes/int64(concurrency))
+	concurrency, memoryLimit := s.streamBudget(partSize)
 	slots := make(chan struct{}, concurrency)
 	count := int((size + partSize - 1) / partSize)
 	parts := make([]types.CompletedPart, count)

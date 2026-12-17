@@ -24,9 +24,9 @@ const (
 	rangeReadAttempts         = 3
 )
 
-// multipartPartSize keeps the 10,000-part limit. Only ranged parts grow for
-// large objects: they are always resident, whereas a larger streamed part
-// would exceed its MaxBufferedBytes share and be spooled to disk.
+// The 1 GiB threshold applies only to ranged reads. Streaming keeps its
+// configured part size to preserve concurrency. Both paths may need larger
+// parts to stay within 10,000 parts per object.
 func (s *S3) multipartPartSize(size int64, ranged bool) int64 {
 	partSize := s.partSize
 	if ranged && size >= largeObjectSize && partSize < largeObjectPartSize {

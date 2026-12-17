@@ -184,11 +184,15 @@ func serve(ctx context.Context, config servicehost.Config, options agent.Options
 	if err != nil {
 		return err
 	}
-	db, err := state.Open(filepath.Join(config.DataDirectory, "agent.db"))
+	db, err := state.OpenRuntime(filepath.Join(config.DataDirectory, "agent.db"), config.DeferFreelistSync)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			servicehost.Logf("Close state database: %v", err)
+		}
+	}()
 	// Storage retries, transfers and the Master connection are written to
 	// the service log.
 	transferstore.SetRetryLogger(func(line string) { servicehost.Logf("%s", line) })

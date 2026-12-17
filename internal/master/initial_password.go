@@ -19,17 +19,24 @@ const initialAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 // 18 random bytes used before.
 const initialPasswordLength = 24
 
-func initialCredential() (password, hash string, err error) {
+func generateInitialPassword() (string, error) {
 	characters := make([]byte, initialPasswordLength)
 	limit := big.NewInt(int64(len(initialAlphabet)))
 	for i := range characters {
 		index, err := rand.Int(rand.Reader, limit)
 		if err != nil {
-			return "", "", err
+			return "", err
 		}
 		characters[i] = initialAlphabet[index.Int64()]
 	}
-	password = string(characters)
+	return string(characters), nil
+}
+
+func initialCredential() (password, hash string, err error) {
+	password, err = generateInitialPassword()
+	if err != nil {
+		return "", "", err
+	}
 	hash, err = auth.HashPassword(password)
 	return
 }

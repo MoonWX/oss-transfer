@@ -45,17 +45,7 @@ func probeConnection(parent context.Context, c q.Connection) (bool, error) {
 		} else {
 			plain = os.Getenv("rocketmq.client.enableSsl") == "false"
 		}
-		var conn net.Conn
-		var err error
-		if plain {
-			conn, err = localDial(ctx, addr)
-		} else {
-			conn, err = (&tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}).DialContext(ctx, "tcp", addr)
-		}
-		if err != nil {
-			return true, err
-		}
-		return true, conn.Close()
+		return true, probeTransport(ctx, addr, plain)
 	case "smq":
 		client := mns.NewAliMNSClientWithConfig(mns.AliMNSClientConfig{EndPoint: c.Address, AccessKeyId: c.AccessKey, AccessKeySecret: c.SecretKey, Token: c.Token, TimeoutSecond: 8})
 		_, err := mns.NewMNSQueueManager(client).ListQueue("", 1, "")
@@ -93,4 +83,18 @@ func probeConnection(parent context.Context, c q.Connection) (bool, error) {
 		return false, err
 	}
 	return false, errSettings
+}
+
+func probeTransport(ctx context.Context, addr string, plain bool) error {
+	var conn net.Conn
+	var err error
+	if plain {
+		conn, err = localDial(ctx, addr)
+	} else {
+		conn, err = (&tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}).DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return err
+	}
+	return conn.Close()
 }

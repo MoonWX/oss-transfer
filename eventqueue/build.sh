@@ -39,13 +39,16 @@ for platform in "${targets[@]}"; do
     -o "$dir/$exe" .
   mkdir "$dir/examples"
   cp examples/*.json "$dir/examples/"
+  mkdir "$dir/receiver"
+  cp receiver/*.json receiver/haproxy.cfg receiver/README.md receiver/README.zh-CN.md "$dir/receiver/"
   printf 'Version: %s\nCommit: %s\nBuildTime: %s\nPlatform: %s\n' "$version" "$revision" "$stamp" "$platform" > "$dir/VERSION"
   files=("$exe" VERSION)
   if [[ "$system" = linux ]]; then
     cp oss-transfer-queue@.service "$dir/"
+    cp receiver/oss-transfer-receiver@.service "$dir/receiver/"
     files+=(oss-transfer-queue@.service)
   fi
-  (cd "$dir" && shasum -a 256 "${files[@]}" examples/*.json > SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null)
+  (cd "$dir" && shasum -a 256 "${files[@]}" examples/*.json receiver/* > SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null)
   if [[ "$system" = windows ]]; then
     archive="$name.zip"
     (cd "$stage" && zip -X -q -r "$archive" "$name")

@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ['install.sh', 'build.sh', 'Dockerfile', 'docker-compose.yml', '.dockerignore', 'cmd/**', 'internal/**', 'go.mod', 'go.sum', 'VERSION', 'scripts/build.sh', 'scripts/sync-installer-source.py', '.github/actions/**', 'deploy/native/**', 'docs/migration.md', 'frontend/**', 'cli/**', '.github/acceptance/**', '.github/tests/**', '.github/scripts/resolve-ci-artifacts.py', '.github/workflows/ci.yml', '.github/workflows/release.yml', 'deploy/verify-release-image.sh']
+    paths: ['install.sh', 'build.sh', 'Dockerfile', 'docker-compose.yml', '.dockerignore', 'cmd/**', 'internal/**', 'go.mod', 'go.sum', 'VERSION', 'scripts/build.sh', 'scripts/sync-installer-source.py', '.github/actions/**', 'deploy/native/**', 'docs/migration.md', 'frontend/**', 'cli/**', 'eventqueue/**', '.github/acceptance/**', '.github/tests/**', '.github/scripts/resolve-ci-artifacts.py', '.github/workflows/ci.yml', '.github/workflows/release.yml', 'deploy/verify-release-image.sh']
   schedule:
     # Nightly full scope (02:40 UTC+8): every Go test on every platform and
     # every transfer scenario on the emulated and FreeBSD platforms.
@@ -327,6 +327,17 @@ jobs:
           args=(--output "$RUNNER_TEMP/unit" --scope "$QA_TEST_SCOPE" --parallel 3)
           if [[ "$QA_RACE" == true ]]; then args+=(--race); fi
           python .github/acceptance/go-unit.py "${args[@]}"
+      - name: Test the independent event receiver and queue drivers
+        if: steps.reuse.outputs.reuse_tests != 'true' && matrix.platform == 'linux/amd64'
+        working-directory: eventqueue
+        run: |
+          go test -mod=readonly -race ./...
+          go vet -mod=readonly ./...
+          BUILD_PLATFORMS=linux/amd64 bash build.sh
+          tar -xzf ../output/packages/oss-transfer-queue-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/oss-transfer-queue-linux-amd64"
+          shasum -a 256 -c SHA256SUMS
+          SOURCE_TOKEN="$(./oss-transfer-queue receiver -generate-token)" ./oss-transfer-queue receiver -config receiver/kafka-webhook.json -check
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.reuse.outputs.reuse_tests != 'true' && github.event_name != 'pull_request'
         with:

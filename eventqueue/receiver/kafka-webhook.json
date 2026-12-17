@@ -1,0 +1,16 @@
+{
+  "bucket": "photos",
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "prefix": "incoming/",
+    "queueFormat": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "queue": {
+    "type": "kafka",
+    "brokers": ["127.0.0.1:9092"],
+    "topic": "photos-incoming",
+    "plaintext": true
+  }
+}

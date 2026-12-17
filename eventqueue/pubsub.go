@@ -39,6 +39,15 @@ func pubsubDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	topic := "projects/" + o.Project + "/topics/" + o.Topic
 	sub := "projects/" + o.Project + "/subscriptions/" + o.Subscription
 	return driver{identity: topic,
+		ready: func(ctx context.Context) error {
+			c, err := pubsub.NewTopicAdminClient(ctx)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			_, err = c.GetTopic(ctx, &pb.GetTopicRequest{Topic: topic})
+			return err
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			c, err := pubsub.NewTopicAdminClient(ctx)
 			if err != nil {

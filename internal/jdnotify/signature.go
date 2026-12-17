@@ -79,8 +79,14 @@ func canonical(r *http.Request) (string, bool) {
 	return strings.Join([]string{r.Method, r.Header.Get("Content-MD5"), strings.ToLower(r.Header.Get("Content-Type")), r.Header.Get("Date"), strings.Join(headers, "\n"), r.URL.Path}, "\n"), true
 }
 
+// ValidAt lets an independent receiver withdraw from a load balancer when
+// its pinned signing certificate expires, even without incoming traffic.
+func (v *Verifier) ValidAt(now time.Time) bool {
+	return v != nil && !now.Before(v.from) && !now.After(v.until)
+}
+
 func (v *Verifier) Verify(r *http.Request, body []byte, now time.Time) bool {
-	if v == nil || now.Before(v.from) || now.After(v.until) || len(body) == 0 {
+	if !v.ValidAt(now) || len(body) == 0 {
 		return false
 	}
 	text, ok := canonical(r)

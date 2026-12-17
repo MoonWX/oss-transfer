@@ -1,0 +1,22 @@
+{
+  "bucket": "photos",
+  "ingress": {
+    "listen": "0.0.0.0:9443",
+    "provider": "jdcloud",
+    "ruleId": "photos-incoming",
+    "prefix": "incoming/",
+    "queueFormat": "jdcloud",
+    "tokenEnv": "SOURCE_TOKEN",
+    "certFile": "server.pem",
+    "keyFile": "server.key",
+    "clientCAFile": "proxy-ca.pem"
+  },
+  "queue": {
+    "type": "kafka",
+    "brokers": ["kafka-a.example.com:9093", "kafka-b.example.com:9093"],
+    "topic": "photos-incoming",
+    "sasl": "scram-sha-512",
+    "username": "oss-receiver",
+    "passwordEnv": "QUEUE_PASSWORD"
+  }
+}

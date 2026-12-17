@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,6 +29,7 @@ type counters struct {
 }
 type service struct {
 	managed              *managedQueue
+	receiver             *receiverHealth
 	cfg                  config
 	driver               driver
 	producer, quarantine *publisher
@@ -58,6 +58,10 @@ func (s *service) run(parent context.Context) error {
 	}()
 	failed := make(chan error, 1)
 	if i := s.cfg.Ingress; i != nil {
+		// Keep the commit worker alive through HTTP drain, including batched
+		// publishes already waiting for a broker acknowledgement.
+		commitCtx, stopCommits := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopCommits()
 		listener, err := net.Listen("tcp", i.Listen)
 		if err != nil {
 			return errors.New("cannot bind ingress listener")
@@ -65,16 +69,19 @@ func (s *service) run(parent context.Context) error {
 		defer listener.Close()
 		if s.driver.groupCommits {
 			s.commits = make(chan pendingWrite, cap(s.slots))
-			workers.Go(func() { s.commitLoop(ctx) })
+			workers.Go(func() { s.commitLoop(commitCtx) })
+		}
+		if s.receiver != nil {
+			workers.Go(func() { s.receiver.watch(ctx) })
 		}
 		srv := &http.Server{Handler: http.HandlerFunc(s.receive), ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
-			TLSConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
-			BaseContext: func(net.Listener) context.Context { return ctx }}
+			TLSConfig:   i.tlsConfig,
+			BaseContext: func(net.Listener) context.Context { return commitCtx }}
 		workers.Go(func() {
 			var err error
 			if i.CertFile != "" {
-				err = srv.ServeTLS(listener, i.CertFile, i.KeyFile)
+				err = srv.ServeTLS(listener, "", "")
 			} else {
 				err = srv.Serve(listener)
 			}
@@ -83,7 +90,10 @@ func (s *service) run(parent context.Context) error {
 			}
 		})
 		defer func() {
-			stop, done := context.WithTimeout(context.Background(), 15*time.Second)
+			if s.receiver != nil {
+				s.receiver.drain()
+			}
+			stop, done := context.WithTimeout(context.Background(), 25*time.Second)
 			defer done()
 			if srv.Shutdown(stop) != nil {
 				_ = srv.Close()
@@ -109,6 +119,13 @@ func (s *service) run(parent context.Context) error {
 }
 
 func execute() error {
+	if len(os.Args) > 1 && os.Args[1] == "receiver" {
+		return runReceiver(os.Args[2:])
+	}
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: oss-transfer-queue [-config FILE [-check] | receiver -config FILE [-check|-probe] | -version]")
+		flag.PrintDefaults()
+	}
 	managed := flag.Bool("managed", false, "Use private control pipes from OSS Transfer Master")
 	path := flag.String("config", "", "Queue service JSON file")
 	check := flag.Bool("check", false, "Validate local settings and required environment references offline")
@@ -131,11 +148,6 @@ func execute() error {
 	svc, err := configure(raw)
 	if err != nil {
 		return err
-	}
-	if i := svc.cfg.Ingress; i != nil && i.CertFile != "" {
-		if _, err := tls.LoadX509KeyPair(i.CertFile, i.KeyFile); err != nil {
-			return errors.New("invalid ingress TLS key pair")
-		}
 	}
 	if *check {
 		fmt.Println("Local queue configuration OK")

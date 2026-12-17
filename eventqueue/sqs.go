@@ -38,6 +38,14 @@ func sqsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return sqs.NewFromConfig(cfg), nil
 	}
 	return driver{identity: u.Host + u.Path,
+		ready: func(ctx context.Context) error {
+			c, err := open(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = c.GetQueueAttributes(ctx, &sqs.GetQueueAttributesInput{QueueUrl: &o.URL})
+			return err
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			c, err := open(ctx)
 			if err != nil {

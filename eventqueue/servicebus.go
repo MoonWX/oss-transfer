@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
+	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus/admin"
 )
 
 func init() { drivers["servicebus"] = busDriver }
@@ -55,6 +56,14 @@ func busDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		_ = c.Close(ctx)
 	}
 	return driver{identity: namespace + "/" + strings.ToLower(o.Queue),
+		ready: func(ctx context.Context) error {
+			c, err := admin.NewClientFromConnectionString(conn, nil)
+			if err != nil {
+				return err
+			}
+			_, err = c.GetQueueRuntimeProperties(ctx, o.Queue, nil)
+			return err
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			c, err := open()
 			if err != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,13 +33,17 @@ type config struct {
 type ingressConfig struct {
 	Listen             string `json:"listen"`
 	Provider           string `json:"provider"`
+	Prefix             string `json:"prefix,omitempty"`
+	QueueFormat        string `json:"queueFormat,omitempty"`
 	TokenEnv           string `json:"tokenEnv"`
 	RuleID             string `json:"ruleId,omitempty"`
 	SigningCertificate string `json:"signingCertificate,omitempty"`
 	CertFile           string `json:"certFile,omitempty"`
 	KeyFile            string `json:"keyFile,omitempty"`
+	ClientCAFile       string `json:"clientCAFile,omitempty"`
 	token              string
 	verifier           *jdnotify.Verifier
+	tlsConfig          *tls.Config
 }
 type deliveryConfig struct {
 	URL      string `json:"url"`
@@ -148,6 +153,15 @@ func (i *ingressConfig) validate() error {
 	if !validateFormat(i.Provider, i.RuleID) {
 		return errors.New("invalid ingress provider or ruleId")
 	}
+	if len(i.Prefix) > 1024 || strings.ContainsRune(i.Prefix, 0) {
+		return errors.New("invalid ingress prefix")
+	}
+	if i.QueueFormat != "" && i.QueueFormat != objectevent.Webhook && !(i.Provider == objectevent.JDCloud && i.QueueFormat == objectevent.JDCloud) {
+		return errors.New("use webhook format or preserve jdcloud for a signed JD Cloud source")
+	}
+	if i.ClientCAFile != "" && i.CertFile == "" {
+		return errors.New("clientCAFile requires TLS")
+	}
 	i.token, e = secret(i.TokenEnv)
 	if e != nil || !tokenPattern.MatchString(i.token) {
 		return errors.New("ingress needs a 43-character base64url secret in tokenEnv")
@@ -167,7 +181,7 @@ func (i *ingressConfig) validate() error {
 	} else if i.SigningCertificate != "" {
 		return errors.New("signingCertificate is only valid with jdcloud")
 	}
-	return nil
+	return i.loadTLS()
 }
 func (d *deliveryConfig) validate() error {
 	u, e := endpoint(d.URL, "https", "http")
@@ -213,7 +227,7 @@ func configure(raw []byte) (*service, error) {
 		if err := c.Delivery.validate(); err != nil {
 			return nil, err
 		}
-		if c.Ingress != nil && (c.Delivery.Format != objectevent.Webhook || c.Ingress.token == c.Delivery.token) {
+		if c.Ingress != nil && (c.Delivery.Format != objectevent.Webhook || c.Ingress.QueueFormat == objectevent.JDCloud || c.Ingress.token == c.Delivery.token) {
 			return nil, errors.New("use webhook format and independent ingress and delivery credentials")
 		}
 	}

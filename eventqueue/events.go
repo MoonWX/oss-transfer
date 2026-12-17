@@ -23,6 +23,10 @@ const maxMessage = 2 << 20
 // Decode vendor-specific key escaping exactly once. Queue only literal
 // keys, never the signed request, receipt credentials or an object URL.
 func normalize(format, rule, bucket string, raw []byte) ([]byte, error) {
+	return normalizePrefix(format, rule, bucket, "", raw)
+}
+
+func normalizePrefix(format, rule, bucket, prefix string, raw []byte) ([]byte, error) {
 	if len(raw) == 0 || len(raw) > maxMessage {
 		return nil, errMalformed
 	}
@@ -48,7 +52,7 @@ func normalize(format, rule, bucket string, raw []byte) ([]byte, error) {
 		if e.Bucket != bucket {
 			return nil, errMalformed
 		}
-		if !e.Removed && !e.Test && !e.SkipProbe {
+		if !e.Removed && !e.Test && !e.SkipProbe && strings.HasPrefix(e.Key, prefix) {
 			msg.Keys = append(msg.Keys, e.Key)
 		}
 	}
@@ -63,6 +67,18 @@ func normalize(format, rule, bucket string, raw []byte) ([]byte, error) {
 	}
 	return b.Bytes()[:b.Len()-1], nil
 }
+
+func (i *ingressConfig) message(bucket string, raw []byte) ([]byte, error) {
+	if i.QueueFormat == objectevent.JDCloud {
+		b, err := objectevent.JDCloudHints(raw, i.RuleID, bucket, i.Prefix)
+		if err != nil || len(b) > maxMessage {
+			return nil, errMalformed
+		}
+		return b, nil
+	}
+	return normalizePrefix(i.Provider, i.RuleID, bucket, i.Prefix, raw)
+}
+
 func (i *ingressConfig) authorized(r *http.Request) bool {
 	if r.Method != http.MethodPost || r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Content-Encoding")) != 0 {
 		return false
@@ -96,6 +112,9 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	i := s.cfg.Ingress
+	if s.receiver != nil && s.receiver.handle(w, r) {
+		return
+	}
 	if !i.authorized(r) {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -158,7 +177,7 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"validationResponse": code})
 		return
 	}
-	body, err := normalize(i.Provider, i.RuleID, s.cfg.Bucket, raw)
+	body, err := i.message(s.cfg.Bucket, raw)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -168,7 +187,16 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if s.enqueue(r.Context(), body) != nil {
+	ctx := r.Context()
+	if s.receiver != nil {
+		// Once the entire authenticated notification has arrived, finish
+		// the bounded publish even if the proxy loses its client connection.
+		ctx = context.WithoutCancel(ctx)
+	}
+	if s.enqueue(ctx, body) != nil {
+		if s.receiver != nil {
+			s.receiver.publishFailure()
+		}
 		s.stats.failed.Add(1)
 		w.Header().Set("Retry-After", "5")
 		w.WriteHeader(http.StatusServiceUnavailable)

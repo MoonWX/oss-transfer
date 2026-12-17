@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/twmb/franz-go/pkg/kversion"
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 )
 
@@ -29,7 +31,7 @@ type kafkaSettings struct {
 
 func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	var o kafkaSettings
-	if !strict(raw, &o) || len(o.Brokers) == 0 || o.Topic == "" || read && o.Group == "" {
+	if !strict(raw, &o) || len(o.Brokers) == 0 || !validTopic(o.Topic) || read && o.Group == "" {
 		return driver{}, errSettings
 	}
 	if o.SessionSeconds == 0 {
@@ -74,6 +76,23 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	brokers := slices.Clone(o.Brokers)
 	slices.Sort(brokers)
 	return driver{identity: strings.Join(brokers, ",") + "/" + o.Topic,
+		ready: func(ctx context.Context) error {
+			// v4 is the first Metadata request with the auto-create switch.
+			c, err := kgo.NewClient(append(base, kgo.MinVersions(kversion.V0_11_0()))...)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			req := kmsg.NewPtrMetadataRequest()
+			req.AllowAutoTopicCreation = false
+			req.IncludeTopicAuthorizedOperations = true
+			req.Topics = []kmsg.MetadataRequestTopic{{Topic: &o.Topic}}
+			metadata, err := req.RequestWith(ctx, c)
+			if err != nil {
+				return err
+			}
+			return topicReady(metadata, o.Topic)
+		},
 		probe: func(ctx context.Context) error {
 			c, err := kgo.NewClient(base...)
 			if err != nil {
@@ -87,8 +106,14 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			if err != nil {
 				return nil, err
 			}
-			return &sender{close: c.Close, send: func(ctx context.Context, b []byte) error {
-				return c.ProduceSync(ctx, &kgo.Record{Topic: o.Topic, Value: b}).FirstErr()
+			return &sender{close: c.Close, sendMany: func(ctx context.Context, batch [][]byte) error {
+				records := make([]*kgo.Record, len(batch))
+				for j, body := range batch {
+					records[j] = &kgo.Record{Topic: o.Topic, Value: body}
+				}
+				// A partial result fails the batch. Redelivery of a probe for
+				// the same object is safe, acknowledging an unsent probe is not.
+				return c.ProduceSync(ctx, records...).FirstErr()
 			}}, nil
 		},
 		consume: func(ctx context.Context, accept deliver) error {
@@ -124,4 +149,38 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			return ctx.Err()
 		},
 	}, nil
+}
+
+func validTopic(s string) bool {
+	if len(s) == 0 || len(s) > 249 || s == "." || s == ".." {
+		return false
+	}
+	for _, c := range s {
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func topicReady(m *kmsg.MetadataResponse, name string) error {
+	if m == nil || len(m.Topics) != 1 {
+		return errUnconfirmed
+	}
+	t := m.Topics[0]
+	if t.ErrorCode != 0 || t.IsInternal || t.Topic == nil || *t.Topic != name || len(t.Partitions) == 0 {
+		return errUnconfirmed
+	}
+	// A Describe-only producer can read healthy metadata but cannot send.
+	// Older brokers and proxies may omit the optional operations bitmap.
+	omitted := kmsg.NewMetadataResponseTopic().AuthorizedOperations
+	if m.Version >= 8 && t.AuthorizedOperations != omitted && t.AuthorizedOperations&(1<<kmsg.ACLOperationWrite) == 0 {
+		return errUnconfirmed
+	}
+	for _, p := range t.Partitions {
+		if p.ErrorCode != 0 || p.Leader < 0 || !slices.Contains(p.ISR, p.Leader) {
+			return errUnconfirmed
+		}
+	}
+	return nil
 }

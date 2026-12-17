@@ -80,6 +80,7 @@ func rocketDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			Credentials: &credentials.SessionCredentials{AccessKey: ak, AccessSecret: sk, SecurityToken: token}}
 	}
 	return driver{identity: o.Endpoint + "/" + o.Namespace + "/" + o.Topic,
+		probe: func(ctx context.Context) error { return probeTransport(ctx, o.Endpoint, !rocket.EnableSsl) },
 		publish: func(ctx context.Context) (*sender, error) {
 			p, err := rocket.NewProducer(settings(""), rocket.WithTopics(o.Topic))
 			if err != nil {

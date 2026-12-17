@@ -1,0 +1,32 @@
+[Unit]
+Description=OSS Transfer independent event receiver (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=oss-transfer-receiver
+Group=oss-transfer-receiver
+WorkingDirectory=/etc/oss-transfer-receiver/%i
+EnvironmentFile=/etc/oss-transfer-receiver/%i/receiver.env
+ExecStartPre=/opt/oss-transfer-receiver/bin/oss-transfer-queue receiver -config receiver.json -check
+ExecStart=/opt/oss-transfer-receiver/bin/oss-transfer-queue receiver -config receiver.json
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=40s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

@@ -47,6 +47,7 @@ func pulsarDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return pulsar.NewClient(opts)
 	}
 	return driver{identity: u.Host + "/" + o.Topic,
+		probe: func(ctx context.Context) error { return probeTransport(ctx, u.Host, u.Scheme == "pulsar") },
 		publish: func(ctx context.Context) (*sender, error) {
 			c, err := connect()
 			if err != nil {

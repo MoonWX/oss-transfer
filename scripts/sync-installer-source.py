@@ -31,6 +31,20 @@ def sync(check=False):
     updated = {}
     for name in ('deploy/native/install.sh', 'install.sh'):
         updated[name] = replace_block((ROOT / name).read_text(), START, END, body, 'umask 077\n')
+    # Keep an offline uninstall safe even when only one script is available.
+    begin = '# BEGIN embedded data cleanup\n'
+    end = '# END embedded data cleanup\n'
+    cleanup = begin + (ROOT / 'deploy/native/uninstall-data.sh').read_text() + end
+    for name, anchor in [('deploy/native/install.sh', '# BEGIN uninstall\n'),
+                         ('install.sh', '# END embedded native installer\n'),
+                         ('deploy/manual/oss-transfer-run.sh', 'set -euo pipefail\n')]:
+        source = updated.get(name) or (ROOT / name).read_text()
+        if name == 'install.sh':
+            # The generated native script contains its own copy.
+            prefix, source = source.split(NATIVE_END, 1)
+            updated[name] = prefix + replace_block(NATIVE_END + source, begin, end, cleanup, anchor)
+        else:
+            updated[name] = replace_block(source, begin, end, cleanup, anchor)
     native = updated['deploy/native/install.sh']
     if DELIMITER in native or not native.endswith('\n'):
         raise SystemExit('deploy/native/install.sh cannot be embedded in install.sh')

@@ -86,6 +86,81 @@ class RunScriptTests(unittest.TestCase):
         self.unrelated.append(process)
         return process
 
+    def test_uninstall_stops_only_the_selected_role_and_removes_its_state(self):
+        cli = self.root/'oss-transfer-cli'
+        cli.write_text('cli')
+        auth = self.root/'oss-transfer-cli.local-auth.json'
+        auth.write_text('private')
+        master = self.data('master')
+        self.assertEqual(self.run_script('master','start').returncode, 0)
+        (master/'master.db.key').write_text('private')
+        agent = self.data('agent')
+        (agent/'agent.db').write_text('identity')
+        self.assertEqual(self.run_script('agent','start').returncode, 0)
+        plan = self.run_script('master', 'uninstall', '--dry-run')
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn('dry run', plan.stdout)
+        self.assertEqual(self.run_script('master','status').returncode, 0)
+        result = self.run_script('master','uninstall','--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root/'oss-transfer-master').exists())
+        self.assertFalse((master/'master.db.key').exists() or (master/'master.db').exists())
+        self.assertFalse((master/'run').exists() or (master/'logs').exists())
+        self.assertTrue(cli.exists() and auth.exists() and (master/'launcher').exists())
+        self.assertEqual(self.run_script('agent','status').returncode, 0)
+        result = self.run_script('--uninstall','--role','agent','--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(cli.exists() or auth.exists() or (agent/'agent.db').exists())
+        self.assertEqual(self.run_script('agent','uninstall','--yes').returncode, 0)
+
+    def test_keep_data_and_orphaned_pid_files(self):
+        master = self.data('master')
+        (master/'run').mkdir()
+        foreign = self.unrelated_process()
+        (master/'run/supervisor.pid').write_text(str(foreign.pid))
+        (master/'run/master.pid').write_text(str(foreign.pid))
+        (master/'run/listen').write_text('127.0.0.1:18000')
+        (master/'master.db.key').write_text('private')
+        result = self.run_script('master','uninstall','--keep-data','--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((master/'master.db.key').read_text(),'private')
+        self.assertEqual((master/'run/listen').read_text(),'127.0.0.1:18000')
+        self.assertIsNone(foreign.poll())
+        self.assertFalse((master/'run/supervisor.pid').exists())
+        self.assertFalse((self.root/'oss-transfer-master').exists())
+
+    def test_uninstall_rejects_links_and_other_installations(self):
+        self.assertNotEqual(self.run_script('master','uninstall','--data','typo','--yes').returncode,0)
+        self.assertTrue((self.root/'oss-transfer-master').exists())
+        master = self.data('master')
+        (master/'run').symlink_to(self.root, target_is_directory=True)
+        self.assertNotEqual(self.run_script('master','uninstall','--yes').returncode,0)
+        (master/'run').unlink()
+        (master/'run').mkdir()
+        (master/'master.db').write_text('state')
+        (master/'agent.db').write_text('another service')
+        self.assertNotEqual(self.run_script('master','uninstall','--yes').returncode,0)
+        self.assertTrue((self.root/'oss-transfer-master').exists())
+        self.assertTrue((master/'agent.db').exists() and (master/'master.db').exists())
+        self.assertNotEqual(self.run_script('master','uninstall','--data','/','--yes').returncode,0)
+        self.assertNotEqual(self.run_script('master','start','--dry-run').returncode,0)
+
+    def test_uninstall_matches_relative_data_paths(self):
+        data = self.root / 'custom data'
+        try:
+            started = self.run_script('master', 'start', '--data', './custom data')
+            self.assertEqual(started.returncode, 0, started.stderr)
+            (data / 'master.db').write_text('local')
+            self.assertNotEqual(self.run_script('master', 'uninstall', '--yes').returncode, 0)
+            self.assertTrue((data / 'run/supervisor.pid').exists())
+            result = self.run_script('master', 'uninstall', '--data', 'custom data', '--yes')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((data / 'master.db').exists())
+            self.assertFalse((data / 'run/supervisor.pid').exists())
+        finally:
+            if (data / 'run/supervisor.pid').exists():
+                self.run_script('master', 'stop', '--data', str(data))
+
     def test_join_link_is_used_when_the_data_directory_already_exists(self):
         data = self.data("agent")
         (data / "agent.db").write_text("identity of a removed node")

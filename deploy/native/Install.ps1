@@ -1,4 +1,5 @@
 ﻿# Native Go service installation. Run from an elevated PowerShell session.
+# .\Install.ps1 -Uninstall [-Role master|agent] [-KeepData] [-DryRun] [-Yes]
 [CmdletBinding()]
 param(
     [ValidateSet('master','agent')][string]$Role,
@@ -19,6 +20,9 @@ param(
     [string]$Listen = '0.0.0.0:1685',
     [string]$MasterUrl,
     [switch]$Upgrade,
+    [switch]$Uninstall,
+    [switch]$KeepData,
+    [switch]$DryRun,
     [switch]$WithAgent,
     [switch]$WithoutAgent,
     [switch]$Yes,
@@ -335,6 +339,255 @@ function New-LocalPackage([string]$Source,[string]$Architecture,[string]$Directo
     [IO.File]::WriteAllText((Join-Path $Directory 'manifest.tsv'),(($manifest -join "`n")+"`n"),[Text.UTF8Encoding]::new($false))
 }
 
+function Assert-DirectoryPath([string]$Path) {
+    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('\\') -or $Path -match '[\x00-\x1f"%]' -or [IO.Path]::GetFullPath($Path).TrimEnd('\') -cne $Path -or $Path -match '^[A-Za-z]:$') { throw "Use a clean local absolute path: $Path" }
+    $ancestor = $Path
+    while ($ancestor) {
+        if (Test-Path -LiteralPath $ancestor) {
+            $item = Get-Item -LiteralPath $ancestor -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Directory is a link or non-directory: $ancestor" }
+        }
+        $ancestor = Split-Path $ancestor -Parent
+    }
+}
+function Assert-RegularFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Expected a regular file: $Path" }
+}
+function Read-InstallationRoot($Record,[string]$Directory) {
+    if (-not $Record.PSObject.Properties['rootDir'] -or -not $Record.rootDir) { return '' }
+    $savedRoot = [string]$Record.rootDir
+    $roleBase = Join-Path $savedRoot $Record.role
+    if (-not $Directory.Equals((Join-Path $roleBase 'bin'),[StringComparison]::OrdinalIgnoreCase) -or
+        -not ([string]$Record.config).Equals((Join-Path (Join-Path $roleBase 'config') 'service.json'),[StringComparison]::OrdinalIgnoreCase) -or
+        -not $Record.PSObject.Properties['dataDir'] -or
+        -not ([string]$Record.dataDir).Equals((Join-Path $roleBase 'data'),[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Recorded installation root does not match its configuration and data directories.'
+    }
+    return $savedRoot
+}
+function Write-UTF8([string]$Path,[string]$Text) { [IO.File]::WriteAllText($Path,$Text,(New-Object Text.UTF8Encoding($false))) }
+
+# Uninstall is resolved entirely from local installation records. Inspect
+# every target and any shared CLI before stopping the first service.
+function Get-UninstallTargets {
+    $locations = @{}
+    $defaultRoot = Join-Path $env:ProgramData 'OSS Transfer'
+    foreach ($kind in @('master','agent')) {
+        foreach ($baseDir in @($RootDir,$defaultRoot)) { $locations[(Join-Path $baseDir "$kind\bin")] = $true }
+        $locations[(Join-Path $env:ProgramFiles "OSS Transfer\$kind")] = $true
+    }
+    if ($InstallDir) { $locations[$InstallDir] = $true }
+    $services = @{}
+    foreach ($svc in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {
+        $services[$svc.Name] = $svc
+        if ($svc.PathName -match '^"([^"]+\\oss-transfer-(?:master|agent)\.exe)"(?:\s|$)') {
+            $locations[(Split-Path $Matches[1] -Parent)] = $true
+        }
+    }
+    foreach ($directory in @($locations.Keys | Sort-Object)) {
+        $recordPath = Join-Path $directory 'install.json'
+        if (-not (Test-Path -LiteralPath $recordPath)) { continue }
+        Assert-DirectoryPath $directory
+        Assert-RegularFile $recordPath
+        $record = Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $kind = [string]$record.role
+        $name = [string]$record.serviceName
+        if ($kind -notin @('master','agent') -or $name -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$') { throw "Invalid installation record: $recordPath" }
+        $selected = ((-not $InstallDir -or $directory -eq $InstallDir) -and
+            (-not $rootExplicit -or $directory.StartsWith($RootDir+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) -and
+            (-not $Role -or $Role -eq $kind) -and (-not $ServiceName -or $ServiceName -eq $name))
+        if (-not $selected -and $directory -eq $InstallDir) { throw "Uninstall target does not match $recordPath" }
+        $cli = if ($record.PSObject.Properties['cliPath']) { [string]$record.cliPath } else { '' }
+        $data = if ($record.PSObject.Properties['dataDir']) { [string]$record.dataDir } else { '' }
+        $backups = if ($record.PSObject.Properties['backupDir']) { [string]$record.backupDir } else { '' }
+        $settings = [string]$record.config
+        $exe = Join-Path $directory "oss-transfer-$kind.exe"
+        $svc = $services[$name]
+        $savedRoot = ''
+        if ($selected) {
+            $savedRoot = Read-InstallationRoot $record $directory
+            if ([IO.Path]::GetFileName($settings) -ine 'service.json') { throw "Unexpected service configuration: $settings" }
+            Assert-DirectoryPath (Split-Path $settings -Parent)
+            if (Test-Path -LiteralPath $settings) {
+                Assert-RegularFile $settings
+                $configRecord = Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($configRecord.serviceName -ne $name -or ($data -and $data -ne $configRecord.dataDirectory)) { throw "Configuration does not match $recordPath" }
+                $data = [string]$configRecord.dataDirectory
+            }
+            if ($svc -and ($svc.PathName -ine ('"'+$exe+'" --config "'+$settings+'"') -or $svc.StartName -ne 'LocalSystem')) {
+                throw "Service $name does not belong to $recordPath"
+            }
+            if ($cli) {
+                if ([IO.Path]::GetFileName($cli) -ine 'oss-transfer-cli.exe') { throw "Invalid CLI location in $recordPath" }
+                Assert-DirectoryPath (Split-Path $cli -Parent)
+            }
+            foreach ($where in @($data,$backups)) {
+                if (-not $where) { continue }
+                Assert-DirectoryPath $where
+                if ($where -in @($env:USERPROFILE,$env:ProgramData,$env:SystemRoot,$env:ProgramFiles,$env:APPDATA,$RootDir)) { throw "Protected directory: $where" }
+            }
+            if ($data -and -not $KeepData) {
+                $other = if ($kind -eq 'master') { 'agent' } else { 'master' }
+                if (Test-Path -LiteralPath (Join-Path $data "$other.db")) { throw "Shared state directory: $data" }
+                foreach ($suffix in @('.db','.db.key')) {
+                    $file = Join-Path $data ($kind+$suffix)
+                    if (Test-Path -LiteralPath $file) { Assert-RegularFile $file }
+                }
+            }
+            if (Test-Path -LiteralPath $exe) { Assert-RegularFile $exe }
+        }
+        [PSCustomObject]@{Selected=$selected; Name=$name; Role=$kind; Record=$recordPath; Config=$settings; Data=$data;
+            CLI=$cli; Binary=$exe; Backups=$backups; Root=$savedRoot; Service=$svc; Version=(Get-RecordedVersion $record)}
+    }
+}
+
+function Remove-InstalledFile([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        Assert-DirectoryPath (Split-Path $Path -Parent)
+        Assert-RegularFile $Path
+        [IO.File]::Delete($Path)
+    }
+}
+function Remove-EmptyInstallationDirectory([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Assert-DirectoryPath $Path
+    if (@(Get-ChildItem -LiteralPath $Path -Force).Count -eq 0) {
+        [IO.Directory]::Delete($Path,$false)
+    } else {
+        Write-Host ((Get-InstallText 'Kept other files in {0}' '已保留 {0} 中的其他文件') -f $Path)
+    }
+}
+function Remove-InstallationData([string]$Path,[string]$Kind,[string]$Relative = '') {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Assert-DirectoryPath $Path
+    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Force)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $key = $Relative+$item.Name
+        if ($item.PSIsContainer) {
+            if ($key -match '^(logs|runtime|runtime/updates|packages|spool|comparisons|(comparisons|runtime/updates)/[a-f0-9]{32})$') {
+                Remove-InstallationData $item.FullName $Kind ($key+'/')
+            }
+        } elseif ($key -in @("$Kind.db","$Kind.db.key",'cli-cluster.json','cli-local-auth.json','runtime/ready','runtime/ready.request','runtime/ready.committed','runtime/updates/status.json') -or
+            $key -match '^logs/service\.log(\.[0-9]+(\.gz)?)?$' -or
+            $key -match '^runtime/updates/[a-f0-9]{32}/(installer\.log|helper\.log|request\.json|update-helper\.exe)$' -or
+            $key -match '^spool/(\.oss-transfer-[0-9a-f]{32}-[0-9a-f]{16}\.tmp|oss-transfer-part-[0-9]+)$' -or
+            $key -match '^comparisons/[a-f0-9]{32}/rows\.jsonl$' -or
+            $key -match '^packages/(manifest\.tsv|install\.sh|native-install\.sh|Install\.ps1|oss-transfer-run\.sh|SHA256SUMS|oss-transfer-((master|agent|cli)-)?(linux|windows|darwin|freebsd)-(amd64|arm64|armv7|riscv64|loong64)(\.zip|\.exe|\.tar\.gz)?)$') {
+            Remove-InstalledFile $item.FullName
+        }
+    }
+    Remove-EmptyInstallationDirectory $Path
+}
+function Remove-InstallationBackups([string]$Path,[string]$Name) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    Assert-DirectoryPath $Path
+    $pattern = '^'+[Regex]::Escape($Name)+'-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{32}$'
+    foreach ($backup in @(Get-ChildItem -LiteralPath $Path -Directory -Force)) {
+        if ($backup.Name -notmatch $pattern -or ($backup.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $backup.FullName -File -Force)) {
+            if ($file.Name -in @('database','database.key','service.json','install.json','service-record.json','binary.exe','cli.exe','cli.cluster.json','cli.local-auth.json','data-cli.cluster.json','data-cli.local-auth.json','backup.json') -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Remove-InstalledFile $file.FullName
+            }
+        }
+        Remove-EmptyInstallationDirectory $backup.FullName
+    }
+    $left = @(Get-ChildItem -LiteralPath $Path -Force)
+    if ($left.Count -eq 1 -and $left[0].Name -eq '.retention.lock') { Remove-InstalledFile $left[0].FullName }
+    Remove-EmptyInstallationDirectory $Path
+}
+function Invoke-Uninstall {
+    Assert-DirectoryPath $RootDir
+    if ($InstallDir) { Assert-DirectoryPath $InstallDir }
+    $all = @(Get-UninstallTargets)
+    $targets = @($all | Where-Object { $_.Selected })
+    $remaining = @($all | Where-Object { -not $_.Selected })
+    if (-not $targets.Count) {
+        Write-Host (Get-InstallText 'No matching installation found.' '未找到匹配的安装。')
+        return
+    }
+    $files = @{}
+    foreach ($target in $targets) {
+        Write-Host ((Get-InstallText 'Uninstall {0} ({1})' '卸载 {0}（{1}）') -f $target.Name,$target.Role)
+        Write-Host "  $($target.Binary)"
+        if ($target.CLI -and $target.CLI -notin @($remaining | ForEach-Object { $_.CLI })) {
+            foreach ($suffix in @('','.cluster.json','.local-auth.json','.update.lock')) {
+                $file = $target.CLI+$suffix
+                if (Test-Path -LiteralPath $file) {
+                    Assert-RegularFile $file
+                    $files[$file] = $true
+                    Write-Host "  $file"
+                }
+            }
+        }
+        if (-not $KeepData) {
+            foreach ($other in $all) {
+                if ($other.Record -eq $target.Record) { continue }
+                if ($target.Config -eq $other.Config -or ($target.Data -and $target.Data -eq $other.Data)) { throw 'Configuration or data is shared by another installation.' }
+            }
+        }
+        $action = if ($KeepData) { Get-InstallText 'Keep' '保留' } else { Get-InstallText 'Remove service files from' '清理服务文件' }
+        foreach ($where in @($target.Config,$target.Data,$target.Backups)) { if ($where) { Write-Host "  $action  $where" } }
+    }
+    $sessions = ''
+    if (-not $KeepData -and -not $remaining.Count -and $env:APPDATA) {
+        $sessions = Join-Path $env:APPDATA 'oss-transfer-cli'
+        if (Test-Path -LiteralPath $sessions) {
+            Assert-DirectoryPath $sessions
+            Write-Host ((Get-InstallText 'Remove CLI sessions and preferences in {0}' '删除 {0} 中的 CLI 会话和偏好设置') -f $sessions)
+        }
+    }
+    if (-not $KeepData) { Write-Warning (Get-InstallText 'This deletes local databases and keys. Back them up first or use -KeepData.' '将删除本机数据库和密钥。请先备份，或使用 -KeepData 保留。') }
+    if ($DryRun) { Write-Host (Get-InstallText 'Dry run. Nothing changed.' '仅预览，未做更改。'); return }
+    if (-not $Yes -and (Read-Host (Get-InstallText 'Uninstall? [y/N]' '确认卸载？[y/N]')) -notmatch '^[yY]$') { return }
+    foreach ($target in $targets) {
+        if (-not $target.Service) { continue }
+        $service = Get-Service -Name $target.Name -ErrorAction Stop
+        try {
+            if ($service.Status -ne 'Stopped') { Stop-Service -InputObject $service -ErrorAction Stop }
+            $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60))
+        } finally { $service.Dispose() }
+    }
+    foreach ($target in $targets) {
+        if ($target.Service) {
+            & sc.exe delete $target.Name | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Cannot remove service $($target.Name)" }
+        }
+    }
+    foreach ($file in $files.Keys) { Remove-InstalledFile $file }
+    if ($sessions -and (Test-Path -LiteralPath $sessions)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $sessions -File -Force)) {
+            if ($file.Name -match '^(config|[0-9a-f]{64})\.json$') { Remove-InstalledFile $file.FullName }
+        }
+        Remove-EmptyInstallationDirectory $sessions
+    }
+    foreach ($target in $targets) {
+        $configDir = Split-Path $target.Config -Parent
+        $marker = Join-Path $configDir 'installed-version'
+        if ($KeepData) {
+            if ((Test-Path -LiteralPath $target.Config) -and $target.Version -match '^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$') {
+                if (Test-Path -LiteralPath $marker) { Assert-RegularFile $marker }
+                Write-UTF8 $marker $target.Version
+            }
+        } else {
+            if ($target.Data) { Remove-InstallationData $target.Data $target.Role }
+            Remove-InstallationBackups $target.Backups $target.Name
+            Remove-InstalledFile $target.Config
+            Remove-InstalledFile $marker
+            Remove-EmptyInstallationDirectory $configDir
+        }
+        Remove-InstalledFile $target.Binary
+        Remove-InstalledFile $target.Record
+        Remove-EmptyInstallationDirectory (Split-Path $target.Record -Parent)
+        if ($target.Root) {
+            Remove-EmptyInstallationDirectory (Join-Path $target.Root $target.Role)
+        }
+    }
+    foreach ($baseDir in @($targets | ForEach-Object { $_.Root } | Sort-Object -Unique)) {
+        if ($baseDir) { Remove-EmptyInstallationDirectory $baseDir }
+    }
+    Write-Host (Get-InstallText 'Uninstalled.' '卸载完成。')
+}
+
 $Version = Normalize-ReleaseVersion $Version
 # PowerShell names are case-insensitive: $version later holds the manifest version.
 $requestedVersion = $Version
@@ -351,6 +604,26 @@ if ($WithAgent -and $WithoutAgent) { throw 'Choose -WithAgent or -WithoutAgent.'
 if (($WithAgent -or $WithoutAgent) -and $Role -and $Role -ne 'master') { throw 'The local Agent option belongs to a Master installation.' }
 $rootExplicit = $PSBoundParameters.ContainsKey('RootDir')
 if (-not $RootDir) { $RootDir = Join-Path $env:ProgramData 'OSS Transfer' }
+if (($KeepData -or $DryRun) -and -not $Uninstall) { throw '-KeepData and -DryRun require -Uninstall.' }
+if (-not $Yes -and -not $Uninstall -and -not $Upgrade -and -not $Role -and
+    @($PSBoundParameters.Keys | Where-Object { $_ -notin @('Lang','RootDir') }).Count -eq 0) {
+    $choice = Read-Host (Get-InstallText '1 Install or repair / 2 Uninstall [1]' '1 安装或修复 / 2 卸载 [1]')
+    if ($choice -eq '2') {
+        $choice = Read-Host (Get-InstallText '1 Master / 2 Agent / 3 Both' '1 主节点 / 2 执行节点 / 3 两者')
+        switch ($choice) { '1' { $Role='master' } '2' { $Role='agent' } '3' { $Role='' } default { throw 'Choose 1, 2 or 3.' } }
+        $choice = Read-Host (Get-InstallText '1 Keep data and keys / 2 Delete local state and keys [1]' '1 保留数据和密钥 / 2 清除本机数据和密钥 [1]')
+        if ($choice -notin @('','1','2')) { throw 'Choose 1 or 2.' }
+        $KeepData = $choice -ne '2'
+        $Uninstall = $true
+    } elseif ($choice -notin @('','1')) { throw 'Choose 1 or 2.' }
+}
+if ($Uninstall) {
+    foreach ($key in $PSBoundParameters.Keys) {
+        if ($key -notin @('Uninstall','KeepData','DryRun','Role','ServiceName','RootDir','InstallDir','Yes','Lang','Verbose','Debug','ErrorAction','WarningAction')) { throw "Cannot combine -Uninstall and -$key." }
+    }
+    Invoke-Uninstall
+    return
+}
 # A repeated install repairs the original installation instead of creating a
 # second database under the new layout. Explicit paths still take precedence.
 if (-not $Upgrade -and -not $AdoptConfig) {
@@ -401,18 +674,6 @@ if ($PackageDir -and -not (Test-Path -LiteralPath (Join-Path $PackageDir 'manife
     $PackageDir = $sourceWork
 }
 
-function Read-InstallationRoot($Record,[string]$Directory) {
-    if (-not $Record.PSObject.Properties['rootDir'] -or -not $Record.rootDir) { return '' }
-    $savedRoot = [string]$Record.rootDir
-    $roleBase = Join-Path $savedRoot $Record.role
-    if (-not $Directory.Equals((Join-Path $roleBase 'bin'),[StringComparison]::OrdinalIgnoreCase) -or
-        -not ([string]$Record.config).Equals((Join-Path (Join-Path $roleBase 'config') 'service.json'),[StringComparison]::OrdinalIgnoreCase) -or
-        -not $Record.PSObject.Properties['dataDir'] -or
-        -not ([string]$Record.dataDir).Equals((Join-Path $roleBase 'data'),[StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Recorded installation root does not match its configuration and data directories.'
-    }
-    return $savedRoot
-}
 if ($Upgrade) {
     if (-not $InstallDir) {
         $candidates = @{}
@@ -539,26 +800,12 @@ if ($Role -eq 'master' -and -not $Upgrade -and -not $AdoptConfig -and -not $With
     if ($Yes) { $WithAgent = $true }
     else { $WithAgent = (Read-Host (Get-InstallText 'Install an Agent on this host as well? [Y/n]' '是否同时安装本机 Agent？[Y/n]')) -notmatch '^[nN]$' }
 }
-function Assert-DirectoryPath([string]$Path) {
-    if (-not [IO.Path]::IsPathRooted($Path) -or $Path.StartsWith('\\') -or $Path -match '[\x00-\x1f"%]' -or [IO.Path]::GetFullPath($Path).TrimEnd('\') -cne $Path -or $Path -match '^[A-Za-z]:$') { throw "Use a clean local absolute path: $Path" }
-    $ancestor = $Path
-    while ($ancestor) {
-        if (Test-Path -LiteralPath $ancestor) {
-            $item = Get-Item -LiteralPath $ancestor -Force
-            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Directory is a link or non-directory: $ancestor" }
-        }
-        $ancestor = Split-Path $ancestor -Parent
-    }
-}
 $directories = @($InstallDir,$ConfigDir,$DataDir,$BackupDir)
 Assert-DirectoryPath $RootDir
 foreach ($path in $directories) { Assert-DirectoryPath $path }
 for ($i=0; $i -lt 4; $i++) { for ($j=0; $j -lt 4; $j++) {
     if ($i -ne $j -and ($directories[$i].Equals($directories[$j],[StringComparison]::OrdinalIgnoreCase) -or $directories[$i].StartsWith($directories[$j]+'\',[StringComparison]::OrdinalIgnoreCase))) { throw 'Binary, config, data and backup directories must be separate.' }
 } }
-function Assert-RegularFile([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf) -or ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Expected a regular file: $Path" }
-}
 function Read-PublishedMasterOrigin([string]$Directory) {
     $path = Join-Path $Directory 'cli-cluster.json'
     Assert-RegularFile $path
@@ -596,7 +843,6 @@ function Protect-File([string]$Path) {
     }
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
-function Write-UTF8([string]$Path,[string]$Text) { [IO.File]::WriteAllText($Path,$Text,(New-Object Text.UTF8Encoding($false))) }
 $config = Join-Path $ConfigDir 'service.json'
 $binary = Join-Path $InstallDir "oss-transfer-$Role.exe"
 $metadata = Join-Path $InstallDir 'install.json'
@@ -1051,6 +1297,11 @@ try {
     # Data written by a newer release may not be readable by an older one.
     # install.json names the release that last used this data.
     $recordedVersion = if ($existing) { Get-RecordedVersion $installed } else { '' }
+    $retainedVersion = Join-Path $ConfigDir 'installed-version'
+    if ($autoAdopt -and (Test-Path -LiteralPath $retainedVersion)) {
+        Assert-RegularFile $retainedVersion
+        $recordedVersion = (Get-Content -LiteralPath $retainedVersion -Raw -Encoding UTF8).Trim()
+    }
     if ($recordedVersion -and (Test-OlderRelease $version $recordedVersion)) {
         if ($Force) {
             Write-Warning ((Get-InstallText 'Installing {0}, older than {1}, which last used this data (-Force).' '将安装 {0}，比上次使用这些数据的 {1} 更旧（已加 -Force）。') -f $version,$recordedVersion)
@@ -1234,6 +1485,9 @@ try {
     }
     Show-InstallationSummary
     if (-not ($Role -eq 'master' -and $WithAgent)) { Show-InitialCredentials }
+    if ($autoAdopt -and (Test-Path -LiteralPath $retainedVersion)) {
+        try { Remove-InstalledFile $retainedVersion } catch { Write-Warning "Kept $retainedVersion" }
+    }
     $installationSucceeded = $true
 } catch {
     $failure = $_
@@ -1393,7 +1647,9 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
 }
 
 } finally {
-    Remove-Item Env:TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
-    Remove-Item Env:OSS_TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
+    if (-not $Uninstall) {
+        Remove-Item Env:TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
+        Remove-Item Env:OSS_TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
+    }
     if ($sourceWork) { Remove-Item -LiteralPath $sourceWork -Recurse -Force -ErrorAction SilentlyContinue }
 }

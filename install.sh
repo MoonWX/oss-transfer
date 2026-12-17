@@ -815,6 +815,7 @@ master_url=
 token_stdin=0
 upgrade=0
 uninstall=0
+dry_run=0
 keep_data=0
 force=0
 yes=0
@@ -859,7 +860,8 @@ Usage: bash install.sh [--role master|agent] [--upgrade] [options]
                        the one that last used the existing data
   --yes                Proceed without interactive confirmation
 
-Uninstall: bash install.sh --uninstall [--role master|agent] [--keep-data] [--yes]
+Uninstall: bash install.sh --uninstall [--role master|agent] [--keep-data] [--dry-run] [--yes]
+  --dry-run           Show the uninstall plan without stopping a service or deleting files
   Lists, then removes the services, programs, installation records, CLI and
   (unless --keep-data) configuration, data and upgrade backups. Only
   installations recorded by this installer are touched; --service-name,
@@ -876,6 +878,7 @@ while (($#)); do
     --token-stdin) token_stdin=1; shift;;
     --upgrade) upgrade=1; shift;;
     --uninstall) uninstall=1; shift;;
+    --dry-run) dry_run=1; shift;;
     --keep-data) keep_data=1; shift;;
     --force) force=1; shift;;
     --replace-cli) replace_cli=1; shift;;
@@ -894,8 +897,10 @@ export OSS_TRANSFER_INSTALL_LANG=$lang
 [[ -z "$adopt_config" || "$upgrade" == 0 ]] || fail 'Choose --adopt-config or --upgrade'
 if ((uninstall)); then
   # Uninstalling never downloads or installs anything.
-  [[ "$upgrade" == 0 && "$force" == 0 && "$replace_cli" == 0 && "$token_stdin" == 0 && -z "$adopt_config$release_url$package_dir$cli_path$master_url$config_dir$data_dir$backup_dir" && "$requested_version" == latest ]] ||
-    fail "$(say '--uninstall accepts only --role, --keep-data, --service-name, --root-dir, --install-dir, --user, --lang and --yes' '--uninstall 只能与 --role、--keep-data、--service-name、--root-dir、--install-dir、--user、--lang 和 --yes 一起使用')"
+  [[ "$source" == auto && "$listen" == 0.0.0.0:1685 && "$startup_timeout" == 120 && "$upgrade" == 0 && "$force" == 0 && "$replace_cli" == 0 && "$token_stdin" == 0 && -z "$adopt_config$release_url$package_dir$cli_path$master_url$config_dir$data_dir$backup_dir" && "$requested_version" == latest ]] ||
+    fail "$(say '--uninstall accepts only --role, --dry-run, --keep-data, --service-name, --root-dir, --install-dir, --user, --lang and --yes' '--uninstall 只能与 --role、--dry-run、--keep-data、--service-name、--root-dir、--install-dir、--user、--lang 和 --yes 一起使用')"
+elif ((dry_run)); then
+  fail "$(say '--dry-run requires --uninstall' '--dry-run 需与 --uninstall 一起使用')"
 elif ((keep_data)); then
   fail "$(say '--keep-data is used with --uninstall' '--keep-data 需与 --uninstall 一起使用')"
 fi
@@ -1013,6 +1018,81 @@ discover_installations() {
   fi
 }
 # BEGIN uninstall
+# BEGIN embedded data cleanup
+# shellcheck shell=bash
+# Shared by the self-contained installers and the manual launcher. Never
+# recursively delete a configured data directory: it can also hold user files.
+transfer_state_path() {
+  local path=$1 part=$1 target
+  [[ "$path" == /*/* && "$path" != */ && "$path" != *//* && "$path/" != */../* && "$path/" != */./* &&
+     "$path" != *[$'\r\n\t']* && "$path" != "${HOME:-/}" ]] || return 1
+  case "$path" in /usr/local|/usr/local/lib|/usr/local/etc|/var/lib|/var/backups|/var/tmp|/private/var|/private/tmp) return 1;; esac
+  while [[ "$part" != / ]]; do
+    if [[ -L "$part" ]]; then
+      target=$(readlink "$part") || return 1
+      [[ "$(uname -s)" == Darwin && "$part" =~ ^/(var|tmp|etc)$ && ( "$target" == "private$part" || "$target" == "/private$part" ) ]] || return 1
+    fi
+    [[ ! -e "$part" || -d "$part" ]] || return 1
+    part=${part%/*}
+    [[ -n "$part" ]] || break
+  done
+}
+
+transfer_state_owned() {
+  local directory=$1 name=$2 other=master entry
+  [[ "$name" == master || "$name" == agent ]] || return 1
+  [[ "$name" != master ]] || other=agent
+  transfer_state_path "$directory" || return 1
+  [[ ! -e "$directory/$other.db" && ! -L "$directory/$other.db" && ! -L "$directory/$name.db" && ! -L "$directory/$name.db.key" ]] || return 1
+  [[ -f "$directory/$name.db" ]] && return 0
+  # A failed first start may have produced only these files.
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    case "${entry##*/}" in
+      logs|runtime|run|"$name.db.key"|cli-cluster.json|cli-local-auth.json) ;;
+      *) return 1;;
+    esac
+  done
+}
+
+# Only descend through the product's directory layout. No glob here is
+# passed to rm. Links, mounted subtrees and unknown files stay in place.
+transfer_prune_state() {
+  local base=$1 name=$2 sub=${3:-} dir=$1 entry rel file
+  if [[ -z "$sub" ]]; then
+    transfer_state_owned "$base" "$name" || return 1
+  else
+    dir=$base/$sub
+    [[ -d "$dir" && ! -L "$dir" ]] || return 0
+    if command -v mountpoint >/dev/null && mountpoint -q "$dir"; then return 0; fi
+  fi
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [[ -e "$entry" && ! -L "$entry" ]] || continue
+    rel=${entry#"$base"/}; file=${entry##*/}
+    if [[ -d "$entry" ]]; then
+      case "$rel" in
+        logs|runtime|runtime/updates|spool|comparisons|packages|run) ;;
+        *) [[ "$rel" =~ ^(comparisons|runtime/updates)/[0-9a-f]{32}$ ]] || continue;;
+      esac
+      transfer_prune_state "$base" "$name" "$rel" || return 1
+      continue
+    fi
+    [[ -f "$entry" ]] || continue
+    case "$rel" in
+      "$name.db"|"$name.db.key"|cli-cluster.json|cli-local-auth.json|logs/service.log|runtime/ready|runtime/ready.request|runtime/ready.committed|runtime/updates/status.json) ;;
+      run/supervisor.pid|run/"$name.pid"|run/stop|run/listen|run/joined) ;;
+      packages/manifest.tsv|packages/install.sh|packages/native-install.sh|packages/Install.ps1|packages/oss-transfer-run.sh|packages/SHA256SUMS) ;;
+      packages/*) [[ "$file" =~ ^oss-transfer-((agent|master|cli)-)?(darwin|windows|linux|freebsd)-(amd64|arm64|armv7|riscv64|loong64)(\.tar\.gz|\.exe|\.zip)?$ ]] || continue;;
+      logs/*) [[ "$file" =~ ^service\.log\.[0-9]+(\.gz)?$ ]] || continue;;
+      spool/*) [[ "$file" =~ ^(oss-transfer-part-[0-9]+|\.oss-transfer-[0-9a-f]{32}-[0-9a-f]{16}\.tmp)$ ]] || continue;;
+      comparisons/*/rows.jsonl|runtime/updates/*/request.json|runtime/updates/*/installer.log|runtime/updates/*/helper.log|runtime/updates/*/update-helper) ;;
+      *) continue;;
+    esac
+    rm -f -- "$entry" || return 1
+  done
+  rmdir -- "$dir" 2>/dev/null || true
+}
+# END embedded data cleanup
 # Uninstall plans every change before making one: the plan lists what is
 # removed and kept, and nothing outside installer-recorded paths is touched.
 uninstall_targets=()
@@ -1050,16 +1130,6 @@ contains_other_installation() {
   done
   return 1
 }
-# Only data the service wrote: its database, or nothing but runtime and logs.
-owned_data_directory() {
-  local directory=$1 role_name=$2 entry
-  [[ -f "$directory/$role_name.db" && ! -L "$directory/$role_name.db" ]] && return 0
-  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
-    [[ -e "$entry" || -L "$entry" ]] || continue
-    case "${entry##*/}" in runtime|logs) ;; *) return 1;; esac
-  done
-  return 0
-}
 plan_remove_file() {
   local path=$1 label=$2
   [[ -e "$path" || -L "$path" ]] || return 0
@@ -1080,6 +1150,15 @@ plan_uninstall() {
   item_root=$(metadata_field "$metadata" rootDir)
   [[ "$item_role" == master || "$item_role" == agent ]] && [[ "$item_service" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ && "$item_config" == /*/service.json ]] ||
     fail "$(say "Invalid installation record; nothing was removed: $metadata" "安装记录无效，未做任何更改：$metadata")"
+  [[ ( -z "$role" || "$role" == "$item_role" ) && ( -z "$service_name" || "$service_name" == "$item_service" ) ]] ||
+    fail "$(say "Uninstall target does not match $metadata" "卸载目标与安装记录不符：$metadata")"
+  if [[ -f "$item_config" && ! -L "$item_config" ]]; then
+    local recorded_data recorded_name
+    recorded_data=$(config_field "$item_config" dataDirectory)
+    recorded_name=$(config_field "$item_config" serviceName)
+    [[ ( -z "$recorded_data" || -z "$item_data" || "$recorded_data" == "$item_data" ) && ( -z "$recorded_name" || "$recorded_name" == "$item_service" ) ]] ||
+      fail "$(say "Configuration does not match $metadata" "配置与安装记录不符：$metadata")"
+  fi
   if [[ -z "$item_data" && -f "$item_config" && ! -L "$item_config" ]]; then item_data=$(config_field "$item_config" dataDirectory); fi
   safe_path "$directory"
   config_parent=$(dirname "$item_config"); safe_path "$config_parent"
@@ -1140,10 +1219,10 @@ plan_uninstall() {
     plan_remove_file "$config_parent/installed-version" ''
     uninstall_actions+=("rmdir	$config_parent")
     if [[ -n "$item_data" && -d "$item_data" ]]; then
-      if [[ -L "$item_data" ]] || protected_directory "$item_data" || contains_other_installation "$item_data" || ! owned_data_directory "$item_data" "$item_role"; then
+      if [[ -L "$item_data" ]] || protected_directory "$item_data" || contains_other_installation "$item_data" || ! transfer_state_owned "$item_data" "$item_role"; then
         uninstall_kept+=("$(say Data 数据): $item_data ($(say 'not removed automatically: it holds other files or is a shared directory; check and delete it yourself' '未自动删除：其中有其他文件或是共享目录，请检查后手动删除'))")
       else
-        uninstall_actions+=("tree	$item_data")
+        uninstall_actions+=("data	$item_data	$item_role")
         uninstall_removed+=("$(say Data 数据): $item_data")
       fi
     fi
@@ -1159,7 +1238,7 @@ plan_uninstall() {
 }
 # Per-user CLI logins and preferences, removed with the last installation.
 plan_cli_sessions() {
-  local home user base
+  local home user base session
   for user in root "${SUDO_USER:-}"; do
     [[ "$user" =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]] || continue
     if [[ "$user" == root ]]; then home=${HOME:-}
@@ -1169,28 +1248,40 @@ plan_cli_sessions() {
     [[ "$home" == /* && "$home" != / ]] || continue
     if [[ "$platform" == darwin ]]; then base=$home/Library/Application\ Support/oss-transfer-cli; else base=$home/.config/oss-transfer-cli; fi
     [[ -d "$base" && ! -L "$base" ]] || continue
-    listed_in "tree	$base" ${uninstall_actions[@]+"${uninstall_actions[@]}"} && continue
-    uninstall_actions+=("tree	$base")
+    transfer_state_path "$base" || continue
+    listed_in "rmdir	$base" ${uninstall_actions[@]+"${uninstall_actions[@]}"} && continue
+    for session in "$base"/*.json; do
+      [[ "${session##*/}" =~ ^(config|[a-f0-9]{64})\.json$ ]] || continue
+      plan_remove_file "$session" ''
+    done
+    uninstall_actions+=("rmdir	$base")
     uninstall_removed+=("$(say 'CLI logins and preferences' 'CLI 登录会话和偏好设置'): $base")
   done
 }
-stop_and_remove_service() {
+stop_owned_service() {
   local name=$1 definition=$2 domain=system
   if [[ "$platform" == linux ]]; then
     systemctl stop "$name" || return 1
+  elif [[ "$platform" == freebsd ]]; then
+    if "$definition" onestatus >/dev/null 2>&1; then "$definition" onestop || return 1; fi
+  else
+    ((user_service == 0)) || domain=gui/$(id -u)
+    launchctl bootout "$domain/$name" 2>/dev/null || ! launchctl print "$domain/$name" >/dev/null 2>&1 || return 1
+  fi
+}
+remove_owned_service() {
+  local name=$1 definition=$2 pidfile
+  if [[ "$platform" == linux ]]; then
     systemctl disable "$name" >/dev/null 2>&1 || true
     rm -f -- "$definition"
     systemctl daemon-reload || true
     systemctl reset-failed "$name" >/dev/null 2>&1 || true
   elif [[ "$platform" == freebsd ]]; then
-    if "$definition" onestatus >/dev/null 2>&1; then "$definition" onestop || return 1; fi
     rm -f -- "$definition"
     for pidfile in "$pid_dir/$name.pid" "$pid_dir/$name.supervisor.pid"; do
       [[ ! -f "$pidfile" || -L "$pidfile" ]] || rm -f -- "$pidfile"
     done
   else
-    ((user_service == 0)) || domain=gui/$(id -u)
-    launchctl bootout "$domain/$name" 2>/dev/null || ! launchctl print "$domain/$name" >/dev/null 2>&1 || return 1
     rm -f -- "$definition"
   fi
 }
@@ -1227,6 +1318,7 @@ run_uninstall() {
   local -a leftovers=()
   if [[ -n "$install_dir" ]]; then
     safe_path "$install_dir"
+    if [[ ! -e "$install_dir" ]]; then say 'Already uninstalled.' '已卸载。'; return 0; fi
     [[ -f "$install_dir/install.tsv" && ! -L "$install_dir/install.tsv" ]] || fail "$(say "No installation record in $install_dir" "$install_dir 中没有安装记录")"
     candidates=("$install_dir")
   else
@@ -1257,6 +1349,8 @@ run_uninstall() {
     say 'Will keep:' '将保留：'
     for item in "${uninstall_kept[@]}"; do printf '  %s\n' "$item"; done
   fi
+  if ((keep_data == 0)); then say 'This deletes local databases and keys. Back them up first, or use --keep-data.' '将删除本机数据库和密钥。请先备份，或使用 --keep-data 保留。'; fi
+  if ((${dry_run:-0})); then say 'Dry run. Nothing changed.' '仅预览，未做更改。'; return 0; fi
   if ((yes == 0)); then
     { : </dev/tty; } 2>/dev/null || fail "$(say 'Add --yes to uninstall without a prompt' '无交互终端，请加 --yes 确认卸载')"
     read -r -p "$(say 'Uninstall? [y/N] ' '确认卸载？[y/N] ')" answer </dev/tty
@@ -1267,13 +1361,19 @@ run_uninstall() {
   for item in ${uninstall_services[@]+"${uninstall_services[@]}"}; do
     IFS=$'\t' read -r first second <<< "$item"
     printf "$(say 'Stopping %s...' '正在停止 %s…')\n" "$first"
-    stop_and_remove_service "$first" "$second" || fail "$(say "Cannot stop $first; its files were kept. Stop it and retry." "无法停止 ${first}，已保留其文件。请停止该服务后重试。")"
+    stop_owned_service "$first" "$second" || fail "$(say "Cannot stop $first; its files were kept. Stop it and retry." "无法停止 ${first}，已保留其文件。请停止该服务后重试。")"
+  done
+  for item in ${uninstall_services[@]+"${uninstall_services[@]}"}; do
+    IFS=$'\t' read -r first second <<< "$item"
+    remove_owned_service "$first" "$second"
   done
   for item in ${uninstall_actions[@]+"${uninstall_actions[@]}"}; do
     IFS=$'\t' read -r kind first second <<< "$item"
     case "$kind" in
       file) rm -f -- "$first";;
-      tree) rm -rf -- "$first";;
+      data)
+        transfer_prune_state "$first" "$second" || fail "$(say "Cannot safely clean $first" "无法安全清理 $first")"
+        [[ ! -d "$first" ]] || leftovers+=("$first");;
       backups)
         # Only this service's own backups: <service>-<UTC timestamp>.<random>,
         # exactly as created below. A prefix alone would also match a service
@@ -1281,7 +1381,17 @@ run_uninstall() {
         for leftover in "$first/$second-"*; do
           [[ -d "$leftover" && ! -L "$leftover" ]] || continue
           suffix=${leftover##*/}; suffix=${suffix#"$second-"}
-          [[ "$suffix" =~ ^[0-9]{8}T[0-9]{6}Z\.[A-Za-z0-9]+$ ]] && rm -rf -- "$leftover"
+          [[ "$suffix" =~ ^[0-9]{8}T[0-9]{6}Z\.[A-Za-z0-9]+$ ]] || continue
+          if command -v mountpoint >/dev/null && mountpoint -q "$leftover"; then continue; fi
+          # Upgrade backups can contain operator notes or unrelated files.
+          # Remove only the files produced by the installer and its helper.
+          local saved
+          for saved in database database.key backup.json service.json install.tsv unit binary cli \
+                       cli.cluster.json cli.local-auth.json data-cli.cluster.json data-cli.local-auth.json; do
+            [[ -f "$leftover/$saved" && ! -L "$leftover/$saved" ]] || continue
+            rm -f -- "$leftover/$saved"
+          done
+          rmdir -- "$leftover" 2>/dev/null || true
         done
         # The backup retention lock is shared by the directory's installations;
         # it goes only when nothing else is left there.
@@ -2462,10 +2572,85 @@ print_initial_credentials
 OSS_TRANSFER_EMBEDDED_NATIVE_INSTALLER
 }
 # END embedded native installer
+# BEGIN embedded data cleanup
+# shellcheck shell=bash
+# Shared by the self-contained installers and the manual launcher. Never
+# recursively delete a configured data directory: it can also hold user files.
+transfer_state_path() {
+  local path=$1 part=$1 target
+  [[ "$path" == /*/* && "$path" != */ && "$path" != *//* && "$path/" != */../* && "$path/" != */./* &&
+     "$path" != *[$'\r\n\t']* && "$path" != "${HOME:-/}" ]] || return 1
+  case "$path" in /usr/local|/usr/local/lib|/usr/local/etc|/var/lib|/var/backups|/var/tmp|/private/var|/private/tmp) return 1;; esac
+  while [[ "$part" != / ]]; do
+    if [[ -L "$part" ]]; then
+      target=$(readlink "$part") || return 1
+      [[ "$(uname -s)" == Darwin && "$part" =~ ^/(var|tmp|etc)$ && ( "$target" == "private$part" || "$target" == "/private$part" ) ]] || return 1
+    fi
+    [[ ! -e "$part" || -d "$part" ]] || return 1
+    part=${part%/*}
+    [[ -n "$part" ]] || break
+  done
+}
+
+transfer_state_owned() {
+  local directory=$1 name=$2 other=master entry
+  [[ "$name" == master || "$name" == agent ]] || return 1
+  [[ "$name" != master ]] || other=agent
+  transfer_state_path "$directory" || return 1
+  [[ ! -e "$directory/$other.db" && ! -L "$directory/$other.db" && ! -L "$directory/$name.db" && ! -L "$directory/$name.db.key" ]] || return 1
+  [[ -f "$directory/$name.db" ]] && return 0
+  # A failed first start may have produced only these files.
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    case "${entry##*/}" in
+      logs|runtime|run|"$name.db.key"|cli-cluster.json|cli-local-auth.json) ;;
+      *) return 1;;
+    esac
+  done
+}
+
+# Only descend through the product's directory layout. No glob here is
+# passed to rm. Links, mounted subtrees and unknown files stay in place.
+transfer_prune_state() {
+  local base=$1 name=$2 sub=${3:-} dir=$1 entry rel file
+  if [[ -z "$sub" ]]; then
+    transfer_state_owned "$base" "$name" || return 1
+  else
+    dir=$base/$sub
+    [[ -d "$dir" && ! -L "$dir" ]] || return 0
+    if command -v mountpoint >/dev/null && mountpoint -q "$dir"; then return 0; fi
+  fi
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [[ -e "$entry" && ! -L "$entry" ]] || continue
+    rel=${entry#"$base"/}; file=${entry##*/}
+    if [[ -d "$entry" ]]; then
+      case "$rel" in
+        logs|runtime|runtime/updates|spool|comparisons|packages|run) ;;
+        *) [[ "$rel" =~ ^(comparisons|runtime/updates)/[0-9a-f]{32}$ ]] || continue;;
+      esac
+      transfer_prune_state "$base" "$name" "$rel" || return 1
+      continue
+    fi
+    [[ -f "$entry" ]] || continue
+    case "$rel" in
+      "$name.db"|"$name.db.key"|cli-cluster.json|cli-local-auth.json|logs/service.log|runtime/ready|runtime/ready.request|runtime/ready.committed|runtime/updates/status.json) ;;
+      run/supervisor.pid|run/"$name.pid"|run/stop|run/listen|run/joined) ;;
+      packages/manifest.tsv|packages/install.sh|packages/native-install.sh|packages/Install.ps1|packages/oss-transfer-run.sh|packages/SHA256SUMS) ;;
+      packages/*) [[ "$file" =~ ^oss-transfer-((agent|master|cli)-)?(darwin|windows|linux|freebsd)-(amd64|arm64|armv7|riscv64|loong64)(\.tar\.gz|\.exe|\.zip)?$ ]] || continue;;
+      logs/*) [[ "$file" =~ ^service\.log\.[0-9]+(\.gz)?$ ]] || continue;;
+      spool/*) [[ "$file" =~ ^(oss-transfer-part-[0-9]+|\.oss-transfer-[0-9a-f]{32}-[0-9a-f]{16}\.tmp)$ ]] || continue;;
+      comparisons/*/rows.jsonl|runtime/updates/*/request.json|runtime/updates/*/installer.log|runtime/updates/*/helper.log|runtime/updates/*/update-helper) ;;
+      *) continue;;
+    esac
+    rm -f -- "$entry" || return 1
+  done
+  rmdir -- "$dir" 2>/dev/null || true
+}
+# END embedded data cleanup
 lang='' role='' method='' version=latest source=auto release_url='' package_dir='' yes=0 upgrade=0 user_service=0 answer=''
 install_dir='' data_dir='' cli_path='' service_name='' master_url='' join_url='' files_dir='' image='' port=1685
 listen='' adopt_config='' root_dir='' with_agent='' config_dir=''
-replace_cli=0 token_stdin=0 no_deps=0 uninstall=0 keep_data=0 force=0
+replace_cli=0 token_stdin=0 no_deps=0 uninstall=0 keep_data=0 dry_run=0 force=0
 prepared_github=0
 local_package_dir=''
 native_args=()
@@ -2501,9 +2686,10 @@ Usage: bash install.sh [options]
   --yes                         Skip prompts
 
 Uninstall (lists everything first; nothing is downloaded):
-  --uninstall [--role master|agent] [--keep-data] [--yes]
+  --uninstall [--role master|agent] [--keep-data] [--dry-run] [--yes]
                                 Native services, programs, CLI and (without
                                 --keep-data) configuration, data and backups
+  --dry-run                     Preview the uninstall without changing anything
   --uninstall --method compose  Docker Compose installation and (without
                                 --keep-data) its data directory
 EOF
@@ -2526,6 +2712,7 @@ while (($#)); do
     --token-stdin) token_stdin=1; shift;;
     --no-deps) no_deps=1; shift;;
     --uninstall) uninstall=1; shift;;
+    --dry-run) dry_run=1; shift;;
     --keep-data) keep_data=1; shift;;
     --force) force=1; shift;;
     *) fail "Unknown option: $1";;
@@ -2574,11 +2761,12 @@ fi
 export OSS_TRANSFER_INSTALL_LANG=$lang
 case "$os" in Linux) platform=linux;; Darwin) platform=darwin;; FreeBSD) platform=freebsd;; esac
 case "$(uname -m)" in x86_64|amd64) arch=amd64;; arm64|aarch64) arch=arm64;; armv7l|armv7) arch=armv7;; riscv64) arch=riscv64;; loongarch64|loong64) arch=loong64;; *) arch=unsupported;; esac
+((dry_run == 0 || uninstall)) || fail "$(say '--dry-run requires --uninstall' '--dry-run 需与 --uninstall 一起使用')"
 ((keep_data == 0 || uninstall)) || fail "$(say '--keep-data is used with --uninstall' '--keep-data 需与 --uninstall 一起使用')"
 # Uninstall a Docker Compose installation made by this installer: its project
 # containers, Compose file and (without --keep-data) its data directory.
 uninstall_compose() {
-  local roles=master selected directory file data project removed=0 database users path
+  local roles=master selected directory file data project removed=0 users path found=0
   [[ "$os" == Linux ]] || fail 'Compose installations exist only on Linux'
   command -v docker >/dev/null && docker compose version >/dev/null 2>&1 || fail "$(say 'Docker Compose is required to remove a Compose installation' '卸载 Compose 安装需要 Docker Compose')"
   docker info >/dev/null 2>&1 || fail "$(say 'Start the Docker daemon first; nothing was removed' '请先启动 Docker 服务；未做任何更改')"
@@ -2587,6 +2775,8 @@ uninstall_compose() {
     directory=${install_dir:-/opt/oss-transfer-compose/$selected}
     file=$directory/docker-compose.yml
     [[ -f "$file" && ! -L "$file" ]] || continue
+    found=1
+    transfer_state_path "$directory" || fail "Unsafe Compose directory: $directory"
     # Only a Compose file written by this installer for this role is removed.
     grep -Fqx "    command: ['oss-transfer-$selected', '--data-dir', '/data']" "$file" || fail "$(say "$file was not written by this installer; nothing was removed" "$file 不是安装脚本生成的，未做任何更改")"
     # Act on the project and data directory this installation really uses,
@@ -2598,6 +2788,10 @@ uninstall_compose() {
       [[ "$project" != *$'\n'* ]] || fail "$(say "Several Compose projects use $file: $(printf '%s' "$project" | tr '\n' ' '); nothing was removed" "多个 Compose 项目使用 ${file}：$(printf '%s' "$project" | tr '\n' ' ')；未做任何更改")"
     fi
     project=${project:-${service_name:-oss-transfer-$selected}}
+    [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail 'Invalid Compose project'
+    # Do not stop another service sharing a project name.
+    [[ $(sed -nE 's/^  ([a-zA-Z0-9_-]+):[[:space:]]*$/\1/p' "$file") == "$selected" ]] ||
+      fail "$(say 'Unexpected Compose services. Nothing was removed.' 'Compose 中有其他服务，未做更改。')"
     [[ -z "$service_name" || "$service_name" == "$project" ]] || fail "$(say "$file belongs to Compose project $project, not $service_name; nothing was removed" "$file 属于 Compose 项目 ${project}，不是 ${service_name}；未做任何更改")"
     data=$(sed -n "s|^      - '\(/[^']*\):/data'\$|\1|p" "$file" | head -n 1)
     data=${data:-${data_dir:-/var/lib/oss-transfer-compose/$selected}}
@@ -2605,35 +2799,58 @@ uninstall_compose() {
     for path in "$directory" "$data"; do
       [[ "$path" == /*/* && "$path" != *[$'\n\r\t\047"\\$']* && "$path" != *'/../'* && "$path" != */.. ]] || fail 'Use clean absolute paths'
     done
+    transfer_state_path "$data" || fail "Unsafe data directory: $data"
     say "Compose project $project ($selected): $file" "Compose 项目 ${project}（${selected}）：$file"
-    if ((keep_data)); then say "  Keep data: $data" "  保留数据：$data"
-    else say "  Remove data: $data" "  删除数据：$data"; fi
+    if ((keep_data)) || ! transfer_state_owned "$data" "$selected"; then
+      say "  Keep data: $data" "  保留数据：$data"
+    else
+      say "  Remove data: $data (database, key and service files only)" "  删除数据：$data（仅数据库、密钥和服务文件）"
+    fi
+    if ((dry_run)); then continue; fi
     if ((yes == 0)); then
       prompt answer "$(say 'Uninstall? y / n' '确认卸载？y / n')" n
       [[ "$answer" == y || "$answer" == Y ]] || { say 'Cancelled; nothing was changed.' '已取消，未做任何更改。'; continue; }
     fi
-    docker compose --project-name "$project" --file "$file" down --remove-orphans
+    docker compose --project-name "$project" --file "$file" down
     # A container that still mounts the data (another project name, or one
     # started by hand) would keep running on deleted files with no Compose
     # file left to stop it.
     users=$(docker ps -a --filter "volume=$data" --format '{{.Names}}' | tr '\n' ' ')
     [[ -z "${users// /}" ]] || fail "$(say "$data is still used by container(s): $users. The Compose file and data were kept; stop and remove those containers, then run the uninstall again." "$data 仍被容器使用：${users}。已保留 Compose 文件和数据；请停止并删除这些容器后重新卸载。")"
+    if ((keep_data == 0)) && [[ -d "$data" ]]; then
+      if transfer_state_owned "$data" "$selected"; then
+        transfer_prune_state "$data" "$selected" || fail "Cannot safely clean $data"
+      fi
+      [[ ! -d "$data" ]] || say "Kept other files in $data" "已保留 $data 中的其他文件"
+    fi
     rm -f -- "$file"
     rmdir -- "$directory" 2>/dev/null || say "Kept (contains other files): $directory" "已保留（目录中还有其他文件）：$directory"
-    if ((keep_data == 0)) && [[ -d "$data" && ! -L "$data" ]]; then
-      database=$data/$selected.db
-      if [[ -f "$database" || -z $(ls -A "$data") ]]; then rm -rf -- "$data"
-      else say "Kept (not recognized as OSS Transfer data): $data" "已保留（无法确认是 OSS Transfer 数据）：$data"; fi
-    fi
     removed=1
   done
-  if ((removed == 0)); then
+  if ((dry_run && found)); then
+    say 'Dry run. Nothing changed.' '仅预览，未做更改。'
+  elif ((removed == 0 && found)); then
+    return 0
+  elif ((removed == 0)); then
     say 'No Docker Compose installation made by this installer was found; nothing to uninstall.' '未找到由安装脚本创建的 Docker Compose 安装，无需卸载。'
   else
     say 'Docker Compose installation removed. The Docker image is kept; remove it with docker image rm if it is no longer needed.' 'Docker Compose 安装已卸载。Docker 镜像已保留，如不再需要可用 docker image rm 删除。'
   fi
 }
-if ((uninstall)); then
+run_uninstall() {
+  local field value selected
+  local -a uninstall_args
+  [[ -z "$role" || "$role" == master || "$role" == agent ]] || fail 'Role must be master or agent'
+  [[ -z "$package_dir$release_url$join_url$master_url$files_dir$image$cli_path$listen$adopt_config$config_dir$with_agent" &&
+     "$version" == latest && "$source" == auto && "$port" == 1685 ]] &&
+    ((upgrade == 0 && force == 0 && no_deps == 0 && replace_cli == 0 && token_stdin == 0 && ${#native_args[@]} == 0)) ||
+    fail "$(say 'Do not combine --uninstall with installation options.' '--uninstall 不能与安装选项一起使用。')"
+  if [[ "$method" == compose ]]; then
+    [[ -z "$root_dir" ]] || fail '--uninstall --method compose uses --install-dir, not --root-dir'
+    [[ -n "$role" || -z "$install_dir$data_dir$service_name" ]] || fail 'Use --role with a custom Compose installation'
+  else
+    [[ -z "$data_dir" ]] || fail '--uninstall reads the recorded data directory. Select the installation with --root-dir or --install-dir.'
+  fi
   # Nothing is downloaded: the native uninstaller is embedded in this file.
   if [[ "$method" == compose ]]; then uninstall_compose; exit 0; fi
   [[ -z "$method" || "$method" == native ]] || fail 'Invalid deployment method'
@@ -2643,6 +2860,7 @@ if ((uninstall)); then
     [[ -z "$value" ]] || uninstall_args+=("--${field//_/-}" "$value")
   done
   ((keep_data == 0)) || uninstall_args+=(--keep-data)
+  ((dry_run == 0)) || uninstall_args+=(--dry-run)
   ((yes == 0)) || uninstall_args+=(--yes)
   ((user_service == 0)) || uninstall_args+=(--user)
   uninstall_stage=$(mktemp -d "${TMPDIR:-/tmp}/oss-transfer-uninstall.XXXXXX")
@@ -2655,7 +2873,19 @@ if ((uninstall)); then
     fi
   done
   exit 0
-fi
+}
+uninstall_menu() {
+  if [[ -z "$method" && "$os" == Linux && -z "$root_dir" ]]; then
+    prompt answer "$(say 'Deployment: 1 Native / 2 Docker Compose' '部署方式：1 原生服务 / 2 Docker Compose')" 1
+    case "$answer" in 1) method=native;; 2) method=compose;; *) fail 'Choose 1 or 2';; esac
+  fi
+  prompt answer "$(say 'Uninstall: 1 Master / 2 Agent / 3 Both' '卸载范围：1 主节点 / 2 执行节点 / 3 两者')" 2
+  case "$answer" in 1) role=master;; 2) role=agent;; 3) role='';; *) fail 'Choose 1, 2 or 3';; esac
+  prompt answer "$(say '1 Keep data and keys / 2 Delete local state and keys' '1 保留数据和密钥 / 2 清除本机数据和密钥')" 1
+  case "$answer" in 1) keep_data=1;; 2) keep_data=0;; *) fail 'Choose 1 or 2';; esac
+  run_uninstall
+}
+if ((uninstall)); then run_uninstall; fi
 # A copied offline bundle beside this installer (or in the current directory)
 # is installed directly; nothing is downloaded. --source forces a download.
 if [[ -z "$release_url" && -z "$package_dir" && "$source" == auto ]] && local_package_dir=$(transfer_local_package_dir "${BASH_SOURCE[0]:-}" "$platform" "$arch"); then
@@ -2728,8 +2958,8 @@ if ((interactive && upgrade == 0)) && [[ -z "$role$method$package_dir$release_ur
     [[ -z $(existing_install_dir "$candidate") ]] || installed+=" $candidate"
   done
   if [[ -n "$installed" ]]; then
-    prompt answer "$(say "Installed:$installed. 1 Upgrade / 2 Install another role" "已安装：${installed}。1 升级 / 2 安装其他角色")" 1
-    [[ "$answer" != 1 ]] || upgrade=1
+    prompt answer "$(say "Installed:$installed. 1 Upgrade / 2 Install another role / 3 Uninstall" "已安装：${installed}。1 升级 / 2 安装其他角色 / 3 卸载")" 1
+    case "$answer" in 1) upgrade=1;; 2) :;; 3) uninstall_menu;; *) fail 'Choose 1, 2 or 3';; esac
     if [[ "$upgrade" == 1 && "$installed" == *master* && "$installed" != *agent* && -z "$with_agent" ]]; then
       prompt answer "$(say 'Also install a local Agent? y / n' '同时补装本机 Agent？y / n')" y
       case "$answer" in y|Y) with_agent=1; role=master;; n|N) with_agent=0;; *) fail 'Choose y or n';; esac
@@ -2740,7 +2970,12 @@ fi
 if [[ -z "$method" && ( -n "$release_url" || -n "$package_dir" || -n "$local_package_dir" || "$upgrade" == 1 ) ]]; then method=native; fi
 if ((yes == 0)); then
   if [[ -z "$role" && "$upgrade" == 0 ]]; then
-    prompt role "$(say 'Role: 1 Master / 2 Agent' '节点类型：1 主节点 / 2 执行节点')" 1
+    if [[ -z "$package_dir$release_url$adopt_config$join_url$master_url" ]]; then
+      prompt role "$(say '1 Master / 2 Agent / 3 Uninstall' '1 安装主节点 / 2 安装执行节点 / 3 卸载')" 1
+      if [[ "$role" == 3 ]]; then role=''; uninstall_menu; fi
+    else
+      prompt role "$(say 'Role: 1 Master / 2 Agent' '节点类型：1 主节点 / 2 执行节点')" 1
+    fi
     case "$role" in 1) role=master;; 2) role=agent;; esac
   fi
   if [[ -z "$method" ]]; then
@@ -3253,10 +3488,8 @@ fi
 for path in "$install_dir" "$data_dir"; do
   ((reuse_data == 0)) || break
   [[ ! -e "$path" || -d "$path" && -z $(ls -A "$path") ]] && continue
-  # Earlier releases left these behind when enrollment failed. Neither
-  # directory holds a database here, so removing them loses no data.
-  fail "$(say "$path contains files from an earlier attempt that did not finish. Remove them, then run the same command again:" "$path 中有上次未完成安装留下的文件。请先删除，再重新运行同一条命令：")
-  $compose_command down; rm -rf $install_dir $data_dir"
+  fail "$(say "$path is not empty. Review its contents or choose an empty directory. Preview removal of a recorded Compose installation with" "$path 不是空目录。请检查已有文件或选择空目录。已有 Compose 安装可先预览卸载范围。")
+  bash install.sh --uninstall --method compose --role $role --install-dir $(printf '%q' "$install_dir") --dry-run"
 done
 enrollment_input
 if [[ "$role" == agent ]]; then

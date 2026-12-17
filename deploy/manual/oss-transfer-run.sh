@@ -8,6 +8,7 @@
 #   ./oss-transfer-run.sh agent start --join-url 'http://MASTER:1685/api/agents/bootstrap/TOKEN'   (to join or rejoin)
 #   ./oss-transfer-run.sh agent start                                                            (later starts)
 #   ./oss-transfer-run.sh master|agent stop|restart|status|logs
+#   ./oss-transfer-run.sh master|agent uninstall [--data DIR] [--keep-data] [--dry-run] [--yes]
 #
 # A small supervisor restarts the program if it exits, and stops for good when
 # an Agent was removed on the Master (exit status 78). Data and logs live in
@@ -15,26 +16,120 @@
 # For start at boot, add to root's crontab: @reboot /path/oss-transfer-run.sh master start
 # shellcheck disable=SC1111 # Chinese messages quote with “ ”.
 set -euo pipefail
+# BEGIN embedded data cleanup
+# shellcheck shell=bash
+# Shared by the self-contained installers and the manual launcher. Never
+# recursively delete a configured data directory: it can also hold user files.
+transfer_state_path() {
+  local path=$1 part=$1 target
+  [[ "$path" == /*/* && "$path" != */ && "$path" != *//* && "$path/" != */../* && "$path/" != */./* &&
+     "$path" != *[$'\r\n\t']* && "$path" != "${HOME:-/}" ]] || return 1
+  case "$path" in /usr/local|/usr/local/lib|/usr/local/etc|/var/lib|/var/backups|/var/tmp|/private/var|/private/tmp) return 1;; esac
+  while [[ "$part" != / ]]; do
+    if [[ -L "$part" ]]; then
+      target=$(readlink "$part") || return 1
+      [[ "$(uname -s)" == Darwin && "$part" =~ ^/(var|tmp|etc)$ && ( "$target" == "private$part" || "$target" == "/private$part" ) ]] || return 1
+    fi
+    [[ ! -e "$part" || -d "$part" ]] || return 1
+    part=${part%/*}
+    [[ -n "$part" ]] || break
+  done
+}
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+transfer_state_owned() {
+  local directory=$1 name=$2 other=master entry
+  [[ "$name" == master || "$name" == agent ]] || return 1
+  [[ "$name" != master ]] || other=agent
+  transfer_state_path "$directory" || return 1
+  [[ ! -e "$directory/$other.db" && ! -L "$directory/$other.db" && ! -L "$directory/$name.db" && ! -L "$directory/$name.db.key" ]] || return 1
+  [[ -f "$directory/$name.db" ]] && return 0
+  # A failed first start may have produced only these files.
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    case "${entry##*/}" in
+      logs|runtime|run|"$name.db.key"|cli-cluster.json|cli-local-auth.json) ;;
+      *) return 1;;
+    esac
+  done
+}
+
+# Only descend through the product's directory layout. No glob here is
+# passed to rm. Links, mounted subtrees and unknown files stay in place.
+transfer_prune_state() {
+  local base=$1 name=$2 sub=${3:-} dir=$1 entry rel file
+  if [[ -z "$sub" ]]; then
+    transfer_state_owned "$base" "$name" || return 1
+  else
+    dir=$base/$sub
+    [[ -d "$dir" && ! -L "$dir" ]] || return 0
+    if command -v mountpoint >/dev/null && mountpoint -q "$dir"; then return 0; fi
+  fi
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    [[ -e "$entry" && ! -L "$entry" ]] || continue
+    rel=${entry#"$base"/}; file=${entry##*/}
+    if [[ -d "$entry" ]]; then
+      case "$rel" in
+        logs|runtime|runtime/updates|spool|comparisons|packages|run) ;;
+        *) [[ "$rel" =~ ^(comparisons|runtime/updates)/[0-9a-f]{32}$ ]] || continue;;
+      esac
+      transfer_prune_state "$base" "$name" "$rel" || return 1
+      continue
+    fi
+    [[ -f "$entry" ]] || continue
+    case "$rel" in
+      "$name.db"|"$name.db.key"|cli-cluster.json|cli-local-auth.json|logs/service.log|runtime/ready|runtime/ready.request|runtime/ready.committed|runtime/updates/status.json) ;;
+      run/supervisor.pid|run/"$name.pid"|run/stop|run/listen|run/joined) ;;
+      packages/manifest.tsv|packages/install.sh|packages/native-install.sh|packages/Install.ps1|packages/oss-transfer-run.sh|packages/SHA256SUMS) ;;
+      packages/*) [[ "$file" =~ ^oss-transfer-((agent|master|cli)-)?(darwin|windows|linux|freebsd)-(amd64|arm64|armv7|riscv64|loong64)(\.tar\.gz|\.exe|\.zip)?$ ]] || continue;;
+      logs/*) [[ "$file" =~ ^service\.log\.[0-9]+(\.gz)?$ ]] || continue;;
+      spool/*) [[ "$file" =~ ^(oss-transfer-part-[0-9]+|\.oss-transfer-[0-9a-f]{32}-[0-9a-f]{16}\.tmp)$ ]] || continue;;
+      comparisons/*/rows.jsonl|runtime/updates/*/request.json|runtime/updates/*/installer.log|runtime/updates/*/helper.log|runtime/updates/*/update-helper) ;;
+      *) continue;;
+    esac
+    rm -f -- "$entry" || return 1
+  done
+  rmdir -- "$dir" 2>/dev/null || true
+}
+# END embedded data cleanup
+
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+[[ "${1:-}" != --help && "${1:-}" != -h ]] || usage 0
+if [[ "${1:-}" == --uninstall && "${2:-}" == --role && $# -ge 3 ]]; then
+  selected=$3; shift 3; set -- "$selected" uninstall "$@"
+fi
 [[ $# -ge 2 ]] || usage
 role=$1 action=$2; shift 2
 [[ "$role" == master || "$role" == agent ]] || usage
 dir=$(cd "$(dirname "$0")" && pwd)
+yes=0 dry_run=0 keep_data=0
+[[ "$action" != --uninstall ]] || action=uninstall
 data="$dir/data/$role" listen="" join_url=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --data) data=$2; shift 2;;
+    --data) [[ -n "${2:-}" && "$2" != --* ]] || usage; data=$2; shift 2;;
+    --keep-data) keep_data=1; shift;;
+    --dry-run) dry_run=1; shift;;
+    --yes) yes=1; shift;;
     --listen) listen=$2; shift 2;;
     --join-url) join_url=$2; shift 2;;
     *) echo "未知选项 / unknown option: $1" >&2; usage;;
   esac
 done
+if [[ "$action" != uninstall ]] && ((keep_data || yes || dry_run)); then usage; fi
+if [[ "$action" == uninstall && -n "$listen$join_url" ]]; then usage; fi
 # The invitation link must not carry the installer's query (?lang=zh …).
 join_url=${join_url%%\?*}
 binary="$dir/oss-transfer-$role"
-[[ -x "$binary" ]] || { echo "找不到 $binary / program not found" >&2; exit 1; }
-mkdir -p "$data/logs" "$data/run"
+[[ "$data" == /* ]] || data="$PWD/${data#./}"
+[[ "$data" == / ]] || data=${data%/}
+if [[ "$action" != uninstall ]]; then
+  [[ -x "$binary" ]] || { echo "找不到 $binary / program not found" >&2; exit 1; }
+  mkdir -p "$data/logs" "$data/run"
+else
+  if ! transfer_state_path "$data" || [[ -L "$data/run" || -L "$binary" || -e "$dir/install.tsv" ]]; then
+    echo "无法确认独立运行目录 / unsafe or managed installation: $data" >&2; exit 1
+  fi
+fi
 log="$data/logs/service.log" pidfile="$data/run/supervisor.pid" childfile="$data/run/$role.pid" stopfile="$data/run/stop"
 # A digest of the join link this Agent last joined with. The link is a secret
 # until it is used, so only its digest is kept.
@@ -79,7 +174,7 @@ program_up() { program_pid > /dev/null; }
 # A Master started by an earlier version of this script has no listen file;
 # the command line of its program names the address.
 listenfile="$data/run/listen" saved_listen=""
-if [[ "$role" == master ]]; then
+if [[ "$role" == master && "$action" != uninstall ]]; then
   listen_option=' --listen ([^ ]+)'
   if [[ -f "$listenfile" ]]; then saved_listen=$(head -n 1 "$listenfile")
   elif pid=$(program_pid) && [[ "$(process_args "$pid")" =~ $listen_option ]]; then
@@ -275,7 +370,81 @@ stop() {
   rm -f "$pidfile" "$childfile"; echo "$role 已停止 / $role stopped"
 }
 
+uninstall_role() {
+  local reply pid='' child='' path other=master last=0
+  [[ "$role" != master ]] || other=agent
+  if [[ ! -e "$binary" && ! -e "$data" ]]; then echo "$role 已卸载 / already uninstalled"; return 0; fi
+  if [[ ! -d "$data" || ( "$data" != "$dir/data/$role" && -e "$dir/data/$role/run/supervisor.pid" ) ]]; then
+    echo "请核对启动时使用的数据目录 / check the launcher's --data directory: $data" >&2; return 1
+  fi
+  [[ ! -e "$binary" || -f "$binary" ]] || { echo "非普通文件 / not a program: $binary" >&2; return 1; }
+  if [[ -d "$data" ]]; then
+    if [[ ! -d "$data/run" && ( -e "$binary" || -f "$data/$role.db" ) ]]; then
+      echo "无法确认启动脚本的数据目录 / no launcher state in $data" >&2; return 1
+    fi
+    for path in "$pidfile" "$childfile" "$stopfile"; do
+      [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || { echo "无效的状态文件 / unsafe state file: $path" >&2; return 1; }
+    done
+    if ((keep_data == 0)) && ! transfer_state_owned "$data" "$role"; then
+      [[ ! -e "$binary" && ! -e "$data/$role.db" ]] && { echo "$role 已卸载 / already uninstalled"; return 0; }
+      echo "无法确认数据目录 / unrecognized data directory: $data" >&2; return 1
+    fi
+    if pid=$(supervisor_pid); then
+      local args
+      args=$(process_args "$pid")
+      [[ "$args" == *" $binary $log $stopfile $childfile --data-dir $data "* || "$args" == *" $binary $log $stopfile $childfile --data-dir $data" ]] ||
+        { echo "进程与目录不符 / supervisor path mismatch" >&2; return 1; }
+    elif program_up; then
+      echo "主进程仍在运行，请先停止 / stop the orphaned $role process first" >&2; return 1
+    fi
+    child=$(program_pid) || child=''
+  fi
+  echo "卸载 / uninstall: $binary"
+  if ((keep_data)); then echo "保留数据和密钥 / keep data and keys: $data"
+  else echo "删除本机数据库、密钥和运行文件 / remove local database, key and runtime files: $data"; fi
+  if [[ ! -e "$dir/oss-transfer-$other" && ! -L "$dir/oss-transfer-$other" ]]; then
+    last=1
+    [[ ! -f "$dir/oss-transfer-cli" ]] || echo "移除 CLI / remove CLI: $dir/oss-transfer-cli"
+  fi
+  if ((dry_run)); then echo '仅预览 / dry run'; return 0; fi
+  if ((yes == 0)); then
+    { : </dev/tty; } 2>/dev/null || { echo '无终端，请加 --yes / use --yes without a terminal' >&2; return 1; }
+    read -r -p '确认卸载？/ Uninstall? [y/N] ' reply </dev/tty
+    [[ "$reply" == y || "$reply" == Y ]] || { echo '已取消 / cancelled'; return 0; }
+  fi
+  if [[ -n "$pid" ]]; then
+    [[ "$(supervisor_pid)" == "$pid" ]] || { echo "进程已变更 / supervisor changed" >&2; return 1; }
+    touch "$stopfile"
+    kill -TERM "$pid"
+    for _ in $(seq 1 45); do
+      if ! running && ! program_up; then break; fi
+      sleep 1
+    done
+    if running || program_up || { [[ -n "$child" ]] && kill -0 "$child" 2>/dev/null; }; then
+      echo '进程未停止，已保留文件 / process still running, files kept' >&2; return 1
+    fi
+  fi
+  if [[ -d "$data" ]]; then
+    if ((keep_data)); then
+      rm -f -- "$pidfile" "$childfile" "$stopfile"
+    else
+      transfer_prune_state "$data" "$role" || return 1
+      [[ ! -d "$data" ]] || echo "保留其他文件 / other files kept: $data"
+      if [[ "$data" == "$dir/data/$role" ]]; then rmdir -- "$dir/data" 2>/dev/null || true; fi
+    fi
+  fi
+  rm -f -- "$binary"
+  if ((last)); then
+    for path in "$dir/oss-transfer-cli" "$dir/oss-transfer-cli.cluster.json" "$dir/oss-transfer-cli.local-auth.json" "$dir/oss-transfer-cli.update.lock"; do
+      [[ ! -f "$path" || -L "$path" ]] || rm -f -- "$path"
+    done
+  fi
+  echo "$role 已卸载 / uninstalled"
+  echo '如有手动添加的自启动项，请移除 / remove any manually added startup entry'
+}
+
 case "$action" in
+  uninstall) uninstall_role;;
   start) start;;
   stop) stop;;
   restart) stop; start;;

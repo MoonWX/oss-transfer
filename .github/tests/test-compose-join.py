@@ -129,8 +129,10 @@ class ComposeJoin(unittest.TestCase):
         (self.service / "docker-compose.yml").write_text("services: {}\n")
         result = self.join()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("contains files from an earlier attempt that did not finish", result.stderr)
-        self.assertIn(f"rm -rf {self.service} {self.data}", result.stderr)
+        self.assertIn("is not empty", result.stderr)
+        self.assertIn("--uninstall --method compose --role agent", result.stderr)
+        self.assertIn("--dry-run", result.stderr)
+        self.assertNotIn("rm -rf", result.stderr)
         self.assertNotIn("upgrad", result.stderr)
         self.assertTrue((self.service / "docker-compose.yml").is_file(), "existing files must not be removed")
 

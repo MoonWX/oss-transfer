@@ -772,8 +772,57 @@ func main(){
         require(agent_config.read_bytes()==agent_bytes,'Adoption changed Agent configuration')
         self.record('adopt_existing_agent_without_invitation_preserves_identity')
         self.verify_agent_rejoin(member_id,invite['inviteToken'])
+        if self.args.all_installed:
+            agent_pid=self.pid('agent')
+            master_pid=self.pid('master')
+            self.uninstall('agent',preview=True)
+            require(self.pid('agent')==agent_pid and self.pid('master')==master_pid, 'Uninstall preview disturbed a service')
+            self.uninstall('agent',keep=True)
+            require(agent_config.read_bytes()==agent_bytes and all(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest()==digest
+                    for path,digest in key_hashes.items()), 'Keep-data changed configuration or database keys')
+            self.install('agent')
+            self.agent_grant(member_id)
+            self.record('uninstall_preview_and_agent_reinstall_keep_keys_and_identity')
+            if self.system!='Darwin' or self.args.system:
+                data=self.root/'agent/data'
+                foreign=data/'customer-file.txt'
+                foreign.write_text('keep',encoding='utf-8')
+                self.uninstall('agent')
+                require(foreign.read_text(encoding='utf-8')=='keep' and self.pid('master')==master_pid,
+                        'Agent cleanup disturbed user data or Master')
+                require(not any(p.exists() for p in (data/'agent.db',data/'agent.db.key',agent_config,self.agent_cli_path)),
+                        'Agent uninstall left local state or credentials')
+                self.uninstall('master')
+                require(not any(p.exists() for p in (self.root/'master/data/master.db',self.root/'master/data/master.db.key',config,self.cli_path)),
+                        'Master uninstall left local state or credentials')
+                self.record('uninstall_deletes_only_its_own_local_state')
         self.evidence['result']='passed'
         self.save()
+
+    def uninstall(self,role,keep=False,preview=False):
+        # Restrict service control to this run's random name and installation.
+        # Only disposable system tests purge session state, under a fresh home.
+        path=self.root/role/'bin'
+        name=self.names[role]
+        env=dict(self.installer_env)
+        if self.system=='Windows':
+            command=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',self.args.repo/'deploy/native/Install.ps1',
+                     '-Uninstall','-Role',role,'-InstallDir',path,'-ServiceName',name,'-Yes']
+            if keep:command.append('-KeepData')
+            if preview:command.append('-DryRun')
+            env['APPDATA']=str(self.root/'isolated-profile')
+        else:
+            command=['bash',self.args.repo/'install.sh','--uninstall','--role',role,'--install-dir',path,'--service-name',name,'--yes']
+            if self.system=='Darwin' and not self.args.system: command.append('--user')
+            elif not keep: env.update(HOME=str(self.root/'isolated-profile'),SUDO_USER='')
+            if keep:command.append('--keep-data')
+            if preview:command.append('--dry-run')
+        result=self.invoke(command,env=env)
+        require(result.returncode==0,'Uninstall failed: '+self.scrub(result.stdout))
+        if not preview:
+            require(not (path/('oss-transfer-'+role+('.exe' if self.system=='Windows' else ''))).exists(),
+                    'Recorded executable survived uninstall')
+            self.roles.remove(role)
 
     def remove_service(self,role):
         name=self.names[role]

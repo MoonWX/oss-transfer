@@ -855,5 +855,6 @@ if ($ErrorActionPreference -ne 'Stop') { throw 'Caller error preference was chan
             Reject { New-GitHubPackage $release (Join-Path $work $case[0]) } $case[1]
         }
     }
+    & (Join-Path $PSScriptRoot "test-uninstall.ps1")
     Write-Host "$script:checks source/preflight checks passed."
 } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

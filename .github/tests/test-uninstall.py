@@ -88,7 +88,7 @@ source "$1"
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 lang=$FIXTURE_LANG; platform=linux; user_service=0; yes=1
 root_dir=$FIXTURE_ROOT; root_explicit=1; role=$FIXTURE_ROLE; service_name=$FIXTURE_SERVICE
-install_dir=$FIXTURE_INSTALL; keep_data=$FIXTURE_KEEP
+install_dir=$FIXTURE_INSTALL; keep_data=$FIXTURE_KEEP; dry_run=${FIXTURE_DRY_RUN:-0}
 systemd_unit_dir=$FIXTURE_SYSTEMD; rc_dir=$FIXTURE_SYSTEMD/rc.d; pid_dir=$FIXTURE_SYSTEMD/run
 run_uninstall
 '''
@@ -168,6 +168,20 @@ class UninstallTests(unittest.TestCase):
         for path in foreign:
             self.assertTrue(path.exists(), path)
         self.assertIn(f'Kept (contains other files): {agent["backups"]}', result.stdout)
+
+    def test_owned_backup_preserves_operator_files_and_symlinks(self):
+        f = self.fixture
+        agent = f.install('agent')
+        folder = agent['backups'] / 'oss-transfer-agent-20260101T000000Z.abc123'
+        for name in ('database', 'database.key', 'cli.local-auth.json', 'backup.json', 'service.json'):
+            (folder / name).write_text('private')
+        notes = folder / 'notes'
+        notes.write_text('operator')
+        (folder / 'binary').symlink_to(notes)
+        result = f.uninstall(role='agent')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(item.name for item in folder.iterdir()), ['binary', 'notes'])
+        self.assertEqual(notes.read_text(), 'operator')
 
     def test_keep_data_keeps_configuration_data_and_backups(self):
         f = self.fixture
@@ -262,6 +276,44 @@ class UninstallTests(unittest.TestCase):
         self.assertIn('not removed automatically', result.stdout)
         self.assertFalse(agent['binary'].exists())
 
+    def test_preview_and_scoped_purge_leave_operator_files_and_links(self):
+        f = self.fixture
+        item = f.install('agent')
+        data = item['data']
+        for name in ('agent.db.key', 'cli-local-auth.json', 'runtime/ready.committed', 'logs/service.log',
+                     'spool/.oss-transfer-'+'a'*32+'-'+'b'*16+'.tmp', 'comparisons/'+'4'*32+'/rows.jsonl',
+                     'packages/manifest.tsv', 'packages/oss-transfer-windows-arm64.zip',
+                     'runtime/updates/'+'e'*32+'/installer.log'):
+            path = data / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text('private')
+        unrelated = [data/'customer.txt', data/'logs/operator.txt', data/'spool/copied.bin', data/'packages/notes']
+        for path in unrelated:
+            path.write_text('keep')
+        (data/'run').symlink_to(f.home, target_is_directory=True)
+        (f.home/'listen').write_text('keep')
+        preview = f.uninstall(role='agent', FIXTURE_DRY_RUN='1')
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn('Dry run', preview.stdout)
+        self.assertEqual(f.systemctl(), [])
+        self.assertTrue((data/'agent.db.key').exists())
+        result = f.uninstall(role='agent')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p for p in data.rglob('*') if p.is_file() and p not in unrelated], [])
+        for path in unrelated + [f.home/'listen']:
+            self.assertEqual(path.read_text(), 'keep')
+        self.assertTrue((data/'run').is_symlink())
+        self.assertTrue((data/'run').is_dir())
+
+    def test_conflicting_installation_selector_or_config_aborts_before_stop(self):
+        f = self.fixture
+        item = f.install('agent')
+        self.assertNotEqual(f.uninstall(role='master', install_dir=str(item['install'])).returncode, 0)
+        (item['config']/'service.json').write_text('{"dataDirectory":"/other-directory"}')
+        self.assertNotEqual(f.uninstall(role='agent').returncode, 0)
+        self.assertEqual(f.systemctl(), [])
+        self.assertTrue(item['binary'].exists())
+
     def test_shared_cli_is_kept_for_the_remaining_installation(self):
         f = self.fixture
         shared = f.global_bin / 'oss-transfer-cli'
@@ -347,7 +399,8 @@ class CombinedUninstallTests(unittest.TestCase):
         result = self.run_public('--uninstall', '--method', 'compose', '--role', 'agent', '--install-dir', str(install),
                                  '--data-dir', str(data), '--yes')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f'docker compose --project-name oss-transfer-agent --file {compose} down --remove-orphans', self.events.read_text())
+        self.assertIn(f'docker compose --project-name oss-transfer-agent --file {compose} down\n', self.events.read_text())
+        self.assertNotIn('--remove-orphans', self.events.read_text())
         self.assertFalse(install.exists())
         self.assertFalse(data.exists())
         self.assertIn('Docker image is kept', result.stdout)
@@ -372,11 +425,34 @@ class CombinedUninstallTests(unittest.TestCase):
                 result = self.run_public('--uninstall', '--method', 'compose', '--role', 'agent', '--install-dir', str(install),
                                          '--yes', DOCKER_FILE_PROJECT='' if marker else 'edge-agent')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f'docker compose --project-name edge-agent --file {compose} down --remove-orphans', self.events.read_text())
+                self.assertIn(f'docker compose --project-name edge-agent --file {compose} down\n', self.events.read_text())
                 self.assertIn(f'Remove data: {data}', result.stdout)
                 self.assertFalse(install.exists())
                 self.assertFalse(data.exists())
                 self.events.unlink()
+
+    def test_compose_preview_and_shared_data(self):
+        install, data, compose = self.compose_installation()
+        foreign = data/'migration-target'
+        foreign.mkdir()
+        (foreign/'copy').write_text('keep')
+        args = ('--uninstall','--method','compose','--role','agent','--install-dir',str(install),'--yes')
+        result = self.run_public(*args,'--dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Dry run', result.stdout)
+        self.assertNotIn(' down', self.events.read_text())
+        self.assertTrue(compose.exists() and (data/'agent.db').exists())
+        result = self.run_public(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(compose.exists() or (data/'agent.db').exists())
+        self.assertEqual((foreign/'copy').read_text(), 'keep')
+
+    def test_combined_rejects_conflicting_uninstall_flags(self):
+        for args in (('--uninstall','--upgrade'),('--dry-run',),('--uninstall','--package-dir','/tmp'),
+                     ('--uninstall','--method','compose','--root-dir',str(self.base))):
+            result = self.run_public(*args,'--yes')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--uninstall', result.stderr)
 
     def test_compose_uninstall_keeps_data_a_container_still_mounts(self):
         install, data, compose = self.compose_installation()

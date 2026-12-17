@@ -11,27 +11,34 @@ test("refreshing history during a resize keeps the comparison form mounted", asy
   page,
 }) => {
   await mockApi(page);
-  let loads = 0;
+  let refreshed = false;
   await routeComparisons(page, {
     list: () => ({
-      items: [historyItem({ id: "job-" + ++loads })],
+      items: [historyItem({ nodeName: refreshed ? "agent-b" : "agent-a" })],
       complete: true,
     }),
   });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto("/tools");
   const history = page.getByRole("table", { name: "比对历史" });
-  await expect(history).toBeVisible();
+  await expect(history).toContainText("agent-a");
+  const refresh = page.getByRole("button", { name: "刷新", exact: true });
+  await expect(refresh).toBeEnabled();
+  const prefix = page.getByLabel("源前缀");
+  await prefix.fill("images/");
   // A refresh can re-render the table before ResizeObserver reports the
   // smaller container. Trigger the two changes in the same browser turn.
-  await history.evaluate((table) => {
-    const panel = table.closest<HTMLElement>(".MuiPaper-root")!;
+  refreshed = true;
+  await refresh.evaluate((button: HTMLButtonElement) => {
+    const panel = button.closest<HTMLElement>(".MuiPaper-root")!;
     panel.style.width = "380px";
-    panel.querySelector<HTMLButtonElement>("button")!.click();
+    button.click();
   });
-  await expect(page.getByRole("list", { name: "比对历史" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "比对历史" })).toContainText(
+    "agent-b",
+  );
+  await expect(prefix).toHaveValue("images/");
   await expect(page.getByRole("button", { name: "开始比对" })).toBeVisible();
-  await expect.poll(() => loads).toBeGreaterThanOrEqual(2);
 });
 
 const nodes = [

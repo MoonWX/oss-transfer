@@ -1149,6 +1149,12 @@ func renderTaskDetail(out io.Writer, task map[string]interface{}) {
 		bandwidth = safeCLIText(fmt.Sprint(value)) + " Mbps"
 	}
 	fields := [][2]string{{cliText(out, "方向"), cliDirectionLabel(out, taskDirection(task))}, {cliText(out, "状态"), cliTaskStatusLabel(out, getString(task, "status"))}, {cliText(out, "来源"), taskEndpoint(task, true, localeOf(out))}, {cliText(out, "目标"), taskEndpoint(task, false, localeOf(out))}, {cliText(out, "执行节点"), taskWorkersDisplay(task, localeOf(out))}, {cliText(out, "冲突策略"), policy}, {cliText(out, "分发方式"), distribution}, {cliText(out, "任务带宽"), bandwidth}, {cliText(out, "已发现"), cliTaskMetric(task, "listObject")}, {cliText(out, "已迁移"), cliTaskTransferred(out, task)}, {cliText(out, "进度"), cliTaskProgress(task)}, {cliText(out, "已跳过"), cliTaskMetric(task, "skippedObject")}, {cliText(out, "失败"), cliTaskMetric(task, "failedObject")}, {cliText(out, "当前速度"), cliTaskCurrentSpeed(out, task)}, {cliText(out, "平均速度"), cliTaskSpeed(task, "averageSpeedBytesPerSecond")}, {cliText(out, "耗时"), getString(task, "duration")}, {cliText(out, "创建时间"), cliTaskTimestamp(task["createTime"])}, {cliText(out, "开始时间"), cliTaskTimestamp(task["startTime"])}, {cliText(out, "结束时间"), cliTaskTimestamp(task["endTime"])}, {cliText(out, "起始 Key"), getString(task, "startKey")}, {cliText(out, "结束 Key"), getString(task, "endKey")}}
+	if progress, ok := task["syncState"].(map[string]interface{}); ok {
+		fields = append(fields, [2]string{cliText(out, "同步状态"), cliSyncPhase(out, getString(progress, "phase"))}, [2]string{cliText(out, "待处理事件"), fmt.Sprint(getInt(progress, "pending"))}, [2]string{cliText(out, "上次收到事件"), cliTaskTimestamp(progress["lastReceived"])}, [2]string{cliText(out, "上次核对"), cliTaskTimestamp(progress["lastChecked"])}, [2]string{cliText(out, "下次补漏"), cliTaskTimestamp(progress["nextReconcile"])})
+		if problem := getString(progress, "lastProblem"); problem != "" {
+			fields = append(fields, [2]string{cliText(out, "同步异常"), problem})
+		}
+	}
 	if nodes := cliUnreportedNodes(out, task); nodes != "" {
 		// A partial live sample: progress is a lower bound and the speed is
 		// unknown until these nodes report again.

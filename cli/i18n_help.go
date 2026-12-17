@@ -370,6 +370,17 @@ Usage: oss-transfer-cli task <subcommand> [arguments]
   nodes <ID> --add NODE --remove NODE [--now] [--yes]
       Change execution nodes; see help task nodes for details
 
+  copy <ID> [--output task.json]   Save reusable settings
+  events <ID> [--provider source] [--file events.json]  Submit an event from a file or standard input
+  callback status <ID>              Show event callback status
+  callback create <ID> [--provider source] [--rule-id name] [--master-url https://host]
+  callback rotate <ID> --yes [--rule-id name] [--master-url https://host]
+  callback disable <ID> --yes       Disable the callback and retain queued changes
+      Providers include jdcloud, aws, aliyun, volcengine, tencent, huawei, baidu, ksyun, qiniu, minio,
+      ceph, seaweedfs, s3, gcs, azure, cloudflare, backblaze, oracle, webhook
+      The default is jdcloud. Only JD Cloud uses a rule ID. The URL and secret appear once.
+      Rotation invalidates the old address immediately. Remove the bucket rule after disabling.
+  create url-to-oss <list> <target-alias/bucket>   One public URL and key per line, separated by a tab
   create oss-to-oss <source-alias/bucket> <target-alias/bucket> [options]
   create oss-to-local <source-alias/bucket> --binding node=/target/path [options]
   create local-to-oss <target-alias/bucket> --binding node=/source/path [options]
@@ -421,6 +432,17 @@ Deleting records does not delete source or target objects.
   nodes <ID> --add ノード --remove ノード [--now] [--yes]
       実行ノードを変更。詳細は help task nodes を参照
 
+  copy <ID> [--output task.json]   再利用できる設定を保存
+  events <ID> [--provider ソース] [--file events.json]  ファイルまたは標準入力から通知を 1 件送信
+  callback status <ID>              イベントのコールバック状態を確認
+  callback create <ID> [--provider ソース] [--rule-id 名前] [--master-url https://ホスト]
+  callback rotate <ID> --yes [--rule-id 名前] [--master-url https://ホスト]
+  callback disable <ID> --yes       受信済みのイベントを保持して無効化
+      利用可能なソース  jdcloud, aws, aliyun, volcengine, tencent, huawei, baidu, ksyun, qiniu, minio,
+      ceph, seaweedfs, s3, gcs, azure, cloudflare, backblaze, oracle, webhook
+      既定は jdcloud です。ルール ID は JD Cloud 専用です。URL とシークレットは一度だけ表示されます。
+      再発行すると旧アドレスはすぐに無効になります。停止後はバケットのルールを削除してください。
+  create url-to-oss <リスト> <転送先接続名/バケット>   公開 URL とキーをタブ区切りで 1 行ずつ指定
   create oss-to-oss <転送元接続名/バケット> <転送先接続名/バケット> [オプション]
   create oss-to-local <転送元接続名/バケット> --binding ノード=/転送先パス [オプション]
   create local-to-oss <転送先接続名/バケット> --binding ノード=/転送元パス [オプション]
@@ -438,18 +460,27 @@ report は ZIP を保存し、結果ごとのオブジェクト数を表示し�
 記録を削除しても転送元や転送先のオブジェクトは削除されません。
 `},
 	cliTaskCreateHelp: {`Create a transfer task
+  oss-transfer-cli task create url-to-oss <list> <target-alias/bucket>   One public URL and key per line, separated by a tab
   oss-transfer-cli task create oss-to-oss <source-alias/bucket> <target-alias/bucket> [options]
   oss-transfer-cli task create oss-to-local <source-alias/bucket> --binding node=/target/path [options]
   oss-transfer-cli task create local-to-oss <target-alias/bucket> --binding node=/source/path [options]
 
-  --conflict skip|overwrite|changed  If the destination exists; default skip
+  --sync [--reconcile-minutes 15..43200]
+      Sync from object storage with changed (default) or size. Source deletions leave the target intact.
+      Without notifications, only scheduled checks run, every 1440 minutes by default.
+  --conflict skip|overwrite|changed|size  Existing objects. One-time transfers default to skip.
       skip: skip existing objects or files without comparing content
       overwrite: overwrite existing objects or files
-      changed: overwrite changed objects: when the size or MD5 ETag differs or the
-               source was modified later; skip the rest. Content is never read and
-               multipart ETags are not compared
+      size: overwrite only when sizes differ. Same-size edits are skipped.
+      changed: Overwrite if sizes or MD5 ETags differ or the source is newer.
+               The check uses metadata. Sync also checks the last multipart copy.
+               Without a fingerprint, same-size edits can be missed.
   --overwrite                       Same as --conflict overwrite
   --distribution affinity|balanced  Default balanced
+  --include / --exclude <glob>    Match a relative path. ** crosses directories.
+  --include-regex / --exclude-regex <RE2 expression>
+  --include-prefix / --exclude-prefix <relative prefix>
+      Repeat as needed. Any include matches. Exclusions take precedence.
   --date-after YYYY-MM-DDTHH:mm:ss   Modified after this time
   --date-before YYYY-MM-DDTHH:mm:ss  Modified before this time; later than the start
       Times without a zone use the Master's time zone; RFC 3339 with an offset also works, e.g. 2026-11-01T00:00:00+08:00
@@ -500,18 +531,27 @@ After a lost response, retry with identical arguments and the returned --request
 Use a new ID after changing arguments or for another task. Services before 4.1 do not deduplicate;
 check the task list before retrying there. Creation is never retried automatically.
 `, `転送タスクの作成
+  oss-transfer-cli task create url-to-oss <リスト> <転送先接続名/バケット>   公開 URL とキーをタブ区切りで 1 行ずつ指定
   oss-transfer-cli task create oss-to-oss <転送元接続名/バケット> <転送先接続名/バケット> [オプション]
   oss-transfer-cli task create oss-to-local <転送元接続名/バケット> --binding ノード=/転送先パス [オプション]
   oss-transfer-cli task create local-to-oss <転送先接続名/バケット> --binding ノード=/転送元パス [オプション]
 
-  --conflict skip|overwrite|changed  転送先が存在する場合の処理。既定: skip
+  --sync [--reconcile-minutes 15..43200]
+      継続同期の転送元はオブジェクトストレージです。changed（既定）または size を選択します。
+      転送元で削除しても転送先には残ります。通知がない場合は定期照合のみです（既定は 1440 分ごと）。
+  --conflict skip|overwrite|changed|size  転送先が存在する場合の処理。単発の転送では skip が既定です。
       skip: 既存のオブジェクトまたはファイルをスキップ（内容は比較しません）
       overwrite: 既存のオブジェクトまたはファイルを上書き
-      changed: 変更されたオブジェクトを上書き。サイズまたは MD5 ETag が異なる場合、
-               または転送元の更新日時が新しい場合に上書きし、それ以外はスキップ。
-               内容は読み取らず、マルチパートの ETag は比較しません
+      size: サイズが異なる場合のみ上書き。同じサイズの変更はスキップします。
+      changed: サイズや MD5 ETag が異なるか、転送元の方が新しい場合に上書きします。
+               内容は読み取らず、継続同期ではマルチパートの前回の同期記録も参照します。
+               識別情報がない場合、同じサイズの変更を見逃すことがあります。
   --overwrite                       --conflict overwrite と同じ
   --distribution affinity|balanced  既定: balanced
+  --include / --exclude <glob>    相対パスに一致。** はディレクトリをまたぎます。
+  --include-regex / --exclude-regex <RE2 正規表現>
+  --include-prefix / --exclude-prefix <相対パスのプレフィックス>
+      複数指定可。いずれかの包含条件に一致すれば対象となり、除外条件が優先されます。
   --date-after YYYY-MM-DDTHH:mm:ss   更新日時の開始条件
   --date-before YYYY-MM-DDTHH:mm:ss  更新日時の終了条件。開始より後を指定
       タイムゾーンのない時刻は Master のタイムゾーンで解釈されます。オフセット付きの RFC 3339（例: 2026-11-01T00:00:00+08:00）も使えます

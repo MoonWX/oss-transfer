@@ -15,10 +15,10 @@ import (
 // Creation uses the same three request shapes and endpoints as CreateTransfer.tsx.
 func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, error) {
 	opts, err := parseCommandOptions(args, []string{
-		"node", "binding", "prefix", "object-key", "mapping", "target-prefix", "target-key",
+		"reconcile-minutes", "node", "binding", "prefix", "object-key", "mapping", "target-prefix", "target-key",
 		"target-relative-path", "conflict", "distribution", "date-after", "date-before", "bandwidth-mbps", "request-id", "list-qps", "head-qps", "put-qps",
-		"ranged-download",
-	}, []string{"overwrite", "balanced", "validate-only", "skip-shared-check", "yes"})
+		"ranged-download", "include", "exclude", "include-regex", "exclude-regex", "include-prefix", "exclude-prefix",
+	}, []string{"sync", "overwrite", "balanced", "validate-only", "skip-shared-check", "yes"})
 	if err != nil {
 		return nil, err
 	}
@@ -30,18 +30,18 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		return nil, cliErrorf("用法: task create oss-to-oss <源连接/桶> <目标连接/桶>，或 task create oss-to-local|local-to-oss <连接/桶> --binding 节点IP=/绝对路径")
 	}
 	direction := strings.ToUpper(strings.ReplaceAll(opts.Positionals[0], "-", "_"))
-	if direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
-		return nil, cliErrorf("迁移方向须为 oss-to-oss、oss-to-local 或 local-to-oss")
+	if direction != "URL_TO_OSS" && direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
+		return nil, cliErrorf("迁移方向须为 oss-to-oss、url-to-oss、oss-to-local 或 local-to-oss")
 	}
 	want := 2
-	if direction == "OSS_TO_OSS" {
+	if direction == "URL_TO_OSS" || direction == "OSS_TO_OSS" {
 		want = 3
 	}
 	if len(opts.Positionals) != want {
 		return nil, cliErrorf("%s 需要 %d 个连接/桶参数", opts.Positionals[0], want-1)
 	}
 	for flag, values := range opts.Values {
-		if flag != "node" && flag != "binding" && len(values) > 1 {
+		if flag != "node" && flag != "binding" && !isFilterFlag(flag) && len(values) > 1 {
 			return nil, cliErrorf("--%s 只能填写一次", flag)
 		}
 	}
@@ -50,6 +50,10 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		return nil, err
 	}
 	row := map[string]interface{}{"distributionMode": "balanced"}
+	if err := addObjectFilters(row, opts); err != nil {
+		return nil, err
+	}
+
 	if opts.Has("distribution") {
 		row["distributionMode"] = opts.Value("distribution")
 	}
@@ -66,7 +70,7 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 	if opts.Has("conflict") {
 		var ok bool
 		if conflict, ok = cliConflictPolicyOption(opts.Value("conflict")); !ok {
-			return nil, cliErrorf("--conflict 须为 skip、overwrite 或 changed")
+			return nil, cliErrorf("--conflict 须为 skip、overwrite、changed 或 size")
 		}
 	}
 	if opts.Has("overwrite") {
@@ -74,6 +78,25 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 			return nil, cliErrorf("--overwrite 只能与 --conflict overwrite 同时使用")
 		}
 		conflict = "OVERWRITE"
+	}
+	if opts.Has("reconcile-minutes") && !opts.Has("sync") {
+		return nil, cliErrorf("--reconcile-minutes 需与 --sync 一起使用")
+	}
+	if opts.Has("sync") {
+		if direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" {
+			return nil, cliErrorf("持续同步需要对象存储源")
+		}
+		if !opts.Has("conflict") && !opts.Has("overwrite") {
+			conflict = "OVERWRITE_CHANGED"
+		}
+		if conflict != "OVERWRITE_CHANGED" && conflict != "OVERWRITE_SIZE" {
+			return nil, cliErrorf("持续同步的 --conflict 须为 changed 或 size")
+		}
+		minutes, err := adminInteger(opts, "reconcile-minutes", 1440, 15, 43200)
+		if err != nil {
+			return nil, err
+		}
+		row["sync"] = map[string]interface{}{"reconcileMinutes": minutes}
 	}
 	if opts.Has("prefix") && opts.Has("object-key") {
 		return nil, cliErrorf("--prefix 与 --object-key 不能同时填写")
@@ -103,11 +126,24 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		limits["scope"] = "CLUSTER"
 		row["requestLimits"] = limits
 	}
-	alias, bucket, err := createParseOssEndpoint(opts.Positionals[1])
-	if err != nil {
-		return nil, err
+	var alias, bucket string
+	if direction == "URL_TO_OSS" {
+		if opts.Has("prefix") || opts.Has("object-key") {
+			return nil, cliErrorf("URL 清单直接指定 Key，无需 --prefix 或 --object-key")
+		}
+		items, err := readURLList(opts.Positionals[1])
+		if err != nil {
+			return nil, err
+		}
+		row["direction"] = direction
+		row["sourceEndpoint"] = map[string]interface{}{"type": "URL", "urls": items}
+	} else {
+		alias, bucket, err = createParseOssEndpoint(opts.Positionals[1])
+		if err != nil {
+			return nil, err
+		}
 	}
-	if direction == "OSS_TO_OSS" {
+	if direction == "URL_TO_OSS" || direction == "OSS_TO_OSS" {
 		if opts.Has("binding") || opts.Has("target-relative-path") || opts.Has("validate-only") {
 			return nil, cliErrorf("--binding、--target-relative-path 和 --validate-only 仅适用于本地迁移")
 		}
@@ -118,10 +154,12 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		if err != nil {
 			return nil, err
 		}
-		row["sourceS3Alias"], row["sourceBucket"] = alias, bucket
+		if direction != "URL_TO_OSS" {
+			row["sourceS3Alias"], row["sourceBucket"] = alias, bucket
+		}
 		row["destS3Alias"], row["destBucket"] = destAlias, destBucket
 		row["overwrite"] = conflict == "OVERWRITE"
-		if conflict == "OVERWRITE_CHANGED" {
+		if conflict == "OVERWRITE_CHANGED" || conflict == "OVERWRITE_SIZE" {
 			// SKIP and OVERWRITE keep the payload the console has always sent.
 			row["conflictPolicy"] = conflict
 		}
@@ -663,10 +701,19 @@ func createValidateRow(row map[string]interface{}, kind string) error {
 	if kind == "local" {
 		return createValidateLocalRow(row)
 	}
-	if dir := row["direction"]; dir != nil && dir != "OSS_TO_OSS" {
+	if dir := row["direction"]; dir != nil && dir != "OSS_TO_OSS" && dir != "URL_TO_OSS" {
 		return cliErrorf("本地迁移请求请使用 task import local")
 	}
-	for _, field := range []string{"sourceBucket", "destBucket"} {
+	fields := []string{"sourceBucket", "destBucket"}
+	if row["direction"] == "URL_TO_OSS" {
+		fields = fields[1:]
+		ep, _ := row["sourceEndpoint"].(map[string]interface{})
+		urls, _ := ep["urls"].([]interface{})
+		if ep["type"] != "URL" || len(urls) == 0 || len(urls) > 128 {
+			return cliErrorf("URL 清单需要 1 至 128 行，每行填写 URL 和 Key")
+		}
+	}
+	for _, field := range fields {
 		value, ok := row[field].(string)
 		if !ok || strings.TrimSpace(value) == "" {
 			return cliErrorf("%s 不能为空", field)
@@ -679,7 +726,7 @@ func createValidateRow(row map[string]interface{}, kind string) error {
 		}
 		return strings.TrimSpace(s)
 	}
-	if strings.TrimSpace(row["sourceBucket"].(string)) == strings.TrimSpace(row["destBucket"].(string)) && alias("sourceS3Alias") == alias("destS3Alias") {
+	if row["direction"] != "URL_TO_OSS" && strings.TrimSpace(row["sourceBucket"].(string)) == strings.TrimSpace(row["destBucket"].(string)) && alias("sourceS3Alias") == alias("destS3Alias") {
 		return cliErrorf("源和目标不能是同一存储桶")
 	}
 	if value := row["overwrite"]; value != nil {
@@ -796,8 +843,8 @@ func createValidateLocalRow(row map[string]interface{}) error {
 	if key != "" && prefix != "" {
 		return cliErrorf("OSS 端点 objectKey 与 prefix 不能同时填写")
 	}
-	if policy := row["conflictPolicy"]; policy != nil && policy != "SKIP" && policy != "OVERWRITE" && policy != "OVERWRITE_CHANGED" {
-		return cliErrorf("conflictPolicy 须为 SKIP、OVERWRITE 或 OVERWRITE_CHANGED")
+	if policy := row["conflictPolicy"]; policy != nil && policy != "SKIP" && policy != "OVERWRITE" && policy != "OVERWRITE_CHANGED" && policy != "OVERWRITE_SIZE" {
+		return cliErrorf("conflictPolicy 须为 SKIP、OVERWRITE、OVERWRITE_CHANGED 或 OVERWRITE_SIZE")
 	}
 	bindings, ok := local["nodeBindings"].([]interface{})
 	if !ok || len(bindings) == 0 {

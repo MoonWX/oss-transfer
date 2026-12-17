@@ -95,3 +95,11 @@ func TestRuntimeProgressNamesNodesThatDidNotAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncRuntimeProgressShowsQueueWhileIdle(t *testing.T) {
+	var out bytes.Buffer
+	data := map[string]any{"observedAt": 1, "parentTaskId": 17, "items": []any{}, "syncState": map[string]any{"phase": "PENDING", "pending": 3, "unresolved": 1, "lastProblem": "one\n\x1b[31missue"}}
+	if !renderTaskRuntimeResult(&out, map[string]any{"data": data}) || !strings.Contains(out.String(), "#17  待同步  待处理 3  失败 1") || strings.Contains(out.String(), "当前没有") || strings.Contains(out.String(), "\x1b") {
+		t.Fatal(out.String())
+	}
+}

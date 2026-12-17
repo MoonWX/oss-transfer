@@ -6,7 +6,7 @@ const cliHelp = `OSS Transfer CLI
 用法：oss-transfer-cli [全局选项] <命令> [参数]
 
 任务
-  task list                      查看三种方向的主任务、状态与进度
+  task list                      查看主任务、状态与进度
   task show <ID>                 查看主任务及首批子任务
   task children <ID>             分页查看子任务，编号从 ID-1 开始
   task recover-child <ID-序号>   立即尝试恢复等待恢复的子任务
@@ -124,6 +124,17 @@ const cliTaskHelp = `任务管理
       增减执行节点；使用 help task nodes 查看完整说明
 
 创建与导入
+  copy <ID> [--output task.json]   保存可重新导入的配置
+  events <ID> [--provider 来源] [--file events.json]  提交事件，默认读取标准输入
+  callback status <ID>              查看事件回调状态
+  callback create <ID> [--provider 来源] [--rule-id 名称] [--master-url https://域名]
+  callback rotate <ID> --yes [--rule-id 名称] [--master-url https://域名]
+  callback disable <ID> --yes       停用回调，保留已接收的事件
+      来源可选 jdcloud, aws, aliyun, volcengine, tencent, huawei, baidu, ksyun, qiniu, minio,
+      ceph, seaweedfs, s3, gcs, azure, cloudflare, backblaze, oracle, webhook
+      默认使用 jdcloud，只有京东云需要通知规则 ID。地址和密钥仅显示一次。
+      重置后旧地址立即失效。停用后请移除源桶对应规则。
+  create url-to-oss <清单文件> <目标连接/桶>   每行填写公开 URL 和 Key，以制表符分隔
   create oss-to-oss <源连接/桶> <目标连接/桶> [选项]
   create oss-to-local <源连接/桶> --binding 节点=/目标目录 [选项]
   create local-to-oss <目标连接/桶> --binding 节点=/源路径 [选项]
@@ -156,18 +167,27 @@ report 保存 ZIP 后显示各结果的对象数；报告不完整时列出原�
 
 const cliTaskCreateHelp = `创建迁移任务
 用法：
+  oss-transfer-cli task create url-to-oss <清单文件> <目标连接/桶>   每行填写公开 URL 和 Key，以制表符分隔
   oss-transfer-cli task create oss-to-oss <源连接/桶> <目标连接/桶> [选项]
   oss-transfer-cli task create oss-to-local <源连接/桶> --binding 节点=/目标目录 [选项]
   oss-transfer-cli task create local-to-oss <目标连接/桶> --binding 节点=/源路径 [选项]
 
 通用选项
-  --conflict skip|overwrite|changed  目标已存在时的处理方式，默认 skip
+  --sync [--reconcile-minutes 15..43200]
+      持续同步仅支持对象存储源，默认用 changed，也可选 size。源端删除不影响目标。
+      接入通知后按事件同步。未接入时只定期补漏，默认每 1440 分钟一次。
+  --conflict skip|overwrite|changed|size  目标已存在时的处理方式，单次迁移默认 skip
       skip：跳过同名对象或文件，不比较内容
       overwrite：覆盖同名对象或文件
-      changed：覆盖有变化的对象：大小不同、MD5 ETag 不同或源端修改时间较新时覆盖，
-               其余跳过；不读取对象内容，分片上传的 ETag 不参与比较
+      size：仅大小不同时覆盖，同大小的内容变化会跳过
+      changed：大小不同、MD5 ETag 不同或源端较新时覆盖。判断时不读取对象内容。
+               持续同步还会参考分片对象的上次同步记录。缺少指纹时可能漏掉同大小改写。
   --overwrite                     等同 --conflict overwrite
   --distribution affinity|balanced  任务分发方式，默认 balanced
+  --include / --exclude <通配符>  按相对路径筛选，* 不跨目录，** 跨目录
+  --include-regex / --exclude-regex <RE2 正则表达式>
+  --include-prefix / --exclude-prefix <相对路径前缀>
+      可重复。命中任一包含规则即可，排除规则优先。
   --date-after YYYY-MM-DDTHH:mm:ss  对象更新时间起点
   --date-before YYYY-MM-DDTHH:mm:ss 对象更新时间终点，须晚于起点
       不带时区的时间按 Master 所在时区解释；也可用带时区的 RFC 3339，如 2026-11-01T00:00:00+08:00

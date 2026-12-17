@@ -7,6 +7,20 @@ import (
 	"strings"
 )
 
+func cliSyncPhase(out io.Writer, value string) string {
+	label := cliLabelFor(out, value, map[string]cliLabel{
+		"INITIAL":      {"首次迁移", "Initial transfer", "初回転送"},
+		"TRANSFERRING": {"同步中", "Syncing", "同期中"},
+		"PENDING":      {"待同步", "Sync pending", "同期待ち"},
+		"RECONCILING":  {"补漏中", "Reconciling", "照合中"},
+		"LISTENING":    {"等待变更", "Waiting for changes", "変更待ち"},
+	})
+	if label == "" {
+		return safeCLIText(cliTaskStatusLabel(out, value))
+	}
+	return label
+}
+
 func renderTaskRuntimeResult(out io.Writer, result map[string]interface{}) bool {
 	data := responseData(result)
 	if result["cleanupStatus"] == true {
@@ -27,6 +41,13 @@ func renderTaskRuntimeResult(out io.Writer, result map[string]interface{}) bool 
 	if _, ok := data["observedAt"]; !ok || getInt(data, "parentTaskId") == 0 {
 		return false
 	}
+	sync, continuous := data["syncState"].(map[string]any)
+	if continuous {
+		fmt.Fprintln(out, cliTextf(out, "#%d  %s  待处理 %d  失败 %d  上次收到事件 %s", getInt(data, "parentTaskId"), cliSyncPhase(out, getString(sync, "phase")), getInt(sync, "pending"), getInt(sync, "unresolved"), cliTaskTimestamp(sync["lastReceived"])))
+		if problem := getString(sync, "lastProblem"); problem != "" {
+			fmt.Fprintln(out, safeCLIText(problem))
+		}
+	}
 	if data["supported"] == false {
 		fmt.Fprintln(out, cliText(out, "当前节点不支持文件进度，请升级 Agent。"))
 		return true
@@ -40,7 +61,7 @@ func renderTaskRuntimeResult(out io.Writer, result map[string]interface{}) bool 
 		} else {
 			fmt.Fprintln(out, cliText(out, "部分文件进度暂不可用，请稍后刷新。"))
 		}
-	} else if len(rows) == 0 {
+	} else if len(rows) == 0 && !continuous {
 		fmt.Fprintln(out, cliText(out, "当前没有可显示的文件传输进度。"))
 		return true
 	}

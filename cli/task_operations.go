@@ -476,6 +476,11 @@ func taskControlSummary(client *ApiClient, action string, result map[string]inte
 			if status != "" {
 				outcome = client.locale.format("无需处理（当前状态：%s）", cliTaskStatusLabel(&cliLocaleWriter{locale: client.locale}, status))
 			}
+		case row["mode"] == "SYNC_OBJECTS":
+			outcome = client.locale.format("已安排复查 %d 个失败对象", getInt(row, "retriedObjects"))
+			if row["hasMore"] == true {
+				remaining = client.locale.format("。继续复查请运行 oss-transfer-cli task retry %d", id)
+			}
 		case row["mode"] == "FAILED_OBJECTS":
 			// The reopened subtasks are queued on their nodes; the transfer
 			// of the rest of the task goes on.

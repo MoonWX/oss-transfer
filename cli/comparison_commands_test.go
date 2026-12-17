@@ -81,6 +81,14 @@ func TestComparisonCommandLineErrorsExitTwoWithoutRequests(t *testing.T) {
 		{"object", "delete", ""},
 		{"object", "frobnicate"},
 		{"object", "compare", "--source-bucket", "source/a", "--dest-bucket", "dest/b", "--mode", "md5"},
+		{"object", "compare", "--task-id", "0"},
+		{"object", "compare", "--task-id", "1,2"},
+		{"object", "compare", "--task-id", "1", "--task-id", "2"},
+		{"object", "compare", "--task-id", "1", "--mode", "md5"},
+		{"object", "compare", "--task-id", "1", "--scope", "prefix"},
+		{"object", "compare", "--task-id", "1", "--source-bucket", "src/unrelated", "--dest-bucket", "dest/b"},
+		{"object", "compare", "--task-id", "1", "--source-key", "other"},
+		{"object", "compare", "--task-id", "1", "--dest-prefix", "other/"},
 	} {
 		code, out, stderr := runMockCLI(t, args, comparisonUnexpectedRequest(t))
 		if code != 2 || stderr == "" {
@@ -970,6 +978,41 @@ func comparisonCompareServer(t *testing.T, startReply map[string]interface{}, pa
 			w.WriteHeader(http.StatusTeapot)
 		}
 	}, &starts, &reads
+}
+
+func TestObjectCompareByTask(t *testing.T) {
+	useComparisonClock(t)
+	selection := map[string]interface{}{"taskId": 42, "filters": []interface{}{map[string]interface{}{"action": "EXCLUDE", "type": "GLOB", "pattern": "*.tmp"}}}
+	for _, scope := range []string{"prefix", "object"} {
+		mode := "metadata"
+		args := []string{"object", "compare", "--task-id", "#42"}
+		if scope == "object" {
+			mode = "content"
+			args = append(args, "--mode", mode)
+		}
+		start := comparisonTestPage(map[string]interface{}{"scope": scope, "mode": mode, "selection": selection, "status": "RUNNING", "items": nil})
+		handler, starts, reads := comparisonCompareServer(t, start, func(int) map[string]interface{} {
+			return comparisonTestPage(map[string]interface{}{"scope": scope, "mode": mode, "selection": selection, "compared": 1, "matched": 1, "rows": 0})
+		})
+		code, out, stderr := runMockCLI(t, args, handler)
+		if code != 0 || stderr != "" || len(*starts) != 1 || !reflect.DeepEqual((*starts)[0], map[string]interface{}{"taskId": float64(42), "mode": mode}) {
+			t.Fatalf("scope=%s starts=%v exit=%d stdout=%s stderr=%s", scope, *starts, code, out, stderr)
+		}
+		if scope == "object" && (*reads != 1 || !strings.Contains(out, "任务 #42")) || scope == "prefix" && *reads != 0 {
+			t.Errorf("scope=%s reads=%d output=%s", scope, *reads, out)
+		}
+	}
+}
+
+func TestObjectCompareTaskMustNotFallBackToBuckets(t *testing.T) {
+	for _, selection := range []interface{}{nil, map[string]interface{}{"taskId": 43}} {
+		start := comparisonTestPage(map[string]interface{}{"status": "RUNNING", "items": nil, "selection": selection})
+		handler, starts, reads := comparisonCompareServer(t, start, nil)
+		code, out, stderr := runMockCLI(t, []string{"object", "compare", "--task-id", "42"}, handler)
+		if code != 1 || len(*starts) != 1 || *reads != 0 || !strings.Contains(out+stderr, "job-1") || strings.Contains(out, "比对已开始") {
+			t.Fatalf("unconfirmed task selection exit=%d requests=%v stdout=%s stderr=%s", code, *starts, out, stderr)
+		}
+	}
 }
 
 func TestObjectCompareAlwaysStartsAComparison(t *testing.T) {

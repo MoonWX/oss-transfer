@@ -20,6 +20,12 @@ func runTaskCommand(client *ApiClient, args []string) (map[string]interface{}, e
 	}
 	action, args := args[0], args[1:]
 	switch action {
+	case "copy":
+		return taskCopy(client, args)
+	case "events":
+		return taskEvents(client, args)
+	case "callback":
+		return taskCallback(client, args)
 	case "create":
 		return runTaskCreate(client, args)
 	case "import":
@@ -106,7 +112,7 @@ func taskTrash(client *ApiClient, args []string) (map[string]interface{}, error)
 		}
 	}
 	direction := strings.ToUpper(strings.ReplaceAll(opts.Value("direction"), "-", "_"))
-	if direction != "" && direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
+	if direction != "" && direction != "URL_TO_OSS" && direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
 		return nil, cliErrorf("无效迁移方向 %q", opts.Value("direction"))
 	}
 	query := url.Values{}
@@ -204,7 +210,7 @@ func taskList(client *ApiClient, args []string) (map[string]interface{}, error) 
 		query.Set("status", status)
 	}
 	direction := strings.ToUpper(strings.ReplaceAll(opts.Value("direction"), "-", "_"))
-	if direction != "" && direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
+	if direction != "" && direction != "URL_TO_OSS" && direction != "OSS_TO_OSS" && direction != "OSS_TO_LOCAL" && direction != "LOCAL_TO_OSS" {
 		return nil, cliErrorf("无效迁移方向 %q", opts.Value("direction"))
 	}
 	result, err := taskListPages(client, query, opts.Has("all") || opts.Has("a"))
@@ -253,7 +259,10 @@ func taskDirection(task map[string]interface{}) string {
 	}
 	return "OSS_TO_OSS"
 }
-func localTask(task map[string]interface{}) bool { return taskDirection(task) != "OSS_TO_OSS" }
+func localTask(task map[string]interface{}) bool {
+	direction := taskDirection(task)
+	return direction == "OSS_TO_LOCAL" || direction == "LOCAL_TO_OSS"
+}
 
 // Child rows carry the actual execution node as well as their parent's member
 // list. Select the actual node before consulting the aggregate membership.
@@ -330,6 +339,13 @@ func taskEndpoint(task map[string]interface{}, source bool, locales ...cliLocale
 		endpointKey, bucketKey, aliasKey = "sourceEndpoint", "sourceBucket", "sourceS3Alias"
 	}
 	endpoint, _ := task[endpointKey].(map[string]interface{})
+	if endpoint["type"] == "URL" || source && taskDirection(task) == "URL_TO_OSS" {
+		if count := getInt(endpoint, "urlCount"); count > 0 {
+			return fmt.Sprintf("URL × %d", count)
+		}
+		return "URL"
+	}
+
 	isLocal := endpoint["type"] == "LOCAL" || (source && taskDirection(task) == "LOCAL_TO_OSS") || (!source && taskDirection(task) == "OSS_TO_LOCAL")
 	if isLocal {
 		bindings := taskBindings(task, endpoint)

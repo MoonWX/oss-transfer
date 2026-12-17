@@ -604,9 +604,9 @@ func TestNodeRemoveExplainsEachDeployment(t *testing.T) {
 		lang  string
 		wants []string
 	}{
-		{"zh", []string{"已移除执行节点 agent2", "以容器运行的 Agent 会保持空闲，直到容器被删除", "其他方式运行的 Agent 会自行停止且不再重启", "--uninstall --role agent", "容器请删除容器和数据卷", "Windows 服务和手动运行的程序请手动删除"}},
-		{"en", []string{"Removed node agent2", "An Agent running in a container stays idle until the container is removed", "--uninstall --role agent", "remove the container and its volume", "remove a Windows service or a manually run program by hand"}},
-		{"ja", []string{"ノード agent2 を削除しました", "コンテナで動作する Agent はコンテナを削除するまで待機状態のままになり", "--uninstall --role agent", "コンテナとボリュームを削除し", "Windows サービスや手動で実行しているプログラムは手動で削除してください"}},
+		{"zh", []string{"已移除执行节点 agent2。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点数据仍保留。", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
+		{"en", []string{"Removed node agent2. A containerized Agent stays idle. Other Agents exit and do not restart. Node data is retained.", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
+		{"ja", []string{"ノード agent2 を削除しました。コンテナの Agent は待機し、他の Agent は終了して再起動しません。ノードのデータは残ります。", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
 	} {
 		code, out, errout := runMockCLI(t, []string{"--lang", test.lang, "node", "remove", "agent2", "--yes"}, handler)
 		if code != 0 {

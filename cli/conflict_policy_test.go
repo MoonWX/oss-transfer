@@ -7,12 +7,16 @@ import (
 )
 
 func TestCreateConflictChangedReachesEveryDirection(t *testing.T) {
-	for _, value := range []string{"changed", "CHANGED", "overwrite-changed", "overwrite_changed"} {
+	for _, value := range []string{"changed", "CHANGED", "overwrite-changed", "overwrite_changed", "size", "overwrite-size"} {
 		t.Run(value, func(t *testing.T) {
 			client := creationTestClient(t, creationNodesExchange(), creationExchange{
 				method: "POST", path: "/add-buckets", response: `{"success":true,"addedCount":1,"creationIds":["c1"]}`,
 				inspect: func(rows []map[string]interface{}) {
-					if rows[0]["conflictPolicy"] != "OVERWRITE_CHANGED" || rows[0]["overwrite"] != false {
+					want := "OVERWRITE_CHANGED"
+					if strings.HasSuffix(value, "size") {
+						want = "OVERWRITE_SIZE"
+					}
+					if rows[0]["conflictPolicy"] != want || rows[0]["overwrite"] != false {
 						t.Fatal(rows)
 					}
 				},
@@ -107,10 +111,19 @@ func TestTaskDetailTranslatesConflictPolicyAndExplainsSkips(t *testing.T) {
 }
 
 func TestTaskCreateHelpDescribesChanged(t *testing.T) {
-	for _, locale := range []cliLocale{localeZH, localeEN, localeJA} {
-		text := locale.text(cliTaskCreateHelp)
-		if !strings.Contains(text, "skip|overwrite|changed") || !strings.Contains(text, "ETag") {
-			t.Fatalf("%s help misses the changed policy: %s", locale, text)
+	for _, tc := range []struct {
+		locale                   cliLocale
+		history, risk, scheduled string
+	}{
+		{localeZH, "上次同步记录", "漏掉同大小改写", "未接入时只定期补漏"},
+		{localeEN, "last multipart copy", "same-size edits can be missed", "Without notifications"},
+		{localeJA, "前回の同期記録", "同じサイズの変更を見逃す", "通知がない場合"},
+	} {
+		text := helpForLocale([]string{"task", "create"}, tc.locale)
+		for _, part := range []string{"skip|overwrite|changed|size", "MD5 ETag", tc.history, tc.risk, tc.scheduled} {
+			if !strings.Contains(text, part) {
+				t.Errorf("%s help misses %q", tc.locale, part)
+			}
 		}
 	}
 }

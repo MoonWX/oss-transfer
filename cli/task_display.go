@@ -17,6 +17,8 @@ func cliConflictPolicyOption(value string) (string, bool) {
 		return "SKIP", true
 	case "overwrite":
 		return "OVERWRITE", true
+	case "size", "overwrite_size":
+		return "OVERWRITE_SIZE", true
 	case "changed", "overwrite_changed":
 		return "OVERWRITE_CHANGED", true
 	}

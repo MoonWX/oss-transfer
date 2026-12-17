@@ -215,6 +215,7 @@ func cliTaskStatusLabel(out io.Writer, status string) string {
 
 func cliDirectionLabel(out io.Writer, direction string) string {
 	return cliLabelFor(out, direction, map[string]cliLabel{
+		"URL_TO_OSS":   {"URL → OSS", "URL → OSS", "URL → OSS"},
 		"OSS_TO_OSS":   {"OSS → OSS", "OSS → OSS", "OSS → OSS"},
 		"OSS_TO_LOCAL": {"OSS → 本地", "OSS → Local", "OSS → ローカル"},
 		"LOCAL_TO_OSS": {"本地 → OSS", "Local → OSS", "ローカル → OSS"},
@@ -225,6 +226,7 @@ func cliConflictLabel(out io.Writer, policy string) string {
 	return cliLabelFor(out, policy, map[string]cliLabel{
 		"SKIP":              {"跳过同名对象或文件", "Skip existing objects or files", "既存のオブジェクトまたはファイルをスキップ"},
 		"OVERWRITE":         {"覆盖同名对象或文件", "Overwrite existing objects or files", "既存のオブジェクトまたはファイルを上書き"},
+		"OVERWRITE_SIZE":    {"仅大小不同时覆盖", "Overwrite if sizes differ", "サイズが異なる場合のみ上書き"},
 		"OVERWRITE_CHANGED": {"覆盖有变化的对象", "Overwrite changed objects", "変更されたオブジェクトを上書き"},
 	})
 }

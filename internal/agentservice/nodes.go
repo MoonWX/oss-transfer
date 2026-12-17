@@ -36,6 +36,10 @@ func configureNodeFactory(factory *storageconfig.Factory, nodes *nodecontrol.Con
 	// Share both protocol pools across children; keep request admission above
 	// protocol selection so the JDCloud compatibility path spends its budget.
 	factory.LocalIO = nodes
+	factory.URLTransport = func(ctx context.Context, base http.RoundTripper) http.RoundTripper {
+		return nodes.Transport(base, nodecontrol.RequestContextFrom(ctx))
+	}
+
 	storageTransport := transferstore.S3CompatibleTransport(factory.HTTPClient.Transport)
 	factory.HTTPClientForEndpoint = func(ctx context.Context, endpoint execution.Endpoint, config storageconfig.Config) *http.Client {
 		info := nodecontrol.RequestContextFrom(ctx)

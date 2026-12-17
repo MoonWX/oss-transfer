@@ -90,7 +90,11 @@ function directoryView(activity: ScanActivity): ScanDirectoryView | undefined {
   const long = directory.elapsedMillis >= SHOW_ELAPSED_AFTER;
   const d = formatElapsed(directory.elapsedMillis);
   const n = formatNumber(directory.names);
-  if (directory.reading && activity.mode === "STREAMING") {
+  if (
+    directory.reading &&
+    activity.mode === "STREAMING" &&
+    directory.examined != null
+  ) {
     const x = formatNumber(directory.examined);
     return {
       path,
@@ -125,13 +129,13 @@ function scanAlerts(activity: ScanActivity): ScanAlert[] {
   const unanswered = Number(activity.oldestCallMillis) >= UNANSWERED_AFTER;
   if (unanswered)
     alerts.push({
-      text: t("源存储已有 {d} 未响应", {
+      text: t("源端请求已等待 {d}", {
         d: formatElapsed(Number(activity.oldestCallMillis)),
       }),
       warning: true,
     });
   if (activity.waitingFor === "LOCAL_OPERATION_LIMIT")
-    alerts.push({ text: t("正在等待本节点的本地文件操作限制"), warning: true });
+    alerts.push({ text: t("本地文件操作已达限速"), warning: true });
   if (activity.waitingFor === "COMMIT")
     alerts.push({ text: t("正在保存扫描结果"), warning: false });
   if (
@@ -140,7 +144,7 @@ function scanAlerts(activity: ScanActivity): ScanAlert[] {
     Number(activity.idleMillis) >= IDLE_AFTER
   )
     alerts.push({
-      text: t("已有 {d} 没有新进展", {
+      text: t("{d}内无新进展", {
         d: formatElapsed(Number(activity.idleMillis)),
       }),
       warning: true,
@@ -164,7 +168,7 @@ export function scanActivityView(
   const notes: string[] = [];
   if (Number(activity.alreadyFound) > 0)
     notes.push(
-      t("其中 {n} 项此前已发现，未再次检查", {
+      t("此前已发现 {n} 项，未重复检查", {
         n: formatNumber(activity.alreadyFound),
       }),
     );
@@ -185,7 +189,7 @@ export function scanActivityView(
             age: formatElapsed(activity.ageMillis ?? 0),
           })
         : undefined,
-    examined: formatNumber(activity.examined),
+    examined: activity.examined == null ? "—" : formatNumber(activity.examined),
     lookupMean:
       activity.lookupMeanMillis != null
         ? t("{ms} 毫秒", { ms: formatMillis(activity.lookupMeanMillis) })
@@ -205,7 +209,10 @@ export function scanListTips(activity?: ScanActivity | null): string[] {
   const view = scanActivityView(activity);
   if (!view) return [];
   if (!view.supported) return [view.message];
-  const tips = [t("已检查 {examined} 项", { examined: view.examined })];
+  const tips =
+    activity?.examined == null
+      ? []
+      : [t("已检查 {examined} 项", { examined: view.examined })];
   if (view.directory)
     tips.push(
       t("当前目录：{path}，{detail}", {

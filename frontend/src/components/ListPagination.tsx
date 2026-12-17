@@ -66,7 +66,16 @@ export default function ListPagination({
         justifyContent: "space-between",
       }}
     >
-      <Stack direction="row" spacing={2} alignItems="center">
+      <Stack
+        direction="row"
+        spacing={2}
+        alignItems="center"
+        sx={
+          pages === 1
+            ? { width: "100%", justifyContent: "space-between" }
+            : undefined
+        }
+      >
         <Typography
           variant="body2"
           color="text.secondary"
@@ -88,58 +97,69 @@ export default function ListPagination({
           ))}
         </SelectField>
       </Stack>
-      <Pagination
-        role="presentation"
-        aria-label={undefined}
-        count={pages}
-        page={current}
-        onChange={(_, value) => onPageChange(value - 1)}
-        size="small"
-        color="primary"
-        showFirstButton
-        showLastButton
-        siblingCount={0}
-        boundaryCount={1}
-        getItemAriaLabel={(type, number) => {
-          if (type === "page") return t("第 {page} 页", { page: number ?? 1 });
-          if (type === "start-ellipsis" || type === "end-ellipsis") return "…";
-          return t(
-            {
-              first: "第一页",
-              last: "最后一页",
-              next: "下一页",
-              previous: "上一页",
-            }[type],
-          );
-        }}
-      />
-      <Box
-        component="form"
-        noValidate
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!/^\d+$/.test(jump)) return;
-          const target = Math.min(pages, Math.max(1, Number(jump)));
-          onPageChange(target - 1);
-          setJump(String(target));
-        }}
-        sx={{ display: "flex", gap: 1, alignItems: "center" }}
-      >
-        <TextField
-          size="small"
-          type="number"
-          label={t("跳至页码")}
-          value={jump}
-          onChange={(event) => setJump(event.target.value)}
-          slotProps={{
-            htmlInput: { min: 1, max: pages, step: 1, inputMode: "numeric" },
-          }}
-          sx={{ width: 100 }}
-        />
-        <Button size="small" type="submit" disabled={!/^\d+$/.test(jump)}>
-          {t("跳转")}
-        </Button>
-      </Box>
+      {pages > 1 && (
+        <>
+          <Pagination
+            role="presentation"
+            aria-label={undefined}
+            count={pages}
+            page={current}
+            onChange={(_, value) => onPageChange(value - 1)}
+            size="small"
+            color="primary"
+            showFirstButton
+            showLastButton
+            siblingCount={0}
+            boundaryCount={1}
+            getItemAriaLabel={(type, number) => {
+              if (type === "page")
+                return t("第 {page} 页", { page: number ?? 1 });
+              if (type === "start-ellipsis" || type === "end-ellipsis")
+                return "…";
+              return t(
+                {
+                  first: "第一页",
+                  last: "最后一页",
+                  next: "下一页",
+                  previous: "上一页",
+                }[type],
+              );
+            }}
+          />
+          <Box
+            component="form"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!/^\d+$/.test(jump)) return;
+              const target = Math.min(pages, Math.max(1, Number(jump)));
+              onPageChange(target - 1);
+              setJump(String(target));
+            }}
+            sx={{ display: "flex", gap: 1, alignItems: "center" }}
+          >
+            <TextField
+              size="small"
+              type="number"
+              label={t("跳至页码")}
+              value={jump}
+              onChange={(event) => setJump(event.target.value)}
+              slotProps={{
+                htmlInput: {
+                  min: 1,
+                  max: pages,
+                  step: 1,
+                  inputMode: "numeric",
+                },
+              }}
+              sx={{ width: 100 }}
+            />
+            <Button size="small" type="submit" disabled={!/^\d+$/.test(jump)}>
+              {t("跳转")}
+            </Button>
+          </Box>
+        </>
+      )}
     </Box>
   );
 }

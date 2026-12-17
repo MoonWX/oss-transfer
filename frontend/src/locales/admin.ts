@@ -8,10 +8,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "File operation limit (per second)",
     ja: "ファイル操作の上限（回/秒）",
   },
-  "限制该节点访问本地目录（包括挂载的 NAS）：文件操作按每秒打开、创建、查询文件和读取目录的次数计算，读取目录时每 1,024 个名称计一次；带宽按读写本地文件的数据量计算。0 表示不限速，保存后立即应用，节点重启后仍生效。":
+  "打开、创建或查询文件各计 1 次。读取目录每 1,024 个名称计 1 次，含挂载的 NAS。":
     {
-      en: "Limits this node's access to local directories, mounted NAS included. File operations count the files opened, created or looked up and the directory reads per second, one read per 1,024 names; bandwidth counts the data read from and written to local files. 0 means unlimited. The value applies immediately and survives a restart of the node.",
-      ja: "このノードのローカルディレクトリ（マウントした NAS を含む）へのアクセスを制限します。ファイル操作は 1 秒あたりにファイルを開く・作成する・照会する回数とディレクトリを読み取る回数（名前 1,024 件ごとに 1 回）、帯域はローカルファイルの読み書き量で数えます。0 は無制限です。保存するとすぐに適用され、ノードを再起動しても維持されます。",
+      en: "Opening, creating or looking up a file counts once. Directory reads count once per 1,024 names, including on mounted NAS.",
+      ja: "ファイルのオープン、作成、照会は各 1 回、ディレクトリの読み取りは名前 1,024 件ごとに 1 回と数えます。マウントした NAS も対象です。",
     },
   "从 Master 下载": {
     en: "From the Master",
@@ -392,11 +392,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "The returned metadata fields match.",
     ja: "取得したメタデータのフィールドは一致しています。",
   },
-  "回收站保留已标记删除的任务，选择后可还原到任务列表。永久删除仅清理任务记录，无法恢复；不删除源端或目标端的数据对象。":
-    {
-      en: "The recycle bin holds deleted tasks; select tasks to restore them to the task list. Permanent deletion removes task records only and cannot be undone. Source and destination objects are kept.",
-      ja: "ごみ箱には削除済みタスクが保存されます。選択するとタスク一覧に復元できます。完全削除で消去されるのはタスクレコードのみで、復元はできません。転送元と転送先のオブジェクトは残ります。",
-    },
+  "永久删除仅清除任务记录，无法恢复。源端和目标端的数据会保留。": {
+    en: "Permanent deletion removes task records for good. Source and destination data are kept.",
+    ja: "完全に削除したタスク記録は復元できません。転送元と転送先のデータは残ります。",
+  },
   还原: { en: "Restore", ja: "復元" },
   "已还原 {count} 个任务，可在任务列表中查看。": {
     en: "Restored {count} tasks; they are in the task list again.",
@@ -546,9 +545,9 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Delete permanently",
     ja: "完全に削除",
   },
-  留空保留现有凭据: {
-    en: "Leave blank to keep current credentials",
-    ja: "空欄の場合は現在の認証情報を保持します",
+  "两项均留空则保留原凭据，更换时需同时填写。": {
+    en: "Leave both fields blank to keep the current credentials. Fill in both to replace them.",
+    ja: "現在の認証情報を維持するには両方とも空欄にし、変更するには両方とも入力してください。",
   },
   "更换凭据时，请同时填写 Access Key 和 Secret Key。": {
     en: "Enter both Access Key and Secret Key to replace credentials.",
@@ -577,10 +576,6 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
   存储连接: {
     en: "Storage connections",
     ja: "ストレージ接続",
-  },
-  "管理 S3 兼容存储连接。": {
-    en: "Manage S3-compatible storage connections.",
-    ja: "S3 互換ストレージへの接続を管理します。",
   },
   添加连接: {
     en: "Add connection",
@@ -654,10 +649,6 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "https://s3.example.com or http://10.0.0.5:9000",
     ja: "https://s3.example.com または http://10.0.0.5:9000",
   },
-  "以 http:// 或 https:// 开头，可带端口，不含路径。": {
-    en: "Starts with http:// or https://, may include a port, no path.",
-    ja: "http:// または https:// で始め、ポートは任意、パスは含めません。",
-  },
   "默认（Signature V4）": {
     en: "Default (Signature V4)",
     ja: "既定（Signature V4）",
@@ -666,14 +657,14 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Automatic (recommended)",
     ja: "自動（推奨）",
   },
-  "自动寻址：此 Endpoint 将使用 {style}。": {
-    en: "Automatic addressing: this endpoint uses {style}.",
-    ja: "自動アドレス指定：このエンドポイントでは {style} を使用します。",
+  "自动寻址将使用 {style}。": {
+    en: "Automatic addressing uses {style}.",
+    ja: "自動設定では {style} を使用します。",
   },
-  "自动寻址在 Endpoint 带端口、主机为 IP 地址、localhost、不含点的主机名，或以 .internal、.local、.lan 结尾时使用 Path-style（自建 MinIO、SeaweedFS、Ceph），否则使用 Virtual-hosted（AWS、京东云等云厂商）。":
+  "Endpoint 带端口，或主机为 IP、localhost、不含点的名称、以 .internal、.local 或 .lan 结尾的域名时，使用 Path-style。其余使用 Virtual-hosted。":
     {
-      en: "Automatic addressing uses path-style when the endpoint has a port, or its host is an IP address, localhost, a name without a dot, or ends with .internal, .local or .lan (self-hosted MinIO, SeaweedFS, Ceph); otherwise virtual-hosted (AWS, JD Cloud and other cloud providers).",
-      ja: "自動アドレス指定では、エンドポイントにポートがある場合、またはホストが IP アドレス、localhost、ドットを含まない名前、.internal・.local・.lan で終わる名前の場合にパス形式（セルフホストの MinIO、SeaweedFS、Ceph）、それ以外は仮想ホスト形式（AWS、JD Cloud などのクラウド）を使用します。",
+      en: "Path-style applies to endpoints with a port, IP addresses, localhost, single-label hosts and domains ending in .internal, .local or .lan. Other endpoints use Virtual-hosted.",
+      ja: "ポート指定がある場合、またはホストが IP アドレス、localhost、ドットのない名前、.internal・.local・.lan で終わるドメインの場合は Path-style、それ以外は Virtual-hosted を使用します。",
     },
   "Endpoint 需以 http:// 或 https:// 开头，且只包含主机和可选端口，例如 https://s3.example.com 或 http://10.0.0.5:9000":
     {
@@ -748,10 +739,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Write prefix (optional)",
     ja: "書き込み先のプレフィックス（任意）",
   },
-  "测试对象写在此前缀下的 .oss-transfer-permission-check/ 中；前缀末尾没有“/”时自动补上，与迁移的“添加目标前缀”相同。密钥只能写入某个前缀时，请填写迁移的目标前缀，例如 backup/。":
+  "测试对象写入此前缀下的 .oss-transfer-permission-check/。前缀末尾自动补 /，例如 backup/。":
     {
-      en: 'The test objects are written under .oss-transfer-permission-check/ below this prefix. A missing trailing "/" is added, as "Add destination prefix" does for a migration. If the key may only write below a prefix, enter the migration\'s target prefix, for example backup/.',
-      ja: "テストオブジェクトは、このプレフィックスの下の .oss-transfer-permission-check/ に書き込みます。末尾に「/」がなければ、移行の「転送先プレフィックスを追加」と同じく補います。キーが特定のプレフィックスにしか書き込めない場合は、移行先のプレフィックス（例: backup/）を入力してください。",
+      en: "The test object goes in .oss-transfer-permission-check/ under this prefix. A missing trailing slash is added, as in backup/.",
+      ja: "指定したプレフィックスの .oss-transfer-permission-check/ にテストオブジェクトを書き込みます。末尾の / は自動で補います（例 backup/）。",
     },
   "删除测试对象（DeleteObject，迁移不需要）": {
     en: "Delete the test object (DeleteObject, not needed for migrations)",
@@ -777,19 +768,18 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Write check not selected",
     ja: "書き込みの確認は選択されていません",
   },
-  "逐项检查迁移会用到的操作；只授权到单个存储桶的密钥也可在此检查。": {
-    en: "Checks each request a migration makes; keys limited to one bucket can be checked here too.",
-    ja: "移行で使う操作を 1 つずつ確認します。1 つのバケットだけに権限があるキーもここで確認できます。",
+  "支持仅授权此桶的密钥。": {
+    en: "Bucket-scoped keys are supported.",
+    ja: "このバケットだけに権限があるキーも使えます。",
   },
   正在检查: {
     en: "Checking",
     ja: "確認中",
   },
-  "同时检查写入（会在 .oss-transfer-permission-check/ 下写入一个测试对象，检查后删除）":
-    {
-      en: "Also check writing (writes a test object under .oss-transfer-permission-check/ and deletes it afterwards)",
-      ja: "書き込みも確認する（.oss-transfer-permission-check/ にテストオブジェクトを書き込み、確認後に削除します）",
-    },
+  "同时检查写入（会写入测试对象并尝试删除）": {
+    en: "Check writes too (creates a test object and attempts to delete it)",
+    ja: "書き込みも確認（テストオブジェクトを作成し、削除を試みます）",
+  },
   "存储桶 {bucket}：{count} 项检查未通过，见下方说明。": {
     en: "Bucket {bucket}: {count} checks failed; see below.",
     ja: "バケット {bucket}：{count} 件の確認が失敗しました。詳細は下記を参照してください。",
@@ -916,13 +906,9 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Example: production-oss",
     ja: "例：production-oss",
   },
-  "连接名称用于关联任务，创建后不可修改。": {
-    en: "Tasks reference this name. It cannot be changed after creation.",
-    ja: "タスクが参照する名前です。作成後は変更できません。",
-  },
-  "创建迁移任务时通过此名称选择连接。": {
-    en: "Use this name to select the connection when creating tasks.",
-    ja: "タスク作成時にこの名前で接続を選択します。",
+  "创建后无法改名。": {
+    en: "The name cannot be changed later.",
+    ja: "作成後に名前は変更できません。",
   },
   隐藏访问凭据: {
     en: "Hide credentials",
@@ -944,9 +930,9 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Validate access when saving",
     ja: "保存時にアクセス権を確認",
   },
-  "凭据通过当前控制台连接提交至服务端，并同步到执行节点。": {
-    en: "Credentials are sent through this console connection to the server and synced to workers.",
-    ja: "認証情報はこのコンソール接続経由でサーバーに送信され、実行ノードに同期されます。",
+  "凭据将提交至 Master 并同步到执行节点。": {
+    en: "Credentials go to the Master and sync to execution nodes.",
+    ja: "認証情報は Master に送信され、実行ノードに同期されます。",
   },
   正在保存: {
     en: "Saving",
@@ -960,10 +946,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Delete storage connection",
     ja: "ストレージ接続を削除",
   },
-  "删除连接 {alias} 后，所有使用此连接的任务都将无法继续执行（包括执行中和已停止的任务），直到重新添加同名连接；后续迁移也无法使用此连接。此操作会同步到执行节点。":
+  "删除 {alias} 将同步到执行节点。使用此连接的任务（含执行中和已停止的任务）需重新添加同名连接后才能继续。":
     {
-      en: "After you delete {alias}, every task that uses this connection, running or stopped, cannot continue until a connection with the same name is added again, and future transfers cannot use it. The change is synced to execution nodes.",
-      ja: "{alias} を削除すると、この接続を使うタスクは実行中か停止中かを問わず、同じ名前の接続を追加し直すまで続行できません。今後の転送でもこの接続は使えなくなります。変更は実行ノードに同期されます。",
+      en: "Deleting {alias} removes it from execution nodes. Running and stopped tasks that use it cannot continue until you add a connection with the same name.",
+      ja: "{alias} は実行ノードからも削除されます。この接続を使う実行中・停止中のタスクは、同名の接続を追加するまで続行できません。",
     },
   "连接测试 · {alias}": {
     en: "Connection test · {alias}",
@@ -1173,10 +1159,6 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Workers",
     ja: "実行ノード",
   },
-  "查看节点状态和速率。": {
-    en: "View node status and transfer rates.",
-    ja: "ノードの状態と転送速度を表示します。",
-  },
   添加节点: {
     en: "Add node",
     ja: "ノードを追加",
@@ -1242,9 +1224,9 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Objects per subtask",
     ja: "サブタスクごとのオブジェクト並列数",
   },
-  "保存后立即生效；调低并发不会中断正在传输的对象。": {
-    en: "Changes apply immediately. Lowering concurrency lets active transfers finish.",
-    ja: "保存するとすぐに適用されます。並列数を減らしても転送中のオブジェクトは完了まで続行します。",
+  "保存后生效，调低并发不会中断传输。": {
+    en: "Changes take effect on save. Lowering concurrency keeps active transfers running.",
+    ja: "保存すると反映されます。並列数を減らしても進行中の転送は続きます。",
   },
   "子任务并发为 1–256，对象并发为 1–64。": {
     en: "Use 1–256 subtasks and 1–64 objects per subtask.",
@@ -1270,27 +1252,25 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Could not read the node status",
     ja: "ノードの状態を読み取れませんでした",
   },
-  "同时运行的扫描数，1–16，默认 2。每个对象存储扫描同一时间有一个 LIST 请求在途，所有扫描共用节点的 LIST 上限；每个清单扫描最多同时发出 16 个 HEAD，受节点的 HEAD 上限约束；每个本地目录扫描最多同时查询 32 个条目，源端为 NFS 时调高会挤占传输所需的连接。":
-    {
-      en: "Scans that can run at once, 1–16, default 2. Each object storage scan keeps one LIST request in flight, and all scans share the node's LIST limit; each file-list scan keeps up to 16 HEAD requests in flight within the node's HEAD limit; each local directory scan keeps up to 32 entry lookups in flight, so on an NFS source a higher value takes connections that transfers need.",
-      ja: "同時に実行できるスキャンの数です（1–16、既定値 2）。オブジェクトストレージのスキャンは LIST リクエストを 1 件ずつ送り、すべてのスキャンがノードの LIST 上限を共有します。マニフェストのスキャンは最大 16 件の HEAD を同時に送り、ノードの HEAD 上限に従います。ローカルディレクトリのスキャンは最大 32 件のエントリ照会を同時に行うため、転送元が NFS の場合、値を上げると転送に必要な接続が不足することがあります。",
-    },
-  "调低后，正在运行的扫描不会中断；运行中的扫描数少于新上限后，才会开始新的扫描。":
-    {
-      en: "Lowering it does not interrupt running scans; new scans start only once fewer scans than the new limit are running.",
-      ja: "値を下げても実行中のスキャンは中断されません。実行中のスキャンが新しい上限を下回ってから、新しいスキャンを開始します。",
-    },
+  "扫描并发 1–16，默认 2。使用 NFS 时，调高并发可能拖慢传输。": {
+    en: "Run 1–16 scans at once (default 2). More scans can slow down transfers on NFS.",
+    ja: "同時スキャン数は 1～16、既定値は 2 です。NFS では並列数を増やすと転送が遅くなることがあります。",
+  },
+  "正在运行的扫描会继续，低于新上限后才启动新扫描。": {
+    en: "Active scans continue. New scans start once the active count falls below the new limit.",
+    ja: "実行中のスキャンは続きます。実行数が新しい上限を下回ると次のスキャンを開始します。",
+  },
   "扫描并发必须是 1–16 的整数。": {
     en: "Scan concurrency must be a whole number from 1 to 16.",
     ja: "スキャン並列数は 1–16 の整数で指定してください。",
   },
-  "此节点的 Agent 版本较旧，扫描并发固定为 2；升级后才能修改。": {
-    en: "This node's Agent runs an older version with scan concurrency fixed at 2; update it to change the value.",
-    ja: "このノードの Agent はバージョンが古く、スキャン並列数は 2 に固定されています。変更するにはアップグレードしてください。",
+  "当前 Agent 的扫描并发固定为 2，升级后可修改。": {
+    en: "This Agent runs up to 2 scans. Upgrade it to change the limit.",
+    ja: "この Agent のスキャン並列数は 2 に固定されています。変更するにはアップグレードしてください。",
   },
-  "正在运行的扫描多于新上限；它们陆续结束后，按新上限开始新的扫描。": {
-    en: "More scans are running than the new limit allows; new scans start under the new limit as these finish.",
-    ja: "新しい上限を超える数のスキャンが実行中です。これらが終わるにつれ、新しい上限に従ってスキャンを開始します。",
+  "扫描数已超过新上限，降至上限以下后再启动新扫描。": {
+    en: "Active scans exceed the new limit. New scans will wait until the count falls below it.",
+    ja: "実行中のスキャン数が新しい上限を超えています。上限を下回ると次のスキャンを開始します。",
   },
   未完成子任务: {
     en: "Unfinished subtasks",
@@ -1364,11 +1344,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Some nodes returned no records.",
     ja: "一部のノードから履歴を取得できません。",
   },
-  "显示所有节点中最近的 50 条记录。自动降速与恢复改变运行上限，不覆盖已保存目标。旧记录未保存的调整前值和原因显示为未知。":
-    {
-      en: "Shows the latest 50 records across all nodes. Automatic reductions and recovery change the active limit, not the saved target. Missing values and reasons in older records are shown as unknown.",
-      ja: "全ノードを合わせた最新 50 件を表示します。自動制限と回復は実行中の上限を変更し、保存済みの目標値は変更しません。旧レコードにない変更前の値と理由は不明と表示します。",
-    },
+  "所有节点最近 50 条记录。自动调速不改变已保存的目标值。": {
+    en: "Last 50 changes across all nodes. Automatic adjustments keep the saved targets.",
+    ja: "全ノードの直近 50 件です。自動調整で保存済みの目標値は変わりません。",
+  },
   时间: {
     en: "Time",
     ja: "時刻",
@@ -1417,10 +1396,6 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "History from other nodes is unavailable; their adjustments are unknown.",
     ja: "その他のノードの履歴を取得できないため、変更の有無は不明です。",
   },
-  "限速调整记录生成后自动显示。": {
-    en: "Limit adjustments appear here when recorded.",
-    ja: "制限が変更されると、ここに履歴が表示されます。",
-  },
   节点标识: {
     en: "Node ID",
     ja: "ノード ID",
@@ -1461,21 +1436,20 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Remove node {node}",
     ja: "ノード {node} を削除",
   },
-  "移除后，该节点不能再连接集群。以容器运行的 Agent 会保持空闲，直到容器被删除；其他方式运行的 Agent 会自行停止且不再重启。节点上的文件、对象和数据库不会被删除；需要时请在其主机上卸载或删除容器和数据卷。":
+  "移除后，节点无法再连接集群。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点上的文件、对象和数据库不会被删除。":
     {
-      en: "After removal the node can no longer connect to the cluster. An Agent running in a container stays idle until the container is removed; any other Agent stops by itself and does not restart. Files, objects and the database on the node are not deleted; uninstall it, or delete its container and volume, on its host if needed.",
-      ja: "削除後、このノードはクラスターに接続できなくなります。コンテナーで動作する Agent はコンテナーを削除するまで待機状態のままになり、それ以外の Agent は自動的に停止して再起動しません。ノード上のファイル、オブジェクト、データベースは削除されません。必要に応じて、そのホストでアンインストールするか、コンテナーとデータボリュームを削除してください。",
+      en: "This node will lose access to the cluster. A containerized Agent stays idle. Other installations stop and do not restart. Files, objects and databases stay on the node.",
+      ja: "このノードはクラスターに再接続できなくなります。コンテナ内の Agent は待機し、それ以外は停止して再起動しません。ファイル、オブジェクト、データベースはノードに残ります。",
     },
-  "任务报告中逐个对象的结果和对象比对结果保存在执行节点上。移除后，此节点上的这些结果将无法再获取：任务报告会不完整，比对记录会消失。需要保留时，请先导出任务报告和比对结果。":
+  "请先导出任务报告和比对结果。移除后无法读取此节点的结果，任务报告会不完整，比对记录会消失。":
     {
-      en: "The per-object results of task reports and the object comparison results are stored on execution nodes. After removal, those stored on this node are no longer available: task reports become incomplete and its comparisons disappear. To keep them, export the task reports and comparison results first.",
-      ja: "タスクレポートのオブジェクトごとの結果とオブジェクト比較の結果は実行ノードに保存されています。削除後、このノードに保存された結果は取得できなくなります。タスクレポートは不完全になり、比較の記録は表示されなくなります。残す場合は、先にタスクレポートと比較結果をエクスポートしてください。",
+      en: "Export task reports and comparison results first. Removing this node makes its results inaccessible, leaving reports incomplete and comparisons unavailable.",
+      ja: "先にタスクレポートと比較結果をエクスポートしてください。削除後はこのノードの結果にアクセスできず、レポートの一部と比較履歴が表示されなくなります。",
     },
-  "有未结束的任务使用此节点时无法移除：请先停止这些任务，或在任务的执行节点中移除它。":
-    {
-      en: "A node used by an unfinished task cannot be removed: stop those tasks first, or remove the node from their execution nodes.",
-      ja: "未終了のタスクが使用しているノードは削除できません。先にそれらのタスクを停止するか、タスクの実行ノードからこのノードを外してください。",
-    },
+  "若仍有任务使用此节点，请先停止任务或将节点移出任务。": {
+    en: "If a task still uses this node, stop the task or remove the node from the task first.",
+    ja: "使用中のタスクを停止するか、先にタスクからこのノードを外してください。",
+  },
   "正在检查…": {
     en: "Checking…",
     ja: "確認中…",
@@ -1508,14 +1482,13 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Request limit (requests/s)",
     ja: "リクエスト上限（回/秒）",
   },
-  "修改目标上限，0 表示不限速。保存后立即应用，节点重启后仍生效；临时降速不覆盖该目标。":
-    {
-      en: "Set the target limit; 0 means unlimited. It applies immediately and survives node restarts. Temporary reductions keep this target.",
-      ja: "目標上限を設定します。0 は無制限です。保存後すぐに適用され、再起動後も保持されます。一時的な制限では目標値を変更しません。",
-    },
-  "设置逐一应用于全部执行节点，各节点使用相同上限。": {
-    en: "The same limit is applied to each worker.",
-    ja: "各実行ノードに同じ上限を適用します。",
+  "0 表示不限速。保存后立即生效，重启后保留。": {
+    en: "Set 0 for no limit. Changes apply immediately and persist after restart.",
+    ja: "0 は無制限です。保存するとすぐに反映され、再起動後も維持されます。",
+  },
+  "每个节点分别应用此上限。": {
+    en: "Each node gets this limit separately.",
+    ja: "この上限はノードごとに適用されます。",
   },
   应用设置: {
     en: "Apply settings",
@@ -2030,4 +2003,19 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Limit history is incomplete. Some nodes returned no records.",
     ja: "制限の変更履歴が不完全です。一部のノードから履歴を取得できません。",
   },
+  扫描资源占用: { en: "Scan resource usage", ja: "スキャンのリソース使用量" },
+  "每次扫描最多并发 1 个对象存储 LIST 请求、16 个清单 HEAD 请求或 32 次本地查询。各扫描共用节点的 LIST 和 HEAD 上限。":
+    {
+      en: "Each scan runs up to 1 LIST request for object storage, 16 HEAD requests for a file list, or 32 local lookups at a time. All scans share the node’s LIST and HEAD limits.",
+      ja: "スキャンごとの同時実行数は、オブジェクトストレージの LIST は 1 件、ファイル一覧の HEAD は最大 16 件、ローカルの照会は最大 32 件です。ノードの LIST と HEAD の上限は全スキャンで共有します。",
+    },
+  "本地文件和挂载的 NAS 共用读写带宽上限。": {
+    en: "Local files and mounted NAS share this read/write limit.",
+    ja: "ローカルファイルとマウントした NAS で読み書きの帯域上限を共有します。",
+  },
+  "自动降速不会改写目标值。": {
+    en: "Automatic throttling keeps the saved target.",
+    ja: "自動減速で目標値は変わりません。",
+  },
+  寻址规则: { en: "Addressing rules", ja: "アドレス指定の規則" },
 };

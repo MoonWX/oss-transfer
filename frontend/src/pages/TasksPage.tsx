@@ -1102,20 +1102,31 @@ function TaskDetail({
             >
               <Typography
                 variant="h5"
-                sx={{ mr: 0.5, overflowWrap: "anywhere" }}
+                sx={{
+                  mr: 0.5,
+                  overflowWrap: "anywhere",
+                  flexBasis: { xs: "100%", sm: "auto" },
+                }}
               >
                 {tr("迁移任务 #")}
                 {current.taskIndex}
               </Typography>
 
-              {(!current.syncState || current.status !== "RUNNING") && (
-                <TaskStatus task={current} />
-              )}
-              <Chip
-                variant="outlined"
-                size="small"
-                label={directionLabel(current)}
-              />
+              <Stack
+                direction="row"
+                alignItems="center"
+                gap={1}
+                flexWrap="wrap"
+              >
+                {(!current.syncState || current.status !== "RUNNING") && (
+                  <TaskStatus task={current} />
+                )}
+                <Chip
+                  variant="outlined"
+                  size="small"
+                  label={directionLabel(current)}
+                />
+              </Stack>
             </Stack>
             <IconButton
               onClick={onClose}
@@ -2600,7 +2611,13 @@ export default function TasksPage({
       <PageHeader
         title={overview ? tr("迁移概览") : tr("迁移任务")}
         action={
-          <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
+          <Stack
+            direction="row"
+            gap={1}
+            alignItems="center"
+            justifyContent="space-between"
+            sx={{ minWidth: 0 }}
+          >
             <RefreshControls
               refreshLabel={tr("刷新任务")}
               onRefresh={() =>
@@ -2612,6 +2629,14 @@ export default function TasksPage({
               component={RouterLink}
               to="/create"
               variant="contained"
+              sx={{
+                px: { xs: 1.5, sm: 2.5 },
+                lineHeight: 1.35,
+                minHeight: 42,
+                "@media(max-width:400px)": {
+                  "& .MuiButton-startIcon": { display: "none" },
+                },
+              }}
               startIcon={<AddRounded />}
             >
               {tr("创建迁移")}
@@ -2677,13 +2702,12 @@ export default function TasksPage({
         <Paper
           variant="outlined"
           sx={{
-            p: { xs: 2.5, md: 3 },
+            p: { xs: 2, md: 2.5 },
             mb: 3,
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: 3,
+            gap: 1,
           }}
         >
           <Stack direction="row" alignItems="center" gap={2}>
@@ -2698,23 +2722,18 @@ export default function TasksPage({
             >
               <StorageRounded />
             </Avatar>
-            <Box>
-              <Typography variant="h6">{tr("存储连接")}</Typography>
-              <Typography
-                variant="body2"
-                color="text.secondary"
-                sx={{ mt: 0.5 }}
-              >
-                {tr("管理对象存储的访问地址和凭证。")}
-              </Typography>
-            </Box>
+            <Typography variant="h6" sx={{ overflowWrap: "anywhere" }}>
+              {tr("存储连接")}
+            </Typography>
           </Stack>
           <Button
             component={RouterLink}
             to="/storage"
+            aria-label={tr("管理存储连接")}
+            sx={{ flexShrink: 0, px: 1 }}
             endIcon={<ArrowForwardRounded />}
           >
-            {tr("管理存储连接")}
+            {tr("管理")}
           </Button>
         </Paper>
       )}
@@ -2800,7 +2819,10 @@ export default function TasksPage({
               sx={{
                 display: "grid",
                 gridTemplateColumns: {
-                  xs: "1fr 1fr",
+                  xs:
+                    locale === "en-US"
+                      ? "minmax(0,1fr)"
+                      : "repeat(2, minmax(0,1fr))",
                   sm: "repeat(2, minmax(0, 1fr))",
                   lg: "minmax(200px, 1.6fr) 1fr 1fr 1fr",
                 },

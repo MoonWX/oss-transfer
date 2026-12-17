@@ -409,7 +409,7 @@ test("recycle refresh reads tasks and nodes while paging and deletion preserve e
   ).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "下一页", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
 });
 
 test("successful OSS subtask import posts the original payload and opens the returned task rather than a matching older task", async ({

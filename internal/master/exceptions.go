@@ -79,7 +79,7 @@ func exceptionBody(w http.ResponseWriter, r *http.Request) (task.ExceptionFilter
 		fail(w, 400, err.Error())
 		return task.ExceptionFilter{}, 0, "", false
 	}
-	if request.Direction != "" && request.Direction != "OSS_TO_OSS" && request.Direction != "LOCAL_TO_OSS" && request.Direction != "OSS_TO_LOCAL" {
+	if request.Direction != "" && request.Direction != "URL_TO_OSS" && request.Direction != "OSS_TO_OSS" && request.Direction != "LOCAL_TO_OSS" && request.Direction != "OSS_TO_LOCAL" {
 		fail(w, 400, "Invalid transfer direction")
 		return task.ExceptionFilter{}, 0, "", false
 	}
@@ -423,7 +423,7 @@ func (s *Server) exceptionTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter := task.ExceptionFilter{LocalOnly: kind == "local", Direction: q.Get("direction")}
-	if filter.Direction != "" && filter.Direction != "OSS_TO_OSS" && filter.Direction != "LOCAL_TO_OSS" && filter.Direction != "OSS_TO_LOCAL" {
+	if filter.Direction != "" && filter.Direction != "URL_TO_OSS" && filter.Direction != "OSS_TO_OSS" && filter.Direction != "LOCAL_TO_OSS" && filter.Direction != "OSS_TO_LOCAL" {
 		fail(w, 400, "Invalid transfer direction")
 		return
 	}

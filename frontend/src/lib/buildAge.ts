@@ -33,5 +33,10 @@ export function buildAge(now: number, builtAt: number, locale: Locale) {
 /** "v4.1.42 (33b320a)": the release version first, the commit as detail. */
 export function buildLabel(release: string | undefined, revision: string) {
   const name = release?.trim().replace(/^v/, "");
-  return name ? `v${name} (${revision})` : revision;
+  // The full build ID remains available for diagnostics and version checks.
+  const short = revision.replace(
+    /^([0-9a-f]{7})[0-9a-f]{1,33}(-dirty)?$/i,
+    "$1$2",
+  );
+  return name ? `v${name} (${short})` : short;
 }

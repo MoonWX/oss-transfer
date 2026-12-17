@@ -15,6 +15,8 @@ import {
   DialogTitle,
   Divider,
   LinearProgress,
+  Tooltip,
+  IconButton,
   MenuItem,
   Paper,
   Stack,
@@ -30,7 +32,6 @@ import {
   Typography,
 } from "@mui/material";
 import {
-  DnsRounded,
   HistoryRounded,
   SpeedRounded,
   SystemUpdateAltRounded,
@@ -56,15 +57,12 @@ import NodeRateLimits, {
   type RateType,
   type Adjustment,
 } from "../components/NodeRateLimits";
-import {
-  refreshDescription,
-  useRefreshPreference,
-} from "../lib/refreshPreference";
+import { useRefreshPreference } from "../lib/refreshPreference";
 import RefreshControls from "../components/RefreshControls";
 import AgentInvitationDialog from "../components/AgentInvitationDialog";
 import SoftwareUpdates from "../components/SoftwareUpdates";
 import NodeDetailsDialog from "../components/NodeDetailsDialog";
-import { EmptyState, PageHeader, formatNumber } from "../components/Common";
+import { EmptyState, HelpDetails, formatNumber } from "../components/Common";
 import {
   removeNode,
   saveNode,
@@ -93,7 +91,7 @@ const queues = [
 ];
 export default function NodesPage() {
   useI18n();
-  const { refreshMs, refreshSeconds } = useRefreshPreference();
+  const { refreshMs } = useRefreshPreference();
   const workers = useWorkerStatus();
   const nodeLabel = useNodeLabels();
   const registry = workers.registry;
@@ -368,103 +366,94 @@ export default function NodesPage() {
   }
   return (
     <Stack spacing={3}>
-      <PageHeader
-        title={t("执行节点")}
-        description={t("查看节点状态和速率。")}
-        action={
-          <Stack
-            direction="row"
-            spacing={1}
-            flexWrap="wrap"
-            useFlexGap
-            alignItems="center"
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: {
+            xs: "minmax(0,1fr) auto",
+            md: "minmax(0,1fr) auto auto",
+          },
+          alignItems: "center",
+          columnGap: 1.5,
+          rowGap: 2,
+        }}
+      >
+        <Typography
+          variant="h4"
+          component="h1"
+          sx={{
+            fontSize: { xs: 23, sm: 28, md: 32 },
+            overflowWrap: "anywhere",
+          }}
+        >
+          {t("执行节点")}
+        </Typography>
+        <RefreshControls
+          onRefresh={refresh}
+          loading={workers.loading || registry.loading || history.loading}
+        />
+        <Box
+          sx={{
+            gridColumn: { xs: "1/-1", md: "auto" },
+            display: "grid",
+            gap: 1,
+            gridTemplateColumns: "repeat(2,minmax(0,1fr))",
+            "& .MuiButton-root": { px: { xs: 1, sm: 2 } },
+          }}
+        >
+          <Button
+            variant="outlined"
+            startIcon={<AddRounded />}
+            onClick={() => setInviteOpen(true)}
           >
-            <Button
-              variant="outlined"
-              startIcon={<AddRounded />}
-              onClick={() => setInviteOpen(true)}
-            >
-              {t("添加节点")}
-            </Button>
-            <RefreshControls
-              onRefresh={refresh}
-              loading={workers.loading || registry.loading || history.loading}
-            />
-            <Button
-              variant="contained"
-              startIcon={<TuneRounded />}
-              onClick={() => openEditor()}
-              disabled={!entries.length}
-            >
-              {t("调整限速")}
-            </Button>
-          </Stack>
-        }
-      />
+            {t("添加节点")}
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<TuneRounded />}
+            onClick={() => openEditor()}
+            disabled={!entries.length}
+          >
+            {t("调整限速")}
+          </Button>
+        </Box>
+      </Box>
       {workers.error && <Alert severity="error">{workers.error}</Alert>}
       {registry.error && (
         <Alert severity="error">
           {t("节点配置读取失败：{error}", { error: registry.error || "" })}
         </Alert>
       )}
-      <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
-        <Stack
-          direction={{ xs: "column", sm: "row" }}
-          spacing={3}
-          alignItems={{ sm: "center" }}
-          justifyContent="space-between"
-        >
-          <Stack direction="row" spacing={2} alignItems="center">
-            <Box
-              sx={{
-                p: 1.5,
-                bgcolor: "action.selected",
-                color: "primary.main",
-                borderRadius: radii.control,
-                display: "flex",
-              }}
-            >
-              <DnsRounded />
-            </Box>
-            <Box>
-              <Typography variant="h6">{t("节点列表")}</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {workers.data
-                  ? t("{value1} / {value2} 个节点正常响应", {
-                      value1: reachable,
-                      value2: entries.length,
-                    })
-                  : t("正在读取节点状态")}
-              </Typography>
-            </Box>
-          </Stack>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            {workers.data && (
-              <Chip
-                size="small"
-                label={
-                  reachable === entries.length && entries.length > 0
-                    ? t("节点连接正常")
-                    : entries.length
-                      ? t("部分节点不可达")
-                      : t("尚未配置节点")
-                }
-                color={
-                  reachable === entries.length && entries.length > 0
-                    ? "success"
-                    : "warning"
-                }
-                variant="outlined"
-              />
-            )}
+      <Stack
+        direction="row"
+        gap={1.5}
+        alignItems="center"
+        justifyContent="space-between"
+      >
+        <Typography variant="body2" color="text.secondary">
+          {workers.data
+            ? t("{value1} / {value2} 个节点正常响应", {
+                value1: reachable,
+                value2: entries.length,
+              })
+            : t("正在读取节点状态")}
+        </Typography>
+        {workers.data &&
+          (entries.length === 0 || reachable !== entries.length) && (
             <Chip
               size="small"
-              label={refreshDescription(refreshSeconds)}
+              sx={{
+                flexShrink: 1,
+                maxWidth: "55%",
+                height: "auto",
+                "& .MuiChip-label": { whiteSpace: "normal", py: 0.25 },
+              }}
+              label={entries.length ? t("部分节点不可达") : t("尚未配置节点")}
+              color="warning"
               variant="outlined"
             />
-          </Stack>
-        </Stack>
-      </Paper>
+          )}
+      </Stack>
       <Tabs
         value={tab}
         onChange={(_, value) => setTab(value)}
@@ -582,7 +571,9 @@ export default function NodesPage() {
                       </Typography>
                       <Typography variant="body2" color="text.secondary">
                         {registered?.master
-                          ? t("主节点 · 执行节点")
+                          ? registered.agent
+                            ? t("主节点 · 执行节点")
+                            : t("主节点")
                           : t("执行节点")}
                       </Typography>
                       {registered?.agent &&
@@ -596,6 +587,17 @@ export default function NodesPage() {
                         )}
                     </Box>
                     <Stack direction="row" spacing={1} alignItems="center">
+                      {registered?.master && !registered.agent && (
+                        <Tooltip title={t("编辑节点")}>
+                          <IconButton
+                            size="small"
+                            aria-label={t("编辑节点")}
+                            onClick={() => openNodeEditor(registered)}
+                          >
+                            <EditOutlined fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
                       {registered?.agent && (
                         <Chip size="small" variant="outlined" label="Agent" />
                       )}
@@ -623,13 +625,28 @@ export default function NodesPage() {
                       />
                     </Stack>
                   </Stack>
-                  {registered && (
+                  {registered && (!registered.master || registered.agent) && (
                     <Stack
                       direction="row"
                       spacing={1}
                       flexWrap="wrap"
                       useFlexGap
-                      sx={{ px: 2.5, pb: 2 }}
+                      sx={{
+                        px: 2.5,
+                        pb: 2,
+                        "@media(max-width:600px)": {
+                          display: "grid",
+                          gridAutoFlow: "column",
+                          gridAutoColumns: "minmax(0,1fr)",
+                          gap: 0.5,
+                          "& .MuiButton-root": {
+                            px: 0.25,
+                            lineHeight: 1.4,
+                            textWrap: "balance",
+                          },
+                          "& .MuiButton-startIcon": { display: "none" },
+                        },
+                      }}
                     >
                       {registered.agent && (
                         <Button
@@ -751,7 +768,7 @@ export default function NodesPage() {
                                           sx={{ display: "block", mt: 0.75 }}
                                         >
                                           {t(
-                                            "正在运行的扫描多于新上限；它们陆续结束后，按新上限开始新的扫描。",
+                                            "扫描数已超过新上限，降至上限以下后再启动新扫描。",
                                           )}
                                         </Typography>
                                       )}
@@ -785,9 +802,7 @@ export default function NodesPage() {
             </Alert>
           )}
           <Typography variant="body2" color="text.secondary">
-            {t(
-              "显示所有节点中最近的 50 条记录。自动降速与恢复改变运行上限，不覆盖已保存目标。旧记录未保存的调整前值和原因显示为未知。",
-            )}
+            {t("所有节点最近 50 条记录。自动调速不改变已保存的目标值。")}
           </Typography>
           {history.loading && !history.data && <LinearProgress />}
           {history.data?.adjustments?.length ? (
@@ -897,7 +912,7 @@ export default function NodesPage() {
                 description={
                   history.data?.partial || history.data?.complete === false
                     ? t("其余节点的历史尚未获取，无法确认是否发生调节。")
-                    : t("限速调整记录生成后自动显示。")
+                    : undefined
                 }
               />
             )
@@ -1007,9 +1022,6 @@ export default function NodesPage() {
                       }
                     />
                   </Stack>
-                  <Typography variant="body2" color="text.secondary">
-                    {t("保存后立即生效；调低并发不会中断正在传输的对象。")}
-                  </Typography>
                   {nodeEdit.scansEditable ? (
                     <>
                       <TextField
@@ -1026,17 +1038,24 @@ export default function NodesPage() {
                           )
                         }
                       />
-                      <Typography variant="body2" color="text.secondary">
-                        {t(
-                          "同时运行的扫描数，1–16，默认 2。每个对象存储扫描同一时间有一个 LIST 请求在途，所有扫描共用节点的 LIST 上限；每个清单扫描最多同时发出 16 个 HEAD，受节点的 HEAD 上限约束；每个本地目录扫描最多同时查询 32 个条目，源端为 NFS 时调高会挤占传输所需的连接。",
-                        )}
-                      </Typography>
+                      <Box>
+                        <Typography variant="body2" color="text.secondary">
+                          {t(
+                            "扫描并发 1–16，默认 2。使用 NFS 时，调高并发可能拖慢传输。",
+                          )}
+                        </Typography>
+                        <HelpDetails summary={t("扫描资源占用")}>
+                          {t(
+                            "每次扫描最多并发 1 个对象存储 LIST 请求、16 个清单 HEAD 请求或 32 次本地查询。各扫描共用节点的 LIST 和 HEAD 上限。",
+                          )}
+                        </HelpDetails>
+                      </Box>
                       {nodeEdit.initialScans !== undefined &&
                         nodeEdit.scans.trim() !== "" &&
                         Number(nodeEdit.scans) < nodeEdit.initialScans && (
                           <Typography variant="body2" color="text.secondary">
                             {t(
-                              "调低后，正在运行的扫描不会中断；运行中的扫描数少于新上限后，才会开始新的扫描。",
+                              "正在运行的扫描会继续，低于新上限后才启动新扫描。",
                             )}
                           </Typography>
                         )}
@@ -1051,12 +1070,13 @@ export default function NodesPage() {
                         slotProps={{ htmlInput: { readOnly: true } }}
                       />
                       <Typography variant="body2" color="text.secondary">
-                        {t(
-                          "此节点的 Agent 版本较旧，扫描并发固定为 2；升级后才能修改。",
-                        )}
+                        {t("当前 Agent 的扫描并发固定为 2，升级后可修改。")}
                       </Typography>
                     </>
                   )}
+                  <Typography variant="body2" color="text.secondary">
+                    {t("保存后生效，调低并发不会中断传输。")}
+                  </Typography>
                 </Stack>
               ) : (
                 <Typography variant="body2" color="text.secondary">
@@ -1098,18 +1118,16 @@ export default function NodesPage() {
             {nodeError && <Alert severity="error">{nodeError}</Alert>}
             <Typography>
               {t(
-                "移除后，该节点不能再连接集群。以容器运行的 Agent 会保持空闲，直到容器被删除；其他方式运行的 Agent 会自行停止且不再重启。节点上的文件、对象和数据库不会被删除；需要时请在其主机上卸载或删除容器和数据卷。",
+                "移除后，节点无法再连接集群。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点上的文件、对象和数据库不会被删除。",
               )}
             </Typography>
             <Alert severity="warning">
               {t(
-                "任务报告中逐个对象的结果和对象比对结果保存在执行节点上。移除后，此节点上的这些结果将无法再获取：任务报告会不完整，比对记录会消失。需要保留时，请先导出任务报告和比对结果。",
+                "请先导出任务报告和比对结果。移除后无法读取此节点的结果，任务报告会不完整，比对记录会消失。",
               )}
             </Alert>
             <Alert severity="info">
-              {t(
-                "有未结束的任务使用此节点时无法移除：请先停止这些任务，或在任务的执行节点中移除它。",
-              )}
+              {t("若仍有任务使用此节点，请先停止任务或将节点移出任务。")}
             </Alert>
           </Stack>
         </DialogContent>
@@ -1246,19 +1264,20 @@ export default function NodesPage() {
               }
               slotProps={{ htmlInput: { min: 0, step: "any" } }}
               helperText={
-                edit?.type === "localOps" || edit?.type === "localBandwidth"
-                  ? t(
-                      "限制该节点访问本地目录（包括挂载的 NAS）：文件操作按每秒打开、创建、查询文件和读取目录的次数计算，读取目录时每 1,024 个名称计一次；带宽按读写本地文件的数据量计算。0 表示不限速，保存后立即应用，节点重启后仍生效。",
-                    )
-                  : t(
-                      "修改目标上限，0 表示不限速。保存后立即应用，节点重启后仍生效；临时降速不覆盖该目标。",
-                    )
+                <>
+                  {t("0 表示不限速。保存后立即生效，重启后保留。")}{" "}
+                  {edit?.type === "localOps"
+                    ? t(
+                        "打开、创建或查询文件各计 1 次。读取目录每 1,024 个名称计 1 次，含挂载的 NAS。",
+                      )
+                    : edit?.type === "localBandwidth"
+                      ? t("本地文件和挂载的 NAS 共用读写带宽上限。")
+                      : t("自动降速不会改写目标值。")}
+                </>
               }
             />
             {!edit?.worker && (
-              <Alert severity="info">
-                {t("设置逐一应用于全部执行节点，各节点使用相同上限。")}
-              </Alert>
+              <Alert severity="info">{t("每个节点分别应用此上限。")}</Alert>
             )}
             {edit && withoutLocalLimits.length > 0 && (
               <Alert severity="warning">

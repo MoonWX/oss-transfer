@@ -154,9 +154,7 @@ export default function BucketPermissionCheck({ alias }: { alias: string }) {
           size="small"
           fullWidth
           label={t("检查指定存储桶")}
-          helperText={t(
-            "逐项检查迁移会用到的操作；只授权到单个存储桶的密钥也可在此检查。",
-          )}
+          helperText={t("支持仅授权此桶的密钥。")}
           value={bucket}
           onChange={(e) => setBucket(e.target.value)}
           inputProps={{ "data-testid": "permission-bucket" }}
@@ -181,9 +179,7 @@ export default function BucketPermissionCheck({ alias }: { alias: string }) {
         }
         label={
           <Typography variant="body2">
-            {t(
-              "同时检查写入（会在 .oss-transfer-permission-check/ 下写入一个测试对象，检查后删除）",
-            )}
+            {t("同时检查写入（会写入测试对象并尝试删除）")}
           </Typography>
         }
       />
@@ -193,7 +189,7 @@ export default function BucketPermissionCheck({ alias }: { alias: string }) {
           fullWidth
           label={t("写入位置前缀（可选）")}
           helperText={t(
-            "测试对象写在此前缀下的 .oss-transfer-permission-check/ 中；前缀末尾没有“/”时自动补上，与迁移的“添加目标前缀”相同。密钥只能写入某个前缀时，请填写迁移的目标前缀，例如 backup/。",
+            "测试对象写入此前缀下的 .oss-transfer-permission-check/。前缀末尾自动补 /，例如 backup/。",
           )}
           value={prefix}
           onChange={(e) => setPrefix(e.target.value)}

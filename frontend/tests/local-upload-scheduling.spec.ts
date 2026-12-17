@@ -2,8 +2,13 @@ import { expect, test, type Page } from "@playwright/test";
 import { mockApi } from "./fixtures";
 
 async function select(page: Page, label: string, option: string) {
-  await page.getByRole("combobox", { name: label }).click();
+  const control = page.getByRole("combobox", { name: label });
+  await expect(control).toBeVisible();
+  if ((await control.innerText()).trim() === option) return;
+  await control.click();
   await page.getByRole("option", { name: option, exact: true }).click();
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(control).toContainText(option);
 }
 async function configureUpload(
   page: Page,

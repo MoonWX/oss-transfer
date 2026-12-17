@@ -452,9 +452,7 @@ test("node removal requires confirmation and retains inaccessible or referenced 
   await expect(dialog.getByText(/文件、对象和数据库不会被删除/)).toBeVisible();
   // A removed Agent in a container keeps running idle; others stop.
   await expect(
-    dialog.getByText(
-      /以容器运行的 Agent 会保持空闲，直到容器被删除；其他方式运行的 Agent 会自行停止且不再重启/,
-    ),
+    dialog.getByText(/容器内的 Agent 保持空闲，其他 Agent 退出且不再重启/),
   ).toBeVisible();
   // Results stored on the node are lost with it: say so and suggest exporting.
   await expect(
@@ -464,9 +462,7 @@ test("node removal requires confirmation and retains inaccessible or referenced 
       .filter({ hasText: "请先导出任务报告和比对结果" }),
   ).toBeVisible();
   // The precondition the Master really checks.
-  await expect(
-    dialog.getByText(/有未结束的任务使用此节点时无法移除/),
-  ).toBeVisible();
+  await expect(dialog.getByText(/请先停止任务或将节点移出任务/)).toBeVisible();
   await expect(dialog.getByText(/节点不可达|仍有任务记录/)).toHaveCount(0);
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   expect(state.writes).toHaveLength(0);

@@ -245,7 +245,13 @@ test("local storage limits are not offered for a node too old for them", async (
   const scope = dialog.getByRole("combobox", { name: "应用范围" });
   const apply = dialog.getByRole("button", { name: "应用设置", exact: true });
   await type.click();
+  await page.getByRole("option", { name: "本地文件操作", exact: true }).click();
+  await expect(dialog).toContainText("每 1,024 个名称计 1 次");
+  await expect(dialog).not.toContainText("共用读写带宽上限");
+  await type.click();
   await page.getByRole("option", { name: "本地读写带宽", exact: true }).click();
+  await expect(dialog).toContainText("共用读写带宽上限");
+  await expect(dialog).not.toContainText("每 1,024 个名称计 1 次");
   // All nodes: the limit is applied where it exists, and the rest are named.
   await expect(
     dialog.getByText(

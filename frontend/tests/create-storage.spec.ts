@@ -556,7 +556,9 @@ test("storage CRUD never reloads saved credentials and reports partial worker sy
   await expect(dialog.getByLabel("Access Key")).toHaveValue("");
   await expect(dialog.getByLabel("Secret Key")).toHaveValue("");
   // Editing says that empty credentials keep the saved ones.
-  await expect(dialog.getByText("留空保留现有凭据")).toHaveCount(2);
+  await expect(
+    dialog.getByText("两项均留空则保留原凭据，更换时需同时填写。"),
+  ).toBeVisible();
   await dialog.getByLabel("Endpoint").fill("https://updated.example.test");
   await dialog.getByRole("button", { name: "保存连接" }).click();
   await expect(

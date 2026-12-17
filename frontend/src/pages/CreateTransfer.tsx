@@ -1625,11 +1625,18 @@ function TransferEditor({
         }}
       />
       <PageHeader
+        inlineAction
         title={tr("创建迁移")}
         action={
           <Button
             component={Link}
             to="/tasks"
+            sx={{
+              minWidth: "min-content",
+              lineHeight: 1.4,
+              px: { xs: 0.5, sm: 2 },
+              textWrap: "balance",
+            }}
             endIcon={<ArrowForwardRounded />}
           >
             {tr("查看迁移任务")}
@@ -1803,7 +1810,11 @@ function TransferEditor({
                                   node.executionNodeIp === ip && node.reachable,
                               );
                               return (
-                                <li key={key} {...optionProps}>
+                                <li
+                                  key={key}
+                                  {...optionProps}
+                                  data-node-id={ip}
+                                >
                                   <Checkbox checked={selected} sx={{ mr: 1 }} />
                                   {nodeLabel(ip)}
                                   {!available && tr(" · 不可用")}

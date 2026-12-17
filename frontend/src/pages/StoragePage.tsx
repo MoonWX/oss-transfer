@@ -38,7 +38,7 @@ import {
 } from "@mui/icons-material";
 import { api, ApiError, useApi, useNotify } from "../lib/api";
 import { autoPathStyle, validEndpoint } from "../lib/storageAddressing";
-import { EmptyState, PageHeader } from "../components/Common";
+import { EmptyState, HelpDetails, PageHeader } from "../components/Common";
 import SelectField from "../components/SelectField";
 import BucketPermissionCheck from "../components/BucketPermissionCheck";
 type Connection = {
@@ -423,7 +423,6 @@ export default function StoragePage() {
     <Stack spacing={3}>
       <PageHeader
         title={t("存储连接")}
-        description={t("管理 S3 兼容存储连接。")}
         action={
           <Button
             variant="contained"
@@ -739,11 +738,7 @@ export default function StoragePage() {
               value={form.alias}
               disabled={busy || Boolean(editing)}
               onChange={(e) => setForm({ ...form, alias: e.target.value })}
-              helperText={
-                editing
-                  ? t("连接名称用于关联任务，创建后不可修改。")
-                  : t("创建迁移任务时通过此名称选择连接。")
-              }
+              helperText={t("创建后无法改名。")}
             />
             <TextField
               required
@@ -752,19 +747,13 @@ export default function StoragePage() {
               value={form.endpoint}
               disabled={busy}
               error={endpointInvalid}
-              helperText={
-                endpointInvalid
-                  ? endpointRule
-                  : t("以 http:// 或 https:// 开头，可带端口，不含路径。")
-              }
+              helperText={endpointInvalid ? endpointRule : undefined}
               onChange={(e) => setForm({ ...form, endpoint: e.target.value })}
             />
             <TextField
               required={!editing || Boolean(form.secretKey)}
               label="Access Key"
               // An access key ID is not secret; showing it avoids typos.
-              placeholder={editing ? t("留空保留现有凭据") : undefined}
-              helperText={editing ? t("留空保留现有凭据") : undefined}
               slotProps={{
                 htmlInput: { spellCheck: false, autoCapitalize: "off" },
               }}
@@ -777,8 +766,11 @@ export default function StoragePage() {
               required={!editing || Boolean(form.accessKey)}
               label="Secret Key"
               type="password"
-              placeholder={editing ? t("留空保留现有凭据") : undefined}
-              helperText={editing ? t("留空保留现有凭据") : undefined}
+              helperText={
+                editing
+                  ? t("两项均留空则保留原凭据，更换时需同时填写。")
+                  : undefined
+              }
               autoComplete="new-password"
               value={form.secretKey}
               disabled={busy}
@@ -822,20 +814,24 @@ export default function StoragePage() {
                 <MenuItem value="false">Virtual-hosted</MenuItem>
               </SelectField>
             </Box>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              data-testid="addressing-help"
-            >
-              {form.pathStyleEnable == null && formAuto != null
-                ? t("自动寻址：此 Endpoint 将使用 {style}。", {
+            {form.pathStyleEnable == null && formAuto != null && (
+              <Box>
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  data-testid="addressing-help"
+                >
+                  {t("自动寻址将使用 {style}。", {
                     style: styleName(formAuto),
-                  }) + " "
-                : ""}
-              {t(
-                "自动寻址在 Endpoint 带端口、主机为 IP 地址、localhost、不含点的主机名，或以 .internal、.local、.lan 结尾时使用 Path-style（自建 MinIO、SeaweedFS、Ceph），否则使用 Virtual-hosted（AWS、京东云等云厂商）。",
-              )}
-            </Typography>
+                  })}
+                </Typography>
+                <HelpDetails summary={t("寻址规则")}>
+                  {t(
+                    "Endpoint 带端口，或主机为 IP、localhost、不含点的名称、以 .internal、.local 或 .lan 结尾的域名时，使用 Path-style。其余使用 Virtual-hosted。",
+                  )}
+                </HelpDetails>
+              </Box>
+            )}
             <FormControlLabel
               control={
                 <Switch
@@ -849,7 +845,7 @@ export default function StoragePage() {
               label={t("保存时验证访问权限")}
             />
             <Typography variant="caption" color="text.secondary">
-              {t("凭据通过当前控制台连接提交至服务端，并同步到执行节点。")}
+              {t("凭据将提交至 Master 并同步到执行节点。")}
             </Typography>
           </Stack>
         </DialogContent>
@@ -882,7 +878,7 @@ export default function StoragePage() {
             {/* Tasks keep only the connection name and open storage from
                 it for every subtask, so a deleted connection stops them. */}
             {t(
-              "删除连接 {alias} 后，所有使用此连接的任务都将无法继续执行（包括执行中和已停止的任务），直到重新添加同名连接；后续迁移也无法使用此连接。此操作会同步到执行节点。",
+              "删除 {alias} 将同步到执行节点。使用此连接的任务（含执行中和已停止的任务）需重新添加同名连接后才能继续。",
               { alias: deleting?.alias || "" },
             )}
           </Typography>

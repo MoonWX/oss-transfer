@@ -174,6 +174,119 @@ const rowOf = (page: Page) =>
     .getByRole("row")
     .filter({ has: page.getByRole("button", { name: "#61", exact: true }) });
 
+test("all skipped bytes count toward progress but never toward transferred data", async ({
+  page,
+}) => {
+  const state = await arrange(page);
+  state.task = {
+    ...state.task,
+    status: "COMPLETED",
+    listObjectCount: 4,
+    putObjectCount: 0,
+    putObjectSize: 0,
+    transferredBytes: 0,
+    inFlightBytes: 0,
+    skippedObjectCount: 4,
+    skippedObjectSize: 10 * GiB,
+    progressPercent: 100,
+  };
+  await page.goto("/tasks");
+  const row = rowOf(page);
+  await expect(row).toContainText("100%");
+  await row.getByText("10 GiB / 10 GiB").hover();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText("已迁移 0 B · 已跳过 10 GiB");
+  await expect(tip).toContainText("已迁移 0 个对象 · 已跳过 4 个对象");
+  await page.goto("/tasks?taskId=61");
+  await expect(
+    page.getByText("已迁移", { exact: true }).locator(".."),
+  ).toContainText("0 / 0 B");
+  await expect(
+    page.getByText("已跳过", { exact: true }).locator(".."),
+  ).toContainText("4 / 10 GiB");
+  await page.goto("/");
+  await expect(
+    page.getByText("已迁移数据", { exact: true }).locator("../.."),
+  ).toContainText("0 B");
+});
+
+test("the byte label caps overlapping samples and leaves the Master's percentage intact", async ({
+  page,
+}) => {
+  const state = await arrange(page);
+  state.task = {
+    ...state.task,
+    listObjectCount: 5,
+    putObjectCount: 2,
+    skippedObjectCount: 2,
+    skippedObjectSize: 4 * GiB,
+    progressPercent: 99.9,
+  };
+  await page.goto("/tasks");
+  const row = rowOf(page);
+  await expect(row).toContainText("10 GiB / 10 GiB");
+  await expect(row).toContainText("99%");
+  await expect(row).not.toContainText("100%");
+});
+
+for (const basis of ["COUNT", "BYTES"]) {
+  test(`task and subtask progress include skips by ${basis}`, async ({
+    page,
+  }) => {
+    const state = await arrange(page);
+    const byBytes = basis === "BYTES";
+    const amount = byBytes ? "8 GiB / 10 GiB" : "4 / 5";
+    const breakdown = byBytes
+      ? "已迁移 7 GiB · 已跳过 1 GiB"
+      : "已迁移 3 · 已跳过 1";
+    state.task = {
+      ...state.task,
+      ossTaskGroup: true,
+      shardCount: 1,
+      listObjectCount: 5,
+      putObjectCount: 3,
+      listObjectSize: byBytes ? 10 * GiB : 0,
+      putObjectSize: byBytes ? 6 * GiB : 0,
+      transferredBytes: byBytes ? 7 * GiB : 0,
+      inFlightBytes: byBytes ? GiB : 0,
+      skippedObjectCount: 1,
+      skippedObjectSize: byBytes ? GiB : 0,
+      progressBasis: basis,
+      progressPercent: 80,
+    } as typeof state.task;
+    await mockTaskChildren(page, () => ({
+      parentTaskId: 61,
+      items: [
+        {
+          ...state.task,
+          parentTaskId: 61,
+          childTaskId: "61-1",
+          shardId: "61-1",
+          subtaskNumber: 1,
+        },
+      ],
+    }));
+    await page.goto("/tasks");
+    const row = rowOf(page);
+    await expect(row).toContainText("80%");
+    await row.getByText(amount).hover();
+    await expect(page.getByRole("tooltip")).toContainText(breakdown);
+    await page.goto("/tasks?taskId=61");
+    await revealChildren(page);
+    const line = page.getByTestId(
+      byBytes ? "child-byte-progress" : "child-count-progress",
+    );
+    await expect(line).toHaveText(`${amount} · 80%`);
+    await expect(line.locator("..")).toContainText(
+      "已迁移 3 · 已跳过 1 · 失败 0",
+    );
+    if (byBytes) {
+      await line.hover();
+      await expect(page.getByRole("tooltip")).toContainText(breakdown);
+    }
+  });
+}
+
 async function reachNinety(page: Page) {
   const state = await arrange(page);
   state.task = {

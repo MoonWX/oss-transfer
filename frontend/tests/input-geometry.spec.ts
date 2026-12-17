@@ -182,7 +182,7 @@ test("the actual create form keeps connection and bucket inputs at the same heig
 });
 
 for (const width of [1200, 360]) {
-  test(`selected connection endpoints stay below inputs and wrap at ${width}px`, async ({
+  test(`connection menu wraps long endpoints without moving the form at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
@@ -208,32 +208,52 @@ for (const width of [1200, 360]) {
     await page.evaluate(() => window.scrollTo(0, 0));
     const measurements = [];
     for (const [index, side] of ["源", "目标"].entries()) {
-      const connection = page.locator(".MuiFormControl-root").filter({
-        has: page.getByRole("combobox", {
-          name: new RegExp(`^${side}存储连接(?: |$)`),
-        }),
+      const combo = page.getByRole("combobox", {
+        name: side + "存储连接 " + configs[index].alias,
+        exact: true,
       });
-      await expectSingle(connection, true);
-      const outline = await connection
-        .locator(".MuiOutlinedInput-root")
-        .boundingBox();
-      const endpoint = page.getByText(configs[index].endpoint, { exact: true });
-      await expect(endpoint).toBeVisible();
-      const helper = await endpoint.boundingBox();
-      const lineHeight = await endpoint.evaluate((element) =>
-        parseFloat(getComputedStyle(element).lineHeight),
-      );
-      const nextField = await page
+      const connection = page
         .locator(".MuiFormControl-root")
-        .filter({
-          has: page.getByRole("combobox", {
-            name: `${side}存储桶`,
-            exact: true,
-          }),
-        })
-        .locator(".MuiOutlinedInput-root")
-        .boundingBox();
-      measurements.push({ side, outline, helper, lineHeight, nextField });
+        .filter({ has: combo });
+      await expectSingle(connection, true);
+      await expect(combo).toHaveText(configs[index].alias);
+      const endpoint = page.getByText(configs[index].endpoint, { exact: true });
+      await expect(endpoint).toHaveCount(0);
+      await combo.scrollIntoViewIfNeeded();
+      const outline = connection.locator(".MuiOutlinedInput-root");
+      const bucket = page.getByRole("combobox", {
+        name: side + "存储桶",
+        exact: true,
+      });
+      const before = await outline.boundingBox();
+      const next = await bucket.boundingBox();
+      await combo.click();
+      await expect(endpoint).toBeVisible();
+      const menu = page.getByRole("listbox");
+      const lineHeight = await endpoint.evaluate((el) =>
+        parseFloat(getComputedStyle(el).lineHeight),
+      );
+      await expect
+        .poll(async () =>
+          endpoint.evaluate((el) => el.clientWidth >= el.scrollWidth),
+        )
+        .toBe(true);
+      const bounds = await endpoint.boundingBox();
+      const popup = await menu.boundingBox();
+      expect(bounds!.height).toBeGreaterThan(lineHeight * 1.5);
+      expect(bounds!.x).toBeGreaterThanOrEqual(0);
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+      expect(popup!.width).toBeLessThanOrEqual(width);
+      await page.screenshot({
+        path: testInfo.outputPath("connection-" + index + ".png"),
+      });
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(endpoint).toHaveCount(0);
+      await expect(combo).toHaveText(configs[index].alias);
+      expect(await outline.boundingBox()).toEqual(before);
+      expect(await bucket.boundingBox()).toEqual(next);
+      measurements.push({ side, before, next, bounds, popup, lineHeight });
     }
     const documentWidth = await page.evaluate(
       () => document.documentElement.scrollWidth,
@@ -242,33 +262,6 @@ for (const width of [1200, 360]) {
       testInfo.outputPath("connection-endpoints.json"),
       JSON.stringify({ width, documentWidth, measurements }, null, 2),
     );
-    await page.screenshot({
-      path: testInfo.outputPath("connection-endpoints.png"),
-      fullPage: true,
-    });
-    for (const {
-      side,
-      outline,
-      helper,
-      lineHeight,
-      nextField,
-    } of measurements) {
-      expect
-        .soft(helper!.y, `${side} endpoint must be below the outline`)
-        .toBeGreaterThanOrEqual(outline!.y + outline!.height + 1);
-      expect
-        .soft(nextField!.y, `${side} bucket must clear the entire endpoint`)
-        .toBeGreaterThanOrEqual(helper!.y + helper!.height + 8);
-      expect
-        .soft(helper!.height, `${side} long endpoint must wrap`)
-        .toBeGreaterThan(lineHeight * 1.5);
-      expect
-        .soft(helper!.x, `${side} endpoint stays within the input width`)
-        .toBeGreaterThanOrEqual(outline!.x);
-      expect
-        .soft(helper!.x + helper!.width)
-        .toBeLessThanOrEqual(outline!.x + outline!.width + 1);
-    }
     expect(documentWidth).toBeLessThanOrEqual(width);
   });
 }

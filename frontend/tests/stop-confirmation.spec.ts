@@ -1,8 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApi, tasks } from "./fixtures";
 
-const stopText =
-  "停止扫描和传输。已完成的对象会保留，正在传输的对象在任务继续后从头传输。";
+const stopText = "已完成的对象会保留。继续任务时，未传完的对象将从头传输。";
 
 async function openStop(page: Page, task: Record<string, unknown>) {
   await mockApi(page);
@@ -29,13 +28,14 @@ test("the stop confirmation says objects in transfer start over and how much the
     ...tasks[0],
     status: "RUNNING",
     liveProgress: "LIVE",
+    transferBasis: "TARGET",
     inFlightBytes: 3 * 2 ** 30,
     inFlightObjectCount: 12,
     inFlightObjectBytes: 3 * 2 ** 30,
   });
   await expect(dialog).toContainText(stopText);
   await expect(dialog.getByTestId("stop-in-flight")).toHaveText(
-    "当前正在传输 12 个对象，已传输 3 GiB；任务继续后，这些对象需要从头重新传输。",
+    "正在传输 12 个对象，已发送 3 GiB。",
   );
   await expect(dialog).not.toContainText("保留已完成的对象与进度");
 });
@@ -57,14 +57,14 @@ for (const [locale, button, rule, count] of [
   [
     "en-US",
     "Stop task",
-    "Completed objects are kept; objects in transfer start over from the beginning when the task continues.",
-    "In transfer now: 1 object, 512 MiB sent so far.",
+    "Completed objects are kept. Incomplete objects restart from the beginning when you resume.",
+    "Transferring 1 object. 512 MiB sent.",
   ],
   [
     "ja-JP",
     "タスクを停止",
-    "転送中のオブジェクトはタスクの再開後に最初から転送し直します。",
-    "現在 1 個のオブジェクトを転送中で、512 MiB を転送済みです。",
+    "再開時、未完了のオブジェクトは最初から転送し直します。",
+    "1 個のオブジェクトを転送中です。512 MiB を送信済みです。",
   ],
 ]) {
   test(`the stop confirmation reads correctly in ${locale}`, async ({
@@ -82,6 +82,7 @@ for (const [locale, button, rule, count] of [
       ...tasks[0],
       status: "RUNNING",
       liveProgress: "LIVE",
+      transferBasis: "TARGET",
       inFlightObjectCount: 1,
       inFlightObjectBytes: 512 * 2 ** 20,
     };
@@ -96,5 +97,23 @@ for (const [locale, button, rule, count] of [
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText(rule);
     await expect(dialog).toContainText(count);
+  });
+}
+
+for (const basis of ["SOURCE", "MIXED", undefined]) {
+  test(`stopping a task does not claim source reads were sent (${basis ?? "unknown"})`, async ({
+    page,
+  }) => {
+    const dialog = await openStop(page, {
+      ...tasks[0],
+      status: "RUNNING",
+      liveProgress: "LIVE",
+      transferBasis: basis,
+      inFlightObjectCount: 2,
+      inFlightObjectBytes: 512 * 2 ** 20,
+    });
+    await expect(dialog.getByTestId("stop-in-flight")).toHaveText(
+      "正在传输 2 个对象，节点上报进度为 512 MiB。",
+    );
   });
 }

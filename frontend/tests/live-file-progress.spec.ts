@@ -351,8 +351,12 @@ test("file progress counts what the destination confirmed and says what a file w
   });
   const stage = section.locator("[data-file-stage]");
   await expect(progress).toHaveAttribute("aria-valuenow", "25");
-  await expect(section.locator("[data-file-progress-basis]")).toHaveText(
-    "已传输为目标端已确认的字节，加上各请求本次尝试已交给网络的字节；请求失败时，该次尝试的字节会撤回。",
+  const basis = section.locator("[data-file-progress-basis]");
+  await expect(basis).toBeHidden();
+  await section.getByText("进度说明", { exact: true }).click();
+  await expect(basis).toBeVisible();
+  await expect(basis).toHaveText(
+    "已发送但目标端尚未确认的数据也计入进度。请求失败后会扣除本次发送量。",
   );
   // Bytes read from the source ahead of the destination: the buffer segment.
   state.progress.readBytes = 40 * 1024 ** 3;
@@ -380,7 +384,7 @@ test("file progress counts what the destination confirmed and says what a file w
   await expect(stage).toHaveText("确认中");
   await expect(stage).toHaveAttribute(
     "title",
-    "数据已全部被目标端接收，正在完成分片上传，或把文件同步到磁盘并发布",
+    "目标端已接收全部数据，正在完成分片上传或将文件同步到磁盘并发布。",
   );
 });
 
@@ -395,7 +399,7 @@ test("files of older agents say that their progress counts source reads", async 
   });
   const stage = section.locator("[data-file-stage]");
   await expect(section.locator("[data-file-progress-basis]")).toHaveText(
-    "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行",
+    "进度按源端读取量计算，目标端可能尚未写完。",
   );
   await expect(progress).not.toHaveAttribute("title", /.+/);
   state.progress.transferredBytes = 100 * 1024 ** 3;
@@ -404,9 +408,14 @@ test("files of older agents say that their progress counts source reads", async 
   await expect(progress).toHaveAttribute("aria-valuetext", "源端已读完");
   await expect(stage).toHaveAttribute(
     "title",
-    "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行",
+    "进度按源端读取量计算，目标端可能尚未写完。",
   );
   await expect(section).not.toContainText("确认中");
+  state.progress.basis = "SOURCE";
+  await expect(stage).toHaveAttribute(
+    "title",
+    "进度按源端读取量计算，目标端可能尚未写完。",
+  );
 });
 
 for (const openChild of [false, true]) {

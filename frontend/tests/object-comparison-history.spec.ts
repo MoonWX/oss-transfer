@@ -770,7 +770,7 @@ test("a stalled filtered scan keeps refreshing the progress of a running compari
 });
 
 // A node deletes the earliest ended comparisons when its results exceed the
-// storage budget or number more than 500; the footer names both limits.
+// storage budget or number more than 500. The history help names both limits.
 for (const { locale, text } of [
   {
     locale: "zh-CN",
@@ -781,9 +781,9 @@ for (const { locale, text } of [
     text: "Results are kept on the node that ran the comparison, for at most 30 days by default. Each node keeps at most 2 GiB of comparison results by default and at most 500 comparisons; beyond either limit, the comparisons that ended earliest are deleted first.",
   },
 ]) {
-  test.describe(`retention footer (${locale})`, () => {
+  test.describe(`retention help (${locale})`, () => {
     test.use({ locale });
-    test("the history footer names every limit that deletes results early", async ({
+    test("the history help names every limit that deletes results early", async ({
       page,
     }) => {
       await mockApi(page);
@@ -792,7 +792,9 @@ for (const { locale, text } of [
         page: (_id, query) => pageOf(progress, rows, query),
       });
       await page.goto("/tools");
-      await expect(page.getByText(text, { exact: true })).toBeVisible();
+      await expect(page.getByText(text, { exact: true })).toBeHidden();
+      await page.getByTestId("comparison-retention").focus();
+      await expect(page.getByRole("tooltip")).toHaveText(text);
     });
   });
 }

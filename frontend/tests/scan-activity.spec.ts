@@ -67,7 +67,7 @@ test("the task list says that it scans and shows what the scanner reports on hov
   // The label stays one short word; the found count beside it grows.
   await expect(label).toHaveText("扫描中");
   await expect(
-    page.getByRole("columnheader", { name: "已迁移 / 已发现" }),
+    page.getByRole("columnheader", { name: "已处理 / 已发现" }),
   ).toBeVisible();
   await label.hover();
   await expect(tip).toContainText("已检查 1,200 项");
@@ -123,7 +123,7 @@ test("task details explain what the scan is doing", async ({ page }) => {
   await expect(directory.getByRole("progressbar")).not.toHaveAttribute(
     "aria-valuenow",
   );
-  await expect(block).not.toContainText("没有新进展");
+  await expect(block).not.toContainText("无新进展");
   // Examining, with entries already found or gone, a slow source call and a
   // wait for the local limit; no idle line while a wait is shown.
   state.task = {
@@ -152,19 +152,19 @@ test("task details explain what the scan is doing", async ({ page }) => {
     "1",
   );
   for (const line of [
-    "其中 3 项此前已发现，未再次检查",
+    "此前已发现 3 项，未重复检查",
     "1 项在检查前已被删除，已跳过",
     "平均查询耗时23 毫秒",
-    "源存储已有 6 秒 未响应",
-    "正在等待本节点的本地文件操作限制",
+    "源端请求已等待 6 秒",
+    "本地文件操作已达限速",
   ])
     await expect(block).toContainText(line);
-  await expect(block).not.toContainText("没有新进展");
+  await expect(block).not.toContainText("无新进展");
   state.task = {
     ...state.task,
     scanActivity: reading({ idleMillis: 40000, state: "STALE" }),
   };
-  await expect(block).toContainText("已有 40 秒 没有新进展");
+  await expect(block).toContainText("40 秒内无新进展");
   await expect(block.getByTestId("scan-progress-as-of")).toContainText("截至");
   // A large directory is examined while it is still being read.
   state.task = {
@@ -184,6 +184,20 @@ test("task details explain what the scan is doing", async ({ page }) => {
   await expect(directory).toContainText(
     "边读边检查：已读取 5,000，已检查 3,998，用时 1 分 1 秒",
   );
+  // An older Master may omit the directory counter. Its absence is not 0.
+  state.task = {
+    ...state.task,
+    scanActivity: reading({ mode: "STREAMING", examined: 0, alreadyFound: 3 }),
+  };
+  await expect(directory).toContainText("正在读取名称，已读取 86,980 个");
+  await expect(directory).not.toContainText("已检查");
+  await expect(block).toContainText("已检查条目0");
+  await expect(block).toContainText("此前已发现 3 项，未重复检查");
+  state.task = {
+    ...state.task,
+    scanActivity: reading({ examined: undefined }),
+  };
+  await expect(block).toContainText("已检查条目—");
   state.task = { ...state.task, scanActivity: { state: "UNSUPPORTED" } };
   await expect(block).toHaveText(
     "扫描进度扫描节点版本较旧，不提供实时扫描进度",
@@ -330,9 +344,7 @@ test.describe("in English", () => {
     await expect(directory).toContainText("Current directory");
     await expect(directory).toContainText("Source directory");
     await expect(directory).toContainText("Reading names: 1 read");
-    await expect(block).toContainText(
-      "Already found and not examined again: 1",
-    );
+    await expect(block).toContainText("Skipped 1 entry found earlier");
     await expect(block).toContainText(
       "Deleted before examination and skipped: 1",
     );

@@ -32,7 +32,9 @@ test("the endpoint is checked in the form and automatic addressing says what it 
     "默认（Signature V4）",
   );
   const help = dialog.getByTestId("addressing-help");
+  await expect(help).toHaveCount(0);
   await endpoint.fill("host.docker.internal:18333");
+  await expect(help).toHaveCount(0);
   await expect(
     dialog.getByText(
       "Endpoint 需以 http:// 或 https:// 开头，且只包含主机和可选端口，例如 https://s3.example.com 或 http://10.0.0.5:9000",
@@ -54,10 +56,17 @@ test("the endpoint is checked in the form and automatic addressing says what it 
     ["https://s3.amazonaws.com", "Virtual-hosted"],
   ]) {
     await endpoint.fill(value);
-    await expect(help).toContainText(`自动寻址：此 Endpoint 将使用 ${style}。`);
+    await expect(help).toHaveText(`自动寻址将使用 ${style}。`);
   }
+  const rules = dialog.getByText("寻址规则", { exact: true });
+  const detail = dialog.getByText(/Endpoint 带端口/);
+  await expect(detail).toBeHidden();
+  await rules.click();
+  await expect(detail).toBeVisible();
   await select(page, "寻址方式", "Virtual-hosted");
-  await expect(help).not.toContainText("此 Endpoint 将使用");
+  await expect(help).toHaveCount(0);
+  await expect(rules).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
 });
 
 test("a failed check shows the short cause, the original error on request and switches to path-style", async ({

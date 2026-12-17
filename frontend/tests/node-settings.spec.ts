@@ -242,13 +242,10 @@ test("a concurrency the node refuses keeps the editor open with the reason", asy
   expect(state.writes).toHaveLength(1);
 });
 
-const scanHelp =
-  "同时运行的扫描数，1–16，默认 2。每个对象存储扫描同一时间有一个 LIST 请求在途，所有扫描共用节点的 LIST 上限；每个清单扫描最多同时发出 16 个 HEAD，受节点的 HEAD 上限约束；每个本地目录扫描最多同时查询 32 个条目，源端为 NFS 时调高会挤占传输所需的连接。";
-const scanLowering =
-  "调低后，正在运行的扫描不会中断；运行中的扫描数少于新上限后，才会开始新的扫描。";
-const scanFixed = "此节点的 Agent 版本较旧，扫描并发固定为 2；升级后才能修改。";
-const scanOverLimit =
-  "正在运行的扫描多于新上限；它们陆续结束后，按新上限开始新的扫描。";
+const scanHelp = "扫描并发 1–16，默认 2。使用 NFS 时，调高并发可能拖慢传输。";
+const scanLowering = "正在运行的扫描会继续，低于新上限后才启动新扫描。";
+const scanFixed = "当前 Agent 的扫描并发固定为 2，升级后可修改。";
+const scanOverLimit = "扫描数已超过新上限，降至上限以下后再启动新扫描。";
 
 /** One Agent whose scan concurrency the console may edit when protocol is set. */
 async function scanFixture(
@@ -332,6 +329,13 @@ test("scan concurrency is saved on its own and explains lowering", async ({
   await expect(field).toHaveValue("2");
   await expect(field).toBeEditable();
   await expect(dialog.getByText(scanHelp, { exact: true })).toBeVisible();
+  const summary = dialog.getByText("扫描资源占用", { exact: true });
+  const detail = dialog.getByText(/16 个清单 HEAD 请求/);
+  await expect(detail).toBeHidden();
+  await summary.press("Enter");
+  await expect(detail).toBeVisible();
+  await summary.press("Space");
+  await expect(detail).toBeHidden();
   await expect(dialog.getByText(scanFixed, { exact: true })).toHaveCount(0);
   await field.fill("6");
   await expect(dialog.getByText(scanLowering, { exact: true })).toHaveCount(0);
@@ -450,14 +454,14 @@ test.describe("scan concurrency in English", () => {
     await expect(field).toHaveValue("4");
     await expect(
       dialog.getByText(
-        "Scans that can run at once, 1–16, default 2. Each object storage scan keeps one LIST request in flight, and all scans share the node's LIST limit; each file-list scan keeps up to 16 HEAD requests in flight within the node's HEAD limit; each local directory scan keeps up to 32 entry lookups in flight, so on an NFS source a higher value takes connections that transfers need.",
+        "Run 1–16 scans at once (default 2). More scans can slow down transfers on NFS.",
         { exact: true },
       ),
     ).toBeVisible();
     await field.fill("3");
     await expect(
       dialog.getByText(
-        "Lowering it does not interrupt running scans; new scans start only once fewer scans than the new limit are running.",
+        "Active scans continue. New scans start once the active count falls below the new limit.",
         { exact: true },
       ),
     ).toBeVisible();
@@ -481,7 +485,7 @@ test.describe("scan concurrency in Japanese", () => {
     await page.goto("/nodes");
     await expect(
       page.getByText(
-        "新しい上限を超える数のスキャンが実行中です。これらが終わるにつれ、新しい上限に従ってスキャンを開始します。",
+        "実行中のスキャン数が新しい上限を超えています。上限を下回ると次のスキャンを開始します。",
         { exact: true },
       ),
     ).toBeVisible();
@@ -497,7 +501,7 @@ test.describe("scan concurrency in Japanese", () => {
     ).not.toBeEditable();
     await expect(
       dialog.getByText(
-        "このノードの Agent はバージョンが古く、スキャン並列数は 2 に固定されています。変更するにはアップグレードしてください。",
+        "この Agent のスキャン並列数は 2 に固定されています。変更するにはアップグレードしてください。",
         { exact: true },
       ),
     ).toBeVisible();

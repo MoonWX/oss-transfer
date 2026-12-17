@@ -32,12 +32,15 @@ import {
   TableHead,
   TableRow,
   Typography,
+  IconButton,
+  Tooltip,
 } from "@mui/material";
 import {
   ChevronLeftRounded,
   ChevronRightRounded,
   DeleteOutlineRounded,
   FileDownloadOutlined,
+  InfoOutlined,
   PlayArrowRounded,
   RefreshRounded,
   StopCircleOutlined,
@@ -696,7 +699,21 @@ function ComparisonHistory({
             <Typography variant="h6" component="h2">
               {t("比对历史")}
             </Typography>
-            {history && (
+            <Tooltip
+              title={t(
+                "比对结果保存在执行节点上，默认最多保留 30 天；每个节点的比对结果默认最多占用 2 GiB，且最多保留 500 个比对，超出任一限制时先删除最早结束的比对。",
+              )}
+            >
+              <IconButton
+                size="small"
+                aria-label={t("比对结果保留规则")}
+                data-testid="comparison-retention"
+                sx={{ mx: -1 }}
+              >
+                <InfoOutlined sx={{ fontSize: 17 }} />
+              </IconButton>
+            </Tooltip>
+            {history && items.length > 0 && (
               <Chip
                 size="small"
                 label={formatNumber(items.length)}
@@ -939,16 +956,6 @@ function ComparisonHistory({
           </>
         )}
       </Paper>
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        component="p"
-        sx={{ mt: 1.5, px: 0.5 }}
-      >
-        {t(
-          "比对结果保存在执行节点上，默认最多保留 30 天；每个节点的比对结果默认最多占用 2 GiB，且最多保留 500 个比对，超出任一限制时先删除最早结束的比对。",
-        )}
-      </Typography>
     </Box>
   );
 }

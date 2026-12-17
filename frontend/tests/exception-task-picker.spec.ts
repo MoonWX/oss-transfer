@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApi } from "./fixtures";
+import { advanceUntilVisible, installPausedClock } from "./clock";
 
 async function mockTaskCatalog(page: Page, count: number) {
   await page.route("**/api/master/exceptions/tasks?**", (route) =>
@@ -105,3 +106,43 @@ for (const mode of ["light", "dark"] as const) {
     expect(await selectedCaptionContrast(page)).toBeGreaterThanOrEqual(4.5);
   });
 }
+
+test("a worker refresh preserves the highlighted task until Enter", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await installPausedClock(page);
+  await page.addInitScript(() =>
+    localStorage.setItem("oss-transfer-refresh-seconds", "1"),
+  );
+  await mockTaskCatalog(page, 4);
+  await page.goto("/exceptions?type=local&taskId=42");
+  const input = page.getByRole("combobox", { name: "所属任务", exact: true });
+  await advanceUntilVisible(page, input);
+  await expect(input).toHaveValue("42");
+  await input.click();
+  const current = page.getByRole("option", { name: /^任务 #42 / });
+  const next = page.getByRole("option", { name: /^任务 #43 / });
+  await page.clock.runFor(250);
+  await expect(current).toHaveClass(/Mui-focused/);
+  await page.keyboard.press("ArrowDown");
+  await expect(next).toHaveClass(/Mui-focused/);
+  const refreshed = page.waitForResponse((r) =>
+    r.url().endsWith("/api/master/worker-status"),
+  );
+  await page.clock.runFor(1000);
+  await refreshed;
+  await page.clock.runFor(50);
+  await expect(input).toHaveAttribute(
+    "aria-activedescendant",
+    (await next.getAttribute("id"))!,
+  );
+  const query = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).pathname ===
+      "/api/master/local-transfers/failures",
+  );
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("43");
+  expect(new URL((await query).url()).searchParams.get("taskId")).toBe("43");
+});

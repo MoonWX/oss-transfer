@@ -157,9 +157,7 @@ test("OSS creation opens its public task ID instead of any child ID", async ({
   );
   await configureOss(page);
   await page.getByRole("button", { name: "创建迁移任务", exact: true }).click();
-  await expect(
-    page.getByText(/任务自动执行，可在“迁移任务”中查看状态/),
-  ).toBeVisible();
+  await expect(page.getByText(/任务将自动执行。/)).toBeVisible();
   await page.getByRole("link", { name: "查看任务", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks\?taskId=8000$/);
   await expect(drawer(page)).toBeVisible();

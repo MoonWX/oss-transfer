@@ -12,7 +12,7 @@ import { RefreshRounded } from "@mui/icons-material";
 import { useApi } from "../lib/api";
 import { t, useI18n } from "../lib/i18n";
 import { unreportedNodeNames, type UnreportedNode } from "../lib/taskProgress";
-import { formatBytes } from "./Common";
+import { formatBytes, HelpDetails } from "./Common";
 
 type FileProgress = {
   childTaskId: string;
@@ -116,8 +116,9 @@ export default function LiveFileProgress({
   );
   if (data?.supported && !stale && !items.length) return null;
   // One child runs on one node, so its files share a basis.
-  const counted = items.some((item) => item.basis === "TARGET");
-  const older = items.some((item) => !item.basis);
+  const sourceNote = items.some((item) => item.basis !== "TARGET")
+    ? t("进度按源端读取量计算，目标端可能尚未写完。")
+    : undefined;
 
   return (
     <Box component="section" aria-label={t("文件进度")} sx={{ mb: 3 }}>
@@ -153,22 +154,24 @@ export default function LiveFileProgress({
                 : t("进度暂未更新")}
             </Alert>
           )}
-          {(counted || older) && (
+          {sourceNote ? (
             <Typography
               variant="caption"
               color="text.secondary"
               data-file-progress-basis
               sx={{ display: "block", mb: 0.5 }}
             >
-              {counted
-                ? t(
-                    "已传输为目标端已确认的字节，加上各请求本次尝试已交给网络的字节；请求失败时，该次尝试的字节会撤回。",
-                  )
-                : t(
-                    "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行",
-                  )}
+              {sourceNote}
             </Typography>
-          )}
+          ) : items.length > 0 ? (
+            <HelpDetails summary={t("进度说明")}>
+              <span data-file-progress-basis>
+                {t(
+                  "已发送但目标端尚未确认的数据也计入进度。请求失败后会扣除本次发送量。",
+                )}
+              </span>
+            </HelpDetails>
+          ) : null}
           {!data && !stale && (
             <LinearProgress aria-label={t("正在获取文件进度")} />
           )}
@@ -213,13 +216,9 @@ export default function LiveFileProgress({
               const hint = finalizing
                 ? item.basis === "TARGET"
                   ? t(
-                      "数据已全部被目标端接收，正在完成分片上传，或把文件同步到磁盘并发布",
+                      "目标端已接收全部数据，正在完成分片上传或将文件同步到磁盘并发布。",
                     )
-                  : !item.basis
-                    ? t(
-                        "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行",
-                      )
-                    : undefined
+                  : sourceNote
                 : undefined;
               return (
                 <Box

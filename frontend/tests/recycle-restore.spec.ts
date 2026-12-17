@@ -63,7 +63,7 @@ test("the recycle bin restores selected tasks to the task list", async ({
   await page.goto("/tools?tab=recycle");
   await expect(
     page.getByText(
-      "回收站保留已标记删除的任务，选择后可还原到任务列表。永久删除仅清理任务记录，无法恢复；不删除源端或目标端的数据对象。",
+      "永久删除仅清除任务记录，无法恢复。源端和目标端的数据会保留。",
     ),
   ).toBeVisible();
   const restore = page.getByRole("button", { name: "还原", exact: true });

@@ -919,7 +919,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   },
   "对象存储 → 对象存储": {
     en: "Object storage → Object storage",
-    ja: "オブジェクトストレージ → オブジェクトストレージ",
+    ja: "バケット → バケット",
   },
   跨存储桶或云平台迁移: {
     en: "Transfer between buckets or cloud providers",
@@ -1390,11 +1390,11 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     },
   跳过同名对象或文件: {
     en: "Skip existing objects or files",
-    ja: "既存のオブジェクトまたはファイルをスキップ",
+    ja: "同名の項目をスキップ",
   },
   覆盖同名对象或文件: {
     en: "Overwrite existing objects or files",
-    ja: "既存のオブジェクトまたはファイルを上書き",
+    ja: "同名の項目を上書き",
   },
   分段下载: {
     en: "Ranged download",
@@ -2213,10 +2213,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Storage connections",
     ja: "ストレージ接続",
   },
-  "管理对象存储的访问地址和凭证。": {
-    en: "Manage object storage endpoints and credentials.",
-    ja: "オブジェクトストレージの接続先と認証情報を管理します。",
-  },
+  筛选条件: { en: "Filters", ja: "フィルター" },
   管理存储连接: {
     en: "Manage connections",
     ja: "接続を管理",
@@ -3246,6 +3243,8 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     ja: "全 {count} 件のサブタスクを表示中",
   },
   全部: { en: "All", ja: "すべて" },
+  管理: { en: "Manage", ja: "管理" },
+  比对结果保留规则: { en: "Comparison retention", ja: "比較結果の保存期限" },
   传输趋势: { en: "Transfer trends", ja: "転送の推移" },
   传输速度: { en: "Speed", ja: "転送速度" },
   已迁移对象: { en: "Copied", ja: "転送済み" },

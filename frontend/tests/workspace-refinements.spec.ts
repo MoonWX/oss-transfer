@@ -160,9 +160,13 @@ test("stopped and ended tasks allow report export while active tasks issue no ti
     );
     await expect(button).toBeEnabled({ enabled: ended });
     if (!ended) {
-      await expect(
-        page.getByText("停止或结束后可导出报告。", { exact: true }),
-      ).toBeVisible();
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      const hint = button.locator("..");
+      await expect(hint).toHaveAttribute("tabindex", "0");
+      await hint.hover();
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "停止或结束后可导出报告。",
+      );
       await button.dispatchEvent("click");
     } else
       await expect(

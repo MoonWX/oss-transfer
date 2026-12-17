@@ -122,13 +122,22 @@ export function EndpointChoices<T extends string>({
   }[];
   onChange: (value: T) => void;
 }) {
+  const { locale } = useI18n();
   return (
     <Box
       role="group"
       aria-label={title}
       sx={{
         display: "grid",
-        gridTemplateColumns: "repeat(" + choices.length + ",minmax(0,1fr))",
+        containerType: "inline-size",
+        gridTemplateColumns:
+          locale !== "zh-CN" &&
+          choices.length === 3 &&
+          choices[0].name === tr("对象存储")
+            ? locale === "ja-JP"
+              ? "minmax(0,1.9fr) minmax(0,1fr) minmax(0,1fr)"
+              : "minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr)"
+            : "repeat(" + choices.length + ",minmax(0,1fr))",
         gap: 0.5,
         p: 0.5,
         borderRadius: radii.control,
@@ -152,6 +161,13 @@ export function EndpointChoices<T extends string>({
             px: { xs: 0.4, sm: 1 },
             py: 1,
             wordBreak: "normal",
+            whiteSpace: "normal",
+            overflowWrap: "anywhere",
+            "@container (max-width: 440px)": {
+              px: 0.4,
+              fontSize: 12,
+              "& svg": { display: "none" },
+            },
             gap: 0.85,
             lineHeight: 1.25,
             borderRadius: "12px",
@@ -176,7 +192,9 @@ export function EndpointChoices<T extends string>({
           }}
         >
           {icon}
-          {name}
+          <Box component="span" sx={{ minWidth: 0, textWrap: "balance" }}>
+            {name}
+          </Box>
         </Button>
       ))}
     </Box>

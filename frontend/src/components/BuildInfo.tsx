@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Box, Typography } from "@mui/material";
+import { Box, Tooltip, Typography } from "@mui/material";
 import { getLocale, t, useI18n } from "../lib/i18n";
 import { buildAge, buildLabel } from "../lib/buildAge";
 
@@ -35,9 +35,20 @@ export function BuildInfo() {
         fontSize: 11,
       }}
     >
-      <Box component="code" sx={{ whiteSpace: "nowrap" }}>
-        {buildLabel(version, commit)}
-      </Box>
+      <Tooltip title={commit} describeChild enterTouchDelay={0}>
+        <Box
+          component="code"
+          tabIndex={0}
+          sx={{
+            whiteSpace: "nowrap",
+            maxWidth: "100%",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {buildLabel(version, commit)}
+        </Box>
+      </Tooltip>
       <Box
         component="time"
         dateTime={builtAt}

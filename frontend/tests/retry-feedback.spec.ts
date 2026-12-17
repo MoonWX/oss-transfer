@@ -204,7 +204,7 @@ test("one exception task action stays locked across rows, navigation, and reload
     ).toBeEnabled();
     await result.getByRole("link", { name: "查看任务" }).click();
     await expect(page).toHaveURL(/\/tasks\?taskId=1$/);
-    const detail = page.locator(".MuiDrawer-paper");
+    const detail = page.getByRole("dialog");
     await expect(detail).toBeVisible();
     await expect(
       detail.getByRole("button", { name: /^(重试失败项|处理中…)$/ }),
@@ -406,8 +406,18 @@ test("a delayed 401 from recovery polling cannot clear a newer login", async ({
   await mockApi(page);
   await failures(page);
   const polling = gate();
-  let accepted = false,
-    pollStarted = false;
+  const pollStarted = gate();
+  let accepted = false;
+  // After the retry the items leave the failure list. Only the recovery
+  // poll should be held here. The visible-row request is cancelled by React
+  // whenever a new list snapshot replaces it.
+  await page.route("**/api/master/local-transfers/failures?**", (route) =>
+    accepted
+      ? route.fulfill({
+          json: { success: true, data: { items: [], total: 0 } },
+        })
+      : route.fallback(),
+  );
   await page.route("**/api/master/tasks/1", async (route) => {
     if (!accepted) {
       await route.fulfill({ json: { success: true, data: failedTask() } });
@@ -423,7 +433,7 @@ test("a delayed 401 from recovery polling cannot clear a newer login", async ({
       return;
     }
     expect(route.request().headers().authorization).toBe("Bearer test-token");
-    pollStarted = true;
+    pollStarted.release();
     await polling.promise;
     await route.fulfill({ status: 401, json: { message: "Session expired" } });
   });
@@ -432,12 +442,12 @@ test("a delayed 401 from recovery polling cannot clear a newer login", async ({
     return route.fulfill({ json: acceptedResult() });
   });
   try {
-    await page.goto("/exceptions?type=local&taskId=1");
+    await page.goto("/exceptions?type=local");
     await page
       .getByRole("button", { name: "重试失败项", exact: true })
       .first()
       .click();
-    await expect.poll(() => pollStarted).toBe(true);
+    await pollStarted.promise;
     await page.evaluate(() =>
       sessionStorage.setItem("oss-transfer-token", "new-login-token"),
     );
@@ -459,7 +469,7 @@ test("a delayed 401 from recovery polling cannot clear a newer login", async ({
     expect(
       await page.evaluate(() => sessionStorage.getItem("oss-transfer-token")),
     ).toBe("new-login-token");
-    await expect(page).toHaveURL(/\/exceptions\?type=local&taskId=1$/);
+    await expect(page).toHaveURL(/\/exceptions\?type=local$/);
   } finally {
     polling.release();
   }

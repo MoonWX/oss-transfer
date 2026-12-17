@@ -25,7 +25,9 @@ test("sets the local storage limits in bytes and operations per second", async (
   await page.getByRole("button", { name: "调整限速", exact: true }).click();
   await page.getByRole("combobox", { name: "限制类型" }).click();
   await page.getByRole("option", { name: "本地读写带宽" }).click();
-  await expect(page.getByText(/限制该节点访问本地目录/)).toBeVisible();
+  await expect(
+    page.getByText(/本地文件和挂载的 NAS 共用读写带宽上限/),
+  ).toBeVisible();
   await page.getByRole("spinbutton", { name: "带宽上限（Mbps）" }).fill("800");
   await page.getByRole("button", { name: "应用设置" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();

@@ -18,6 +18,13 @@ test("versions are shown as v<version> with the commit as detail", () => {
   expect(buildLabel("4.2.0", "33b320a")).toBe("v4.2.0 (33b320a)");
   expect(buildLabel("v4.2.0", "33b320a")).toBe("v4.2.0 (33b320a)");
   expect(buildLabel("", "33b320a")).toBe("33b320a");
+  expect(buildLabel("4.1.50", "e1cdebf905dcd34c03-dirty")).toBe(
+    "v4.1.50 (e1cdebf-dirty)",
+  );
+  expect(buildLabel("4.1.50", "abcdef1234")).toBe("v4.1.50 (abcdef1)");
+  expect(buildLabel("", "local-build-abcdef1234")).toBe(
+    "local-build-abcdef1234",
+  );
   expect(displayVersion("4.1.41")).toBe("v4.1.41");
   expect(displayVersion("v4.2.0-rc.1")).toBe("v4.2.0-rc.1");
   expect(displayVersion("")).toBe("");
@@ -387,10 +394,15 @@ test("the time filters name the server time zone", async ({ page }) => {
     route.fulfill({ json: { isMaster: true, timeZone: "CST (UTC+08:00)" } }),
   );
   await page.goto("/create");
-  await page.getByText("迁移选项").first().click();
-  await expect(
-    page.getByText("时间按服务端时区（CST (UTC+08:00)）解释。").first(),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "添加条件" }).click();
+  await page.getByRole("combobox", { name: "条件 1 · 范围" }).click();
+  await page.getByRole("option", { name: "修改时间", exact: true }).click();
+  const zone = page.getByText("CST (UTC+08:00)", { exact: true });
+  await expect(zone).toBeVisible();
+  await zone.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "时间按服务端时区（CST (UTC+08:00)）解释。",
+  );
 });
 
 test("container Agents get update commands and disabled updates explain why", async ({

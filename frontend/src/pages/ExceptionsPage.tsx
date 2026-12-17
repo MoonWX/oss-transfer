@@ -15,6 +15,7 @@ import {
 } from "../lib/exceptionRecords";
 import {
   useCallback,
+  useMemo,
   useEffect,
   useRef,
   useState,
@@ -238,12 +239,13 @@ export default function ExceptionsPage() {
     tr("与执行节点本地目录之间迁移失败的文件。"),
   ];
 
-  useI18n();
+  const { locale } = useI18n();
   const notify = useNotify();
   const [params] = useSearchParams();
   const linkedFilters = {
     ...initialFilters,
     task: normalizeTaskFilter(params.get("taskId") || "") ?? "",
+    direction: params.get("type") === "url" ? "URL_TO_OSS" : "",
   };
   const nodes = useWorkerStatus();
   const nodeLabel = useNodeLabels();
@@ -295,6 +297,7 @@ export default function ExceptionsPage() {
     const nextFilters = {
       ...initialFilters,
       task: normalizeTaskFilter(params.get("taskId") || "") ?? "",
+      direction: params.get("type") === "url" ? "URL_TO_OSS" : "",
     };
     setTab(params.get("type") === "local" ? 2 : 0);
     setDraft(nextFilters);
@@ -306,8 +309,12 @@ export default function ExceptionsPage() {
   // Phones show one column per record: the object with its reason, retry
   // result and task, and the actions.
   const narrow = useMediaQuery((theme) => theme.breakpoints.down("md"));
-  const catalogKey = JSON.stringify([mode, draft.task.trim(), catalogRevision]);
-  const taskOptions = catalog?.key === catalogKey ? catalog.items : [];
+  const catalogKey = JSON.stringify([
+    mode,
+    draft.task.trim(),
+    draft.direction,
+    catalogRevision,
+  ]);
   const taskSearch = draft.task.trim().replace(/^#/, "");
   const validTaskSearch =
     !draft.task.trim() ||
@@ -327,9 +334,8 @@ export default function ExceptionsPage() {
           search: taskSearch,
           limit: "100",
         });
-        // Failed objects lists only transfers between object storages;
-        // uploads and downloads have their own tab.
-        if (mode === "failed") params.set("direction", "OSS_TO_OSS");
+        if (mode === "failed")
+          params.set("direction", draft.direction || "OSS_TO_OSS");
         const response = await api<{
           data: { items: ExceptionTask[]; hasMore: boolean };
         }>(`/api/master/exceptions/tasks?${params}`, {
@@ -425,7 +431,9 @@ export default function ExceptionsPage() {
           } else {
             const body = {
               ...exceptionFilters(filters),
-              ...(mode === "failed" ? { direction: "OSS_TO_OSS" } : {}),
+              ...(mode === "failed"
+                ? { direction: filters.direction || "OSS_TO_OSS" }
+                : {}),
               ...(mode === "failed" && filters.resolution
                 ? { resolution: filters.resolution }
                 : {}),
@@ -589,17 +597,92 @@ export default function ExceptionsPage() {
             resultTaskIds.length === 1
           ? resultTaskIds[0]
           : undefined;
-  const applyTaskFilter = (value: string | null) => {
-    const task = normalizeTaskFilter(value ?? "");
-    if (task === null) {
-      notify(tr("任务 ID 必须是正整数。"), "error");
-      return;
-    }
-    setDraft((previous) => ({ ...previous, task }));
-    setFilters((previous) => ({ ...previous, task }));
-    setPage(0);
-    setSelected(null);
-  };
+  // Polling the worker list must not move keyboard focus back to the
+  // selected task between ArrowDown and Enter in the open autocomplete.
+  const taskSelector = useMemo(() => {
+    const taskOptions = catalog?.key === catalogKey ? catalog.items : [];
+    const applyTaskFilter = (value: string | null) => {
+      const task = normalizeTaskFilter(value ?? "");
+      if (task === null) {
+        notify(tr("任务 ID 必须是正整数。"), "error");
+        return;
+      }
+      setDraft((previous) => ({ ...previous, task }));
+      setFilters((previous) => ({ ...previous, task }));
+      setPage(0);
+      setSelected(null);
+    };
+
+    return (
+      <Autocomplete
+        freeSolo
+        forcePopupIcon
+        openOnFocus
+        // Short windows keep MUI's 40vh, so the list fits above or below.
+        slotProps={{ listbox: { sx: { maxHeight: "min(320px, 40vh)" } } }}
+        options={["", ...taskOptions.map((task) => String(task.taskIndex))]}
+        filterOptions={(options) => options}
+        value={filters.task || null}
+        inputValue={draft.task}
+        loading={catalogLoading}
+        loadingText={tr("正在读取任务")}
+        onOpen={() => setCatalogOpen(true)}
+        onClose={() => setCatalogOpen(false)}
+        onInputChange={(_, value, reason) => {
+          if (reason === "input")
+            setDraft((previous) => ({ ...previous, task: value }));
+        }}
+        onChange={(_, value) => applyTaskFilter(value)}
+        getOptionLabel={(value) => value}
+        renderOption={(props, id) => {
+          const { key, ...optionProps } = props;
+          const task = taskOptions.find(
+            (task) => String(task.taskIndex) === id,
+          );
+          const source = task?.sourceEndpoint?.localPath || task?.sourceBucket;
+          const destination =
+            task?.destinationEndpoint?.localPath || task?.destBucket;
+          const endpoints = `${source || "—"} → ${destination || "—"}`;
+          return (
+            <li key={key} {...optionProps}>
+              <Box sx={{ minWidth: 0, width: "100%", py: 0.25 }}>
+                <Typography variant="body2">
+                  {id ? tr("任务 #{id}", { id }) : tr("全部任务")}
+                </Typography>
+                {(source || destination) && (
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    noWrap
+                    title={endpoints}
+                    sx={{ display: "block" }}
+                  >
+                    {endpoints}
+                  </Typography>
+                )}
+              </Box>
+            </li>
+          );
+        }}
+        renderInput={(params) => (
+          <TextField
+            {...params}
+            label={tr("所属任务")}
+            placeholder={tr("搜索或输入任务 ID")}
+            size="small"
+          />
+        )}
+      />
+    );
+  }, [
+    catalog,
+    catalogKey,
+    catalogLoading,
+    filters.task,
+    draft.task,
+    locale,
+    notify,
+  ]);
   const visibleTasks = useVisibleRecoveryTasks(
     !result || actionTaskId === undefined ? [] : [actionTaskId],
     queryKey,
@@ -650,7 +733,9 @@ export default function ExceptionsPage() {
         body: {
           type: clearScope.mode,
           ...exceptionFilters(clearScope.filters),
-          ...(clearScope.mode === "failed" ? { direction: "OSS_TO_OSS" } : {}),
+          ...(clearScope.mode === "failed"
+            ? { direction: clearScope.filters.direction || "OSS_TO_OSS" }
+            : {}),
         },
       });
       if (
@@ -897,7 +982,6 @@ export default function ExceptionsPage() {
     <Stack spacing={3}>
       <PageHeader
         title={tr("异常记录")}
-        description={tr("查看异常及重试结果，导出记录。")}
         action={
           <Stack direction="row" spacing={1}>
             {mode !== "fallback" && (
@@ -993,68 +1077,7 @@ export default function ExceptionsPage() {
               gap: 2,
             }}
           >
-            <Autocomplete
-              freeSolo
-              forcePopupIcon
-              openOnFocus
-              // Short windows keep MUI's 40vh, so the list fits above or below.
-              slotProps={{ listbox: { sx: { maxHeight: "min(320px, 40vh)" } } }}
-              options={[
-                "",
-                ...taskOptions.map((task) => String(task.taskIndex)),
-              ]}
-              filterOptions={(options) => options}
-              value={filters.task || null}
-              inputValue={draft.task}
-              loading={catalogLoading}
-              loadingText={tr("正在读取任务")}
-              onOpen={() => setCatalogOpen(true)}
-              onClose={() => setCatalogOpen(false)}
-              onInputChange={(_, value, reason) => {
-                if (reason === "input") updateDraft("task", value);
-              }}
-              onChange={(_, value) => applyTaskFilter(value)}
-              getOptionLabel={(value) => value}
-              renderOption={(props, id) => {
-                const { key, ...optionProps } = props;
-                const task = taskOptions.find(
-                  (task) => String(task.taskIndex) === id,
-                );
-                const source =
-                  task?.sourceEndpoint?.localPath || task?.sourceBucket;
-                const destination =
-                  task?.destinationEndpoint?.localPath || task?.destBucket;
-                const endpoints = `${source || "—"} → ${destination || "—"}`;
-                return (
-                  <li key={key} {...optionProps}>
-                    <Box sx={{ minWidth: 0, width: "100%", py: 0.25 }}>
-                      <Typography variant="body2">
-                        {id ? tr("任务 #{id}", { id }) : tr("全部任务")}
-                      </Typography>
-                      {(source || destination) && (
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          noWrap
-                          title={endpoints}
-                          sx={{ display: "block" }}
-                        >
-                          {endpoints}
-                        </Typography>
-                      )}
-                    </Box>
-                  </li>
-                );
-              }}
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label={tr("所属任务")}
-                  placeholder={tr("搜索或输入任务 ID")}
-                  size="small"
-                />
-              )}
-            />
+            {taskSelector}
             <SelectField
               label={tr("执行节点")}
               size="small"
@@ -1091,6 +1114,17 @@ export default function ExceptionsPage() {
                   {tr("已解决（已恢复或已跳过）")}
                 </MenuItem>
                 <MenuItem value="">{tr("全部")}</MenuItem>
+              </SelectField>
+            )}
+            {mode === "failed" && (
+              <SelectField
+                label={tr("迁移方向")}
+                size="small"
+                value={draft.direction || "OSS_TO_OSS"}
+                onChange={(e) => updateDraft("direction", e.target.value)}
+              >
+                <MenuItem value="OSS_TO_OSS">OSS → OSS</MenuItem>
+                <MenuItem value="URL_TO_OSS">URL → OSS</MenuItem>
               </SelectField>
             )}
             {isLocal ? (

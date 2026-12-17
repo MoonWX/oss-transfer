@@ -85,17 +85,19 @@ export function PageHeader({
   title,
   description,
   action,
+  inlineAction = false,
 }: {
   title: string;
+  inlineAction?: boolean;
   description?: string;
   action?: ReactNode;
 }) {
   return (
     <Stack
-      direction={{ xs: "column", sm: "row" }}
+      direction={{ xs: inlineAction ? "row" : "column", sm: "row" }}
       justifyContent="space-between"
-      alignItems={{ xs: "stretch", sm: "center" }}
-      gap={2.5}
+      alignItems={{ xs: inlineAction ? "center" : "stretch", sm: "center" }}
+      gap={inlineAction ? 1 : 2.5}
       sx={{ mb: 3.5 }}
     >
       <Box>

@@ -699,10 +699,7 @@ export default function ToolsPage() {
   );
   return (
     <Stack spacing={3}>
-      <PageHeader
-        title={t("运维工具")}
-        description={t("比对存储桶或对象，管理回收站和软件更新。")}
-      />
+      <PageHeader title={t("运维工具")} />
       <Tabs
         value={tab}
         variant="scrollable"
@@ -739,9 +736,7 @@ export default function ToolsPage() {
       {tab === 1 && (
         <>
           <Alert severity="info">
-            {t(
-              "回收站保留已标记删除的任务，选择后可还原到任务列表。永久删除仅清理任务记录，无法恢复；不删除源端或目标端的数据对象。",
-            )}
+            {t("永久删除仅清除任务记录，无法恢复。源端和目标端的数据会保留。")}
           </Alert>
           {recycle.error && <Alert severity="error">{recycle.error}</Alert>}
           {cleanupPollError && (

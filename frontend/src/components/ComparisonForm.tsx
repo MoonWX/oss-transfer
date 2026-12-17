@@ -419,9 +419,7 @@ export function ComparisonForm({
         ]
           .filter(Boolean)
           .join(" · ")
-      : bound
-        ? t("比对并发数")
-        : t("并发数、对象筛选");
+      : "";
 
   async function start(event: FormEvent) {
     event.preventDefault();
@@ -618,9 +616,16 @@ export function ComparisonForm({
           {modeWarning(mode)}
         </Alert>
         {error && <Alert severity="error">{error}</Alert>}
-        <Stack direction="row" flexWrap="wrap" alignItems="center" gap={1.5}>
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          justifyContent="space-between"
+          alignItems="center"
+          gap={1}
+        >
           <Button
             size="small"
+            sx={{ px: 0.75 }}
             aria-expanded={expanded}
             aria-controls={expanded ? "compare-options" : undefined}
             onClick={() => setExpanded(!expanded)}
@@ -630,8 +635,15 @@ export function ComparisonForm({
           >
             {t("更多选项")}
           </Button>
-          {!expanded && (
-            <Typography variant="body2" color="text.secondary">
+          {!expanded && moreLabel && (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{
+                order: { xs: 3, sm: 0 },
+                width: { xs: "100%", sm: "auto" },
+              }}
+            >
               {moreLabel}
             </Typography>
           )}
@@ -640,7 +652,7 @@ export function ComparisonForm({
               type="submit"
               variant="contained"
               disabled={submitting || (local && !active)}
-              sx={{ ml: "auto" }}
+              sx={{ ml: "auto", px: { xs: 1.75, sm: 2.5 } }}
             >
               {t("开始比对")}
             </Button>

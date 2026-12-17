@@ -158,7 +158,10 @@ test.describe("locale changes preserve transfer input and API values", () => {
   }) => {
     const requests = await mockApi(page);
     await page.goto("/create");
-    await page.getByRole("button", { name: /^Local → Object storage/ }).click();
+    await page
+      .getByRole("group", { name: "Source", exact: true })
+      .getByRole("button", { name: /^Local path/ })
+      .click();
     await select(page, "Destination connection", "backup");
     await page
       .getByRole("combobox", { name: "Destination bucket", exact: true })

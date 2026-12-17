@@ -330,17 +330,14 @@ test("history caption counts the latest 50 records across all nodes", async ({
   await page.getByRole("tab", { name: "限速历史", exact: true }).click();
   // The Master merges the nodes' records and keeps the newest 50 in total.
   for (const [language, caption] of [
-    [
-      null,
-      "显示所有节点中最近的 50 条记录。自动降速与恢复改变运行上限，不覆盖已保存目标。旧记录未保存的调整前值和原因显示为未知。",
-    ],
+    [null, "所有节点最近 50 条记录。自动调速不改变已保存的目标值。"],
     [
       "English",
-      "Shows the latest 50 records across all nodes. Automatic reductions and recovery change the active limit, not the saved target. Missing values and reasons in older records are shown as unknown.",
+      "Last 50 changes across all nodes. Automatic adjustments keep the saved targets.",
     ],
     [
       "日本語",
-      "全ノードを合わせた最新 50 件を表示します。自動制限と回復は実行中の上限を変更し、保存済みの目標値は変更しません。旧レコードにない変更前の値と理由は不明と表示します。",
+      "全ノードの直近 50 件です。自動調整で保存済みの目標値は変わりません。",
     ],
   ] as const) {
     if (language) {

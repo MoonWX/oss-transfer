@@ -26,7 +26,7 @@ test("imported subtasks are not described as resuming from a marker, and a marke
   await select(page, "导入类型", "OSS 子任务恢复 / 导入");
   await expect(
     page.getByText(
-      "用于按 Key 范围导入 OSS 子任务。支持 startKey、endKey 和 workerNode，留空 workerNode 时由集群分配。每个子任务从 startKey 之后完整扫描其范围，不会从断点继续；目标端已存在的对象按冲突策略处理。",
+      "从 startKey 之后重新扫描指定范围，不从断点继续。已有对象按冲突策略处理。workerNode 留空时自动分配。",
       { exact: true },
     ),
   ).toBeVisible();
@@ -45,7 +45,7 @@ test("imported subtasks are not described as resuming from a marker, and a marke
       ]),
     );
   await expect(warning).toHaveText(
-    "第 2, 4 项设置了 marker，marker 不会被使用：这些子任务从 startKey 之后完整扫描各自的范围，不会从断点继续；目标端已存在的对象按冲突策略处理。",
+    "第 2, 4 项的 marker 将被忽略，扫描从 startKey 之后重新开始。",
   );
   // The import itself is unchanged: the rows are sent as they are.
   await page.getByRole("button", { name: "导入任务", exact: true }).click();

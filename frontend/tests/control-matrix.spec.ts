@@ -325,9 +325,14 @@ test("reversed and equal modification dates cannot create tasks, while a one-sid
   const requests = await mockApi(page);
   await fillOss(page);
   await page.getByRole("button", { name: /迁移选项/ }).click();
-  await page.getByLabel("修改时间晚于（可选）").fill("2026-09-23T10:00");
+  for (let n = 1; n <= 2; n++) {
+    await page.getByRole("button", { name: "添加条件" }).click();
+    await page.getByRole("combobox", { name: "条件 " + n + " · 范围" }).click();
+    await page.getByRole("option", { name: "修改时间", exact: true }).click();
+  }
+  await page.getByLabel("修改时间不早于").fill("2026-09-23T10:00");
   for (const before of ["2026-09-22T10:00", "2026-09-23T10:00"]) {
-    await page.getByLabel("修改时间早于（可选）").fill(before);
+    await page.getByLabel("修改时间早于").fill(before);
     await page
       .getByRole("button", { name: "创建迁移任务", exact: true })
       .click();
@@ -338,7 +343,7 @@ test("reversed and equal modification dates cannot create tasks, while a one-sid
       requests.filter((request) => request.path === "/api/master/add-buckets"),
     ).toHaveLength(0);
   }
-  await page.getByLabel("修改时间早于（可选）").fill("");
+  await page.getByRole("button", { name: "移除条件 2" }).click();
   await page.getByRole("button", { name: "创建迁移任务", exact: true }).click();
   await expect
     .poll(

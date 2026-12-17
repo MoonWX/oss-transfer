@@ -88,8 +88,20 @@ test("downloads to a local directory send rangedDownload only when it is turned 
   await configure(page, "OSS_TO_LOCAL");
   await expect(rangedSelect(page)).toContainText("自动（默认）");
   await expect(
-    page.getByText(/^自动适合绝大多数场景：128 MiB 及以上的对象/),
+    page.getByText("创建后不可更改。", { exact: true }),
   ).toBeVisible();
+  const hint = page.getByRole("img", { name: "分段下载说明" });
+  await expect(page.getByText(/自动模式并行下载 128 MiB/)).toHaveCount(0);
+  // A pointer can leave the icon as the accordion opens and scrolls.
+  await page
+    .locator(".MuiCollapse-entered")
+    .filter({ has: hint })
+    .first()
+    .waitFor();
+  await hint.scrollIntoViewIfNeeded();
+  await hint.hover();
+  await expect(page.getByRole("tooltip")).toContainText("128 MiB");
+  await expect(page.getByRole("tooltip")).toContainText("GET");
   await select(page, "分段下载", "停用");
   await expect(rangedSelect(page)).toContainText("停用");
   await expect(

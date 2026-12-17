@@ -13,6 +13,7 @@ import {
 import {
   AddRounded,
   FilterAltOutlined,
+  InfoOutlined,
   RemoveCircleOutlineRounded,
 } from "@mui/icons-material";
 import { t as tr, useI18n } from "../lib/i18n";
@@ -33,7 +34,7 @@ export function TransferCriteria({
   rows: Criterion[];
   onChange: (next: Criterion[]) => void;
 }) {
-  useI18n();
+  const { locale } = useI18n();
   const serverZone = useServerInfo().timeZone;
   const actionLabel = [tr("包含"), tr("排除"), tr("修改时间")];
   const dateCount = rows.filter((row) => row.action === "TIME").length;
@@ -59,24 +60,49 @@ export function TransferCriteria({
       sx={{ px: { xs: 2, md: 3 }, py: 2.25, minWidth: 0 }}
       data-testid="object-criteria"
     >
-      <Stack direction="row" alignItems="center" gap={1.25} flexWrap="wrap">
-        <FilterAltOutlined color="primary" fontSize="small" />
-        <Typography variant="subtitle1" fontWeight={600} sx={{ mr: "auto" }}>
-          {tr("对象筛选")}
-        </Typography>
-        <Tooltip
-          arrow
-          title={tr(
-            "相对源前缀匹配。包含条件满足任一条即可，命中排除条件则跳过。修改时间须同时满足。",
-          )}
+      <Stack
+        direction="row"
+        alignItems="center"
+        gap={0.75}
+        justifyContent="space-between"
+      >
+        <Stack
+          direction="row"
+          alignItems="center"
+          gap={0.5}
+          sx={{ minWidth: 0 }}
         >
-          <Typography tabIndex={0} variant="caption" color="text.secondary">
-            {tr("排除优先")}
+          <FilterAltOutlined
+            color="primary"
+            fontSize="small"
+            sx={{ display: { xs: "none", sm: "inline-block" } }}
+          />
+          <Typography
+            variant="subtitle1"
+            fontWeight={600}
+            sx={{ lineHeight: 1.35 }}
+          >
+            {locale === "ja-JP" ? tr("筛选条件") : tr("对象筛选")}
           </Typography>
-        </Tooltip>
+          <Tooltip
+            arrow
+            title={tr(
+              "相对源前缀匹配。包含条件满足任一条即可，命中排除条件则跳过。修改时间须同时满足。",
+            )}
+          >
+            <IconButton
+              aria-label={tr("排除优先")}
+              size="small"
+              sx={{ color: "text.secondary" }}
+            >
+              <InfoOutlined sx={{ fontSize: 17 }} />
+            </IconButton>
+          </Tooltip>
+        </Stack>
         <Button
           size="small"
           startIcon={<AddRounded />}
+          sx={{ flexShrink: 0, px: 0.75 }}
           onClick={add}
           disabled={pathsFull && dateCount >= 2}
         >

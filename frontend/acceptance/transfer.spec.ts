@@ -2,7 +2,6 @@ import { expect, test, type Page, type Request } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 
 function required(name: string) {
   const value = process.env[name];
@@ -18,66 +17,45 @@ async function select(page: Page, label: string, option: string) {
 async function observeCompletion(
   page: Page,
   origin: string,
-  creationId: string,
+  taskId: number,
   authorization: string,
 ) {
-  const deadline = performance.now() + 90_000;
-  let taskId: number | undefined;
-  async function read(path: string) {
-    const response = await page.request.get(new URL(path, origin).toString(), {
-      headers: { Authorization: authorization },
-      timeout: 10_000,
-      maxRedirects: 0,
-    });
-    if (!response.ok())
-      throw new Error(
-        `Completion observation failed: HTTP ${response.status()}`,
-      );
-    return response.json();
-  }
-  while (performance.now() < deadline) {
-    if (taskId === undefined) {
-      const result = await read(
-        `/api/master/task-creations/${encodeURIComponent(creationId)}`,
-      );
-      const creation = result.creation;
-      if (result.success !== true || creation?.id !== creationId)
-        throw new Error(
-          "Completion observation received an invalid creation record",
+  let completedAtUnixMs = 0;
+  await expect
+    .poll(
+      async () => {
+        const response = await page.request.get(
+          new URL(`/api/master/tasks/${taskId}`, origin).toString(),
+          { headers: { Authorization: authorization }, maxRedirects: 0 },
         );
-      if (creation.status === "FAILED")
-        throw new Error("OSS migration creation failed");
-      if (
-        Number.isSafeInteger(creation.publicTaskId) &&
-        creation.publicTaskId > 0
-      )
-        taskId = creation.publicTaskId;
-    }
-    if (taskId !== undefined) {
-      const snapshot = await read("/api/master/status?includeSubtasks=false");
-      if (!Array.isArray(snapshot.tasks))
-        throw new Error(
-          "Completion observation received an invalid task snapshot",
-        );
-      const task = snapshot.tasks.find(
-        (candidate: { taskIndex: number }) => candidate.taskIndex === taskId,
-      );
-      if (
-        ["FAILED", "PARTIAL_FAILED", "STOPPED", "STOPPING"].includes(
-          task?.status,
+        if (!response.ok())
+          throw new Error(`Task snapshot returned HTTP ${response.status()}`);
+        const { success, data: task } = await response.json();
+        if (!success || task?.taskIndex !== taskId)
+          throw new Error(
+            "Completion observation received an invalid task snapshot",
+          );
+        if (
+          ["FAILED", "PARTIAL_FAILED", "STOPPED", "STOPPING"].includes(
+            task.status,
+          )
         )
-      )
-        throw new Error(`OSS migration ended unexpectedly: ${task.status}`);
-      if (task?.status === "COMPLETED") {
-        const completedAtUnixMs = Date.now();
-        if (task.snapshotComplete === false || snapshot.partial === true)
-          throw new Error("Completed task snapshot is incomplete");
-        return { taskId, completedAtUnixMs };
-      }
-    }
-    await delay(250);
-  }
-  throw new Error("OSS migration did not complete within 90 seconds");
+          throw new Error(`OSS migration ended unexpectedly: ${task.status}`);
+        if (task.status === "COMPLETED") {
+          if (
+            task.partial ||
+            task.snapshotComplete === false ||
+            task.failedObjectCount !== 0
+          )
+            throw new Error("Completed task snapshot is incomplete");
+          completedAtUnixMs = Date.now();
+        }
+        return task.status;
+      },
+      { timeout: 90000 },
+    )
+    .toBe("COMPLETED");
+  return { taskId, completedAtUnixMs };
 }
 
 test("packaged console logs in and creates a real OSS migration", async ({
@@ -150,14 +128,17 @@ test("packaged console logs in and creates a real OSS migration", async ({
     .fill("8");
 
   await page.getByRole("combobox", { name: "执行节点", exact: true }).click();
+  // Labels may contain a display name and an observed IP shared by several
+  // Agents. Select by the same identity that is submitted to the Master.
   for (const worker of workers)
     await expect(
-      page.getByRole("option", { name: worker, exact: true }),
+      page.locator(`[role="option"][data-node-id="${worker}"]`),
     ).toBeEnabled();
   const options = page.getByRole("option");
   for (let index = 0, count = await options.count(); index < count; index++) {
     const option = options.nth(index);
-    const address = (await option.innerText()).trim().split(/\s/)[0];
+    const address = await option.getAttribute("data-node-id");
+    if (!address) throw new Error("Agent option is missing its identity");
     const selected = workers.includes(address);
     if ((await option.getAttribute("aria-selected")) !== String(selected))
       await option.click();
@@ -176,47 +157,31 @@ test("packaged console logs in and creates a real OSS migration", async ({
       const accepted = await response.json();
       expect(accepted.success).toBe(true);
       expect(accepted.addedCount).toBe(1);
-      expect(accepted.creationIds).toHaveLength(1);
-      const creationId: unknown = accepted.creationIds[0];
-      if (typeof creationId !== "string" || !creationId)
-        throw new Error("Creation did not return its record ID");
+      expect(accepted.partial).toBe(false);
+      expect(accepted.rejectedCount).toBe(0);
+      expect(accepted.taskIds).toHaveLength(1);
+      const taskId: number = accepted.taskIds[0];
+      if (!Number.isSafeInteger(taskId) || taskId <= 0)
+        throw new Error("Creation did not return a valid task ID");
       const authorization = (await response.request().allHeaders())
         .authorization;
       if (!authorization)
         throw new Error("Creation request was not authenticated");
-      return { creationId, authorization };
+      return { taskId, authorization };
     });
   // Start observing as soon as the creation response arrives, independently of UI checks.
-  const completed = submitted.then(({ creationId, authorization }) =>
-    observeCompletion(page, origin.toString(), creationId, authorization),
+  const completed = submitted.then(({ taskId, authorization }) =>
+    observeCompletion(page, origin.toString(), taskId, authorization),
   );
   const inspectCreatedTask = async () => {
     await page
       .getByRole("button", { name: "创建迁移任务", exact: true })
       .click();
-    const { creationId } = await submitted;
-    const created = page.waitForResponse(async (candidate) => {
-      if (
-        !candidate.ok() ||
-        new URL(candidate.url()).pathname !==
-          `/api/master/task-creations/${encodeURIComponent(creationId)}`
-      )
-        return false;
-      const data = await candidate.json();
-      return (
-        Number.isSafeInteger(data.creation?.publicTaskId) &&
-        data.creation.publicTaskId > 0
-      );
-    });
+    const { taskId } = await submitted;
     await page.getByRole("link", { name: "查看任务", exact: true }).click();
-    const creation = (await (await created).json()).creation;
-    expect(creation.id).toBe(creationId);
-    expect(creation.status).not.toBe("FAILED");
-    const taskId: number = creation.publicTaskId;
     await expect(page).toHaveURL(
       (url) =>
         url.pathname === "/tasks" &&
-        url.searchParams.get("creationId") === creationId &&
         url.searchParams.get("taskId") === String(taskId),
     );
     await expect(

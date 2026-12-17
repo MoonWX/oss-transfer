@@ -67,7 +67,10 @@ export default function RefreshControls({
               setRefreshSeconds(Number(event.target.value));
             }
           }}
-          sx={{ minWidth: 150 }}
+          sx={{
+            width: { xs: 132, sm: 150 },
+            "@media (max-width:360px)": { width: 115 },
+          }}
         >
           {REFRESH_PRESETS.map((value) => (
             <MenuItem key={value} value={value}>

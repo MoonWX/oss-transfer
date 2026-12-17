@@ -112,7 +112,7 @@ test("a denied abort is optional and a write prefix is checked where the task wr
   // The check adds a missing "/" as a migration adds its target prefix.
   await expect(
     dialog.getByText(
-      "前缀末尾没有“/”时自动补上，与迁移的“添加目标前缀”相同。",
+      "测试对象写入此前缀下的 .oss-transfer-permission-check/。前缀末尾自动补 /，例如 backup/。",
       { exact: false },
     ),
   ).toBeVisible();

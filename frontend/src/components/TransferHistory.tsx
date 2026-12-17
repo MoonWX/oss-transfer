@@ -102,7 +102,7 @@ function Trends({ points }: { points: TransferPoint[] }) {
             py: 0.5,
             lineHeight: 1.25,
             color: "text.secondary",
-            "&.Mui-selected": {
+            "&&.Mui-selected": {
               bgcolor: (theme) =>
                 alpha(
                   theme.palette.primary.main,

@@ -10,6 +10,7 @@ import shutil
 import struct
 import subprocess
 import tarfile
+import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -116,6 +117,42 @@ def verify_binary(path, operating_system, architecture):
         raise ValueError("Executable architecture differs from package platform: " + str(path))
 
 
+def verify_queue(cli, version):
+    """Verify the offline export from this platform package, including receiver assets."""
+    system, arch = version["Platform"].split("/")
+    if system not in ("linux", "darwin", "windows") or arch not in ("amd64", "arm64"):
+        return
+    with tempfile.TemporaryDirectory() as work:
+        dest = Path(work) / "queue"
+        subprocess.run([cli, "queue", "export", dest], check=True)
+        program = dest / ("oss-transfer-queue.exe" if system == "windows" else "oss-transfer-queue")
+        files = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
+        required = {"VERSION", "SHA256SUMS", program.name, "receiver/kafka-webhook.json",
+                    "receiver/README.md", "receiver/README.zh-CN.md", "receiver/haproxy.cfg"}
+        if system == "linux":
+            required.update({"oss-transfer-queue@.service", "receiver/oss-transfer-receiver@.service"})
+        if not required.issubset(files) or not any(name.startswith("examples/") for name in files):
+            raise ValueError("Missing files in offline queue export")
+        files.remove("SHA256SUMS")
+        for row in (dest / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            checksum, name = row.split(None, 1)
+            if name not in files or digest(dest / name) != checksum:
+                raise ValueError("Bad queue export checksum")
+            files.remove(name)
+        if files:
+            raise ValueError("Unverified queue export files")
+        identity = dict(row.split(": ", 1) for row in (dest / "VERSION").read_text(encoding="utf-8").splitlines())
+        if any(identity[k] != version[k] for k in ("Version", "Commit", "BuildTime", "Platform")):
+            raise ValueError("Queue version differs from platform package")
+        verify_binary(program, system, arch)
+        result = subprocess.check_output([program, "-version"], text=True).strip()
+        if result != "oss-transfer-queue {Version} ({Commit}) {BuildTime}".format(**version):
+            raise ValueError("Exported queue binary version differs from platform package")
+        token = subprocess.check_output([program, "receiver", "-generate-token"], text=True).strip()
+        subprocess.run([program, "receiver", "-config", dest / "receiver/kafka-webhook.json", "-check"],
+                       env=dict(os.environ, SOURCE_TOKEN=token), check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=[o + "/" + a for o, a in TARGETS.PLATFORMS])
@@ -154,6 +191,7 @@ def main():
     for member in names:
         verify_binary(directory / member, operating_system, architecture)
         (directory / member).chmod(0o755)
+    verify_queue(directory / names[2], version)
     values = {"QA_" + program.upper(): str(directory / member) for program, member in zip(("master", "agent", "cli"), names)}
     if args.external_s3_fixture:
         if os.environ.get("GITHUB_ENV"):

@@ -48,6 +48,7 @@ const cliHelp = `OSS Transfer CLI
   config set master URL|auto     保存其他 Master 或恢复自动识别
   config get language            查看语言设置
   config set language auto|zh|en|ja  保存语言，默认跟随系统
+  queue export <新目录>          离线导出队列程序、接收器示例和校验清单
 
 清单工具
   diff-objects <源清单目录> <有序目标清单> <输出目录>
@@ -568,6 +569,11 @@ import-inventory 读取本机目录中的 .incr 文件，每行一个 UTF-8 Key�
 连接中断后，保留原文件和参数，用输出的 --request-id 重试，不会重复创建已受理的任务。
 `
 
+const cliQueueHelp = `oss-transfer-cli queue export <新目录>
+从 Linux、macOS、Windows 的 amd64 或 arm64 平台包导出队列组件。
+目录必须不存在。导出不会启动服务或修改 Master 配置。
+`
+
 func helpFor(args []string) string {
 	if len(args) > 0 && args[0] == "help" {
 		args = args[1:]
@@ -576,6 +582,8 @@ func helpFor(args []string) string {
 		return cliHelp
 	}
 	switch strings.ToLower(args[0]) {
+	case "queue":
+		return cliQueueHelp
 	case "config":
 		return cliConfigHelp
 	case "task":

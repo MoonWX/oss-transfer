@@ -2,6 +2,8 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+source "$root/eventqueue/package.sh"
+export COPYFILE_DISABLE=1
 python3 scripts/sync-installer-source.py --check
 version="$(cat VERSION)"
 revision="$(git rev-parse HEAD)"
@@ -78,8 +80,18 @@ build_platform() {
       -o "$package/oss-transfer-$program$extension" "./cmd/oss-transfer-$program"
   done
   (
-    cd cli
-    CGO_ENABLED=0 GOOS="$target_os" GOARCH="$go_arch" GOARM="$go_arm" GOAMD64=v1 GOARM64=v8.0 GORISCV64=rva20u64 go build -trimpath \
+    # Older Masters accept exactly the three binaries and fixed metadata.
+    # Keep the queue in the offline CLI, with a separate embed tree per target.
+    local cli_dir="$root/cli" cli_tags=""
+    if queue_platform "$platform"; then
+      cli_dir="$stage/$name.cli"
+      mkdir "$cli_dir"
+      cp cli/*.go cli/go.mod cli/go.sum "$cli_dir/"
+      stage_queue "$cli_dir/queue" "$platform" "$version" "$short_revision" "$build_time"
+      cli_tags=bundledqueue
+    fi
+    cd "$cli_dir"
+    CGO_ENABLED=0 GOOS="$target_os" GOARCH="$go_arch" GOARM="$go_arm" GOAMD64=v1 GOARM64=v8.0 GORISCV64=rva20u64 go build -mod=readonly -buildvcs=false -tags "$cli_tags" -trimpath \
       -ldflags "-s -w -X main.version=$version -X main.branch=$branch -X main.commit=$short_revision -X main.buildTime=$build_time" \
       -o "$package/oss-transfer-cli$extension" .
   )
@@ -96,7 +108,7 @@ for name in ('README.md', 'README.zh-CN.md'):
     # Screenshots are not packaged; point images at the matching commit.
     text = re.sub(r'(\]\(|src=")(docs/images/[^)"]+)', lambda match: match[1] + raw + match[2],
                   path.read_text(encoding='utf-8'))
-    text = re.sub(r'\]\(((?:docs|deploy|\.github)/[^)]+|docker-compose\.yml|\.env\.example)\)',
+    text = re.sub(r'\]\(((?:docs|deploy|eventqueue|scripts|\.github)/[^)]+|docker-compose\.yml|\.env\.example)\)',
                   lambda match: '](https://github.com/MoonWX/oss-transfer/blob/' + sys.argv[2] + '/' + match[1] + ')',
                   text)
     path.write_text(text, encoding='utf-8')

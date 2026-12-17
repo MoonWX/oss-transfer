@@ -151,6 +151,9 @@ func runCLI(args []string, input io.Reader, output, errors io.Writer) int {
 	if options.args[0] == "config" {
 		return runCLIConfig(options, output, errors)
 	}
+	if options.args[0] == "queue" {
+		return runQueueExport(options, output, errors, queueFiles)
+	}
 	normalized, err := normalizeCLICommand(options.args)
 	if err != nil {
 		fmt.Fprintln(errors, cliText(errors, "错误:"), localizedCLIError(language, err))

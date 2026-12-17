@@ -15,6 +15,13 @@ func helpForLocale(args []string, locale cliLocale) string {
 }
 
 var cliHelpTranslations = map[string][2]string{
+	cliQueueHelp: {`oss-transfer-cli queue export <new-directory>
+Export the queue component from a Linux, macOS or Windows amd64 or arm64 package.
+Choose a new directory. Export leaves services and Master settings unchanged.
+`, `oss-transfer-cli queue export <新規ディレクトリ>
+Linux、macOS、Windows の amd64 または arm64 パッケージからキューを展開します。
+未作成のディレクトリを指定してください。サービスの起動や Master の設定変更は行いません。
+`},
 	cliTaskNodesHelp: {`Change task execution nodes
 Usage:
   oss-transfer-cli task nodes <ID>
@@ -221,6 +228,7 @@ Local preferences
   config set master URL|auto      Save another Master or use automatic discovery
   config get language             Show the saved language
   config set language auto|zh|en|ja  Save a language; default: system locale
+  queue export <new-directory>    Export the queue binary, receiver examples and checksums offline
 
 Inventory tools
   diff-objects <source-dir> <sorted-target-manifest> <output-dir>
@@ -300,6 +308,7 @@ Help groups: task, task create, task import, node, agent, storage, limit, except
   config set master URL|auto      接続先を保存、または自動検出に戻す
   config get language             保存した言語を表示
   config set language auto|zh|en|ja  言語を保存（既定はシステム言語）
+  queue export <新規ディレクトリ> キュー本体、受信設定の例とチェックサムをオフラインで展開
 
 マニフェスト
   diff-objects <転送元ディレクトリ> <ソート済み転送先マニフェスト> <出力ディレクトリ>

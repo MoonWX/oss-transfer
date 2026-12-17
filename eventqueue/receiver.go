@@ -217,24 +217,33 @@ func (h *receiverHealth) watch(ctx context.Context) {
 	}
 }
 
-func (h *receiverHealth) handle(w http.ResponseWriter, r *http.Request) bool {
+func (h *receiverHealth) ready() bool {
 	h.mu.Lock()
 	draining, until := h.draining, h.until
 	h.mu.Unlock()
+	now := time.Now()
+	return !draining && now.Before(until) && h.ingress.validAt(now)
+}
+
+func (h *receiverHealth) handle(w http.ResponseWriter, r *http.Request) bool {
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.RawQuery == "" && !r.URL.ForceQuery {
 		switch r.URL.EscapedPath() {
 		case "/healthz":
 			w.WriteHeader(http.StatusOK)
 			return true
 		case "/readyz":
-			now := time.Now()
-			if !draining && now.Before(until) && h.ingress.validAt(now) {
+			if h.ready() {
 				w.WriteHeader(http.StatusOK)
-				return true
+			} else {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusServiceUnavailable)
 			}
-			draining = true
+			return true
 		}
 	}
+	h.mu.Lock()
+	draining := h.draining
+	h.mu.Unlock()
 	if draining {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusServiceUnavailable)

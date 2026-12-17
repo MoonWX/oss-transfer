@@ -210,6 +210,60 @@ func TestReceiverKafkaReadyChecksEveryPartition(t *testing.T) {
 	}
 }
 
+func TestReceiverKafkaFailoverBeforeNextHealthCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opened := 0
+		started := make(chan context.Context, 2)
+		late := make(chan struct{})
+		s := testService(nil)
+		s.driver.name = "kafka"
+		s.producer = newPublisher(driver{publish: func(context.Context) (*sender, error) {
+			opened++
+			first := opened == 1
+			return &sender{close: func() {}, sendMany: func(ctx context.Context, b [][]byte) error {
+				started <- ctx
+				if first {
+					<-late // Simulate an ambiguous, late broker confirmation.
+				}
+				return nil
+			}}, nil
+		}})
+		defer s.producer.close()
+		s.receiver = &receiverHealth{ingress: s.cfg.Ingress, probe: func(context.Context) error { return nil }}
+		s.commits = make(chan pendingWrite, cap(s.slots))
+		go s.commitLoop(ctx)
+		post := func() int {
+			return s.request("/events", input, "X-Oss-Transfer-Token", ingressSecret).Code
+		}
+		if post() != 503 || !s.receiver.refresh(ctx) {
+			t.Fatal("must wait for the first successful topic probe")
+		}
+		responses := make(chan int, 2)
+		go func() { responses <- post() }()
+		batch := <-started
+		go func() { responses <- post() }()
+		synctest.Wait()
+		if len(responses) != 0 {
+			t.Fatal("ack before the broker confirmed")
+		}
+		time.Sleep(kafkaReceiverAckTimeout)
+		synctest.Wait()
+		if len(responses) != 2 || <-responses != 503 || <-responses != 503 || batch.Err() == nil {
+			t.Fatal("in-flight and queued requests must both be retryable")
+		}
+		if s.receiver.ready() || post() != 503 || s.stats.published.Load() != 0 {
+			t.Fatal("failed replica continued accepting events")
+		}
+		close(late)
+		synctest.Wait()
+		if len(started) != 0 || !s.receiver.refresh(ctx) || post() != 200 || s.stats.published.Load() != 1 {
+			t.Fatal("expired queue entry replayed or replica failed to recover")
+		}
+	})
+}
+
 func TestReceiverMutualTLS(t *testing.T) {
 	source := httptest.NewTLSServer(http.NotFoundHandler())
 	defer source.Close()

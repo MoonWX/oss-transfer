@@ -1180,6 +1180,13 @@ func (r *Repository) Resumed(id int64, generation uint64) error {
 	})
 }
 
+// ReadyToFinish checks the durable scan and child results, including outstanding
+// ownership changes. FinishIfReady repeats this check in the write transaction.
+func (p Parent) ReadyToFinish() bool {
+	return p.Status == "RUNNING" && !p.FailoverPending() && (p.ScanComplete || p.Error != "") &&
+		p.DispatchedThrough == p.ScannedBatches && p.FinishedChildren == p.ChildCount
+}
+
 func (r *Repository) FinishIfReady(id int64, generation uint64) (bool, error) {
 	finished := false
 	err := r.store.Update(func(tx *state.Tx) error {
@@ -1190,7 +1197,7 @@ func (r *Repository) FinishIfReady(id int64, generation uint64) (bool, error) {
 		if p.Generation != generation {
 			return ErrGeneration
 		}
-		if p.Status != "RUNNING" || p.FailoverPending() || (!p.ScanComplete && p.Error == "") || p.DispatchedThrough != p.ScannedBatches || p.FinishedChildren != p.ChildCount {
+		if !p.ReadyToFinish() {
 			return errUnchanged
 		}
 		if p.Sync != nil && p.ScanComplete && p.Error == "" {

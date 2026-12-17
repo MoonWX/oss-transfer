@@ -12,10 +12,58 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/agenttransport"
 	"github.com/MoonWX/oss-transfer/internal/discovery"
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
+	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
+
+// The last observation committed, but the scheduler stopped before it could
+// finish the parent. Repeating scan_start must not be required for recovery.
+func TestTaskStepFinishesPersistedResultsWithoutAnotherScan(t *testing.T) {
+	f, p := progressMasterFixture(t, 1)
+	runtime := f.master.tasks
+	child := assignProgressChild(t, f, p, 1, []transferstore.Object{{Key: "one", Size: 7}})
+	if err := runtime.repo.ScanProgress(p.ID, p.Generation, 1, 7, 1, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if finished, err := runtime.repo.FinishIfReady(p.ID, p.Generation); err != nil || finished {
+		t.Fatal("unfinished child must keep parent running", err)
+	}
+	now := time.Now()
+	record := *child.Record
+	record.Status, record.UpdatedAt, record.FinishedAt = execution.Completed, now, &now
+	record.Counters.Succeeded, record.Counters.SucceededBytes = 1, 7
+	if err := runtime.repo.Observe(p.ID, p.Generation, 1, record); err != nil {
+		t.Fatal(err)
+	}
+	var scans atomic.Int64
+	serveProgressAgent(t, f, p.ScannerNode(), func(command agenttransport.Command) (any, error) {
+		switch command.Operation {
+		case "storage_apply":
+			var snapshot storageconfig.Snapshot
+			if err := json.Unmarshal(command.Payload, &snapshot); err != nil {
+				return nil, err
+			}
+			return map[string]any{"revision": snapshot.Revision}, nil
+		case "task_metrics":
+			return progressMetrics(p), nil
+		case "scan_start":
+			scans.Add(1)
+			return discovery.State{}, nil // the scanner lost its local state
+		default:
+			return map[string]any{}, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := runtime.step(ctx, p.ID)
+	got, readErr := runtime.repo.Get(p.ID)
+	if err != nil || readErr != nil || got.Status != "COMPLETED" || got.Counters != record.Counters || scans.Load() != 0 {
+		t.Fatalf("parent %s, counts %+v, extra scans %d, step %v, read %v", got.Status, got.Counters, scans.Load(), err, readErr)
+	}
+}
 
 func TestTaskStepAcknowledgesDurablePrefixWithFullDispatchQueue(t *testing.T) {
 	f, p := progressMasterFixture(t, 1)

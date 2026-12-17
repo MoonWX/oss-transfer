@@ -662,6 +662,13 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 		t.forgetPolicyDeliveries(p.ID)
 		return nil
 	}
+	// A previous step may have committed every child result but failed a
+	// subsequent RPC. Finalizing the recorded run needs no new Agent work.
+	// Continuous tasks still go through the transition to listening below.
+	if p.Sync == nil && p.ScanComplete && p.ReadyToFinish() {
+		_, err = t.repo.FinishIfReady(p.ID, p.Generation)
+		return err
+	}
 	// A listening task does not poll storage or Agents. The ordinary lease
 	// loop continues fencing ownership. Node changes still run immediately.
 	if t.idleSync(p) {

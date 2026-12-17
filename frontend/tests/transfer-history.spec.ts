@@ -34,6 +34,7 @@ async function arrange(
     points?: TransferPoint[];
     generation?: number;
     status?: string;
+    staleFirstRead?: boolean;
   } = {},
 ) {
   await mockApi(page);
@@ -50,18 +51,22 @@ async function arrange(
   await page.route("**/api/master/status", (r) =>
     r.fulfill({ json: { totalTasks: 1, tasks: [task] } }),
   );
-  await page.route("**/api/master/tasks/1048", (r) =>
-    r.fulfill({
+  let stale = opts.staleFirstRead;
+  await page.route("**/api/master/tasks/1048", (r) => {
+    const previous = stale;
+    stale = false;
+    return r.fulfill({
       json: {
         success: true,
         data: {
           ...task,
+          status: previous ? "RUNNING" : task.status,
           generation: opts.generation ?? 1,
-          transferHistory: opts.points ?? points,
+          transferHistory: previous ? points : (opts.points ?? points),
         },
       },
-    }),
-  );
+    });
+  });
   await Promise.all([
     page.waitForResponse(
       (r) => new URL(r.url()).pathname === "/api/master/tasks/1048",
@@ -70,6 +75,21 @@ async function arrange(
   ]);
   return page.getByTestId("transfer-history");
 }
+
+test("a stale last poll is reconciled even with automatic refresh off", async ({
+  page,
+}) => {
+  const chart = await arrange(page, {
+    status: "COMPLETED",
+    staleFirstRead: true,
+    points: [...points, { at: start + 4300, objects: 600 }],
+  });
+  await chart.getByRole("button", { name: "已迁移对象" }).click();
+  const graph = chart.getByRole("slider");
+  await expect(graph).toHaveAttribute("aria-valuemax", "5");
+  await graph.press("End");
+  await expect(chart.getByTestId("transfer-reading")).toContainText("600 个");
+});
 
 test("sampler holes and changes in byte accounting separate segments, zero stays visible", () => {
   const result = plotTransfer(

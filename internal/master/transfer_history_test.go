@@ -82,6 +82,35 @@ func TestTransferHistoryCountsGapsAndGenerations(t *testing.T) {
 		t.Fatal("old sample reused")
 	}
 }
+func TestTransferHistoryFinalCountBetweenSamples(t *testing.T) {
+	rt := new(taskRuntime)
+	p := task.Parent{ID: 1, Generation: 1, Status: "RUNNING"}
+	now := time.Unix(1700000000, 0)
+	p.Counters.Succeeded = 588
+	rt.recordTransfer(p, taskRateCache{generation: 1, observed: now, valid: true, total: 10})
+	end := now.Add(350 * time.Millisecond)
+	p.FinishedAt = &end
+	p.Counters.Succeeded = 600
+	for _, status := range []string{"COMPLETED", "STOPPED", "FAILED", "PARTIAL_FAILED"} {
+		p.Status = status
+		got := rt.transferHistory(p)
+		if len(got) != 2 || got[0].Objects != 588 || got[1].At != end.UnixMilli() || got[1].Objects != 600 || got[1].Speed != nil || got[1].Requests != nil {
+			t.Fatalf("%s final point = %+v", status, got)
+		}
+	}
+	end = now
+	if got := rt.transferHistory(p); len(got) != 1 || got[0].Objects != 600 || got[0].Speed == nil {
+		t.Fatalf("same millisecond = %+v", got)
+	}
+	if rt.history[p.ID].points[0].Objects != 588 {
+		t.Fatal("detail reads mutated the original sample")
+	}
+	end = now.Add(transferWindow + time.Second)
+	if got := rt.transferHistory(p); len(got) > 0 {
+		t.Fatalf("stale history = %+v", got)
+	}
+}
+
 func TestTransferHistoryBoundsAndConcurrentRead(t *testing.T) {
 	rt := new(taskRuntime)
 	p := task.Parent{ID: 1, Generation: 1}

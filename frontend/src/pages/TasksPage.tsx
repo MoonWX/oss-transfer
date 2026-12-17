@@ -2021,6 +2021,35 @@ export default function TasksPage({
     detailId !== undefined ? `/api/master/tasks/${detailId}` : null,
     detailFinished && !linkedTask.failedObjectCount ? 0 : refreshMs,
   );
+  // The last detail request may have started just before the status poll
+  // observed completion. Fetch the durable end point once before going idle.
+  const finishedRun = detailFinished
+    ? `${detailId}:${linkedTask.generation}:${linkedTask.status}`
+    : undefined;
+  const reconciledRun = useRef<string | undefined>(undefined);
+  const snapshot = detailSnapshot.data?.data;
+  const refreshDetail = detailSnapshot.refresh;
+  useEffect(() => {
+    if (!finishedRun) {
+      reconciledRun.current = undefined;
+      return;
+    }
+    if (!snapshot || reconciledRun.current === finishedRun) return;
+    reconciledRun.current = finishedRun;
+    if (
+      snapshot.status !== linkedTask?.status ||
+      (snapshot.generation != null &&
+        linkedTask?.generation != null &&
+        snapshot.generation !== linkedTask.generation)
+    )
+      void refreshDetail();
+  }, [
+    finishedRun,
+    snapshot,
+    linkedTask?.status,
+    linkedTask?.generation,
+    refreshDetail,
+  ]);
   useEffect(() => {
     const task = detailSnapshot.data?.data;
     if (task && !linkedTask)

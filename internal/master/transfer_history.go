@@ -97,12 +97,30 @@ func (t *taskRuntime) transferHistory(p task.Parent) []transferPoint {
 		return nil
 	}
 	// JSON encoding must never see slots being overwritten by the sampler.
-	since := s.last - transferWindow.Milliseconds()
-	out := make([]transferPoint, 0, len(s.points))
+	// Completion can overtake the next rate sample. Use the durable result
+	// at the actual finish time without manufacturing a final rate or
+	// extending the window each time the operator opens the drawer.
+	ended := task.Ended(p.Status) && p.FinishedAt != nil
+	last := s.last
+	if ended {
+		last = p.FinishedAt.UnixMilli()
+	}
+	since := last - transferWindow.Milliseconds()
+	out := make([]transferPoint, 0, len(s.points)+1)
 	for i := range s.points {
 		v := s.points[(s.start+i)%len(s.points)]
-		if v.At >= since {
+		if v.At >= since && v.At <= last {
 			out = append(out, v)
+		}
+	}
+	if n := len(out); ended && n > 0 {
+		if out[n-1].At == last {
+			out[n-1].Objects = p.Counters.Succeeded
+		} else {
+			if n == maxTransferPoints {
+				out = out[1:]
+			}
+			out = append(out, transferPoint{At: last, Objects: p.Counters.Succeeded})
 		}
 	}
 	return out

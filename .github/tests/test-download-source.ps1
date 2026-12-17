@@ -7,6 +7,7 @@ $tokens=$null; $parseErrors=$null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer,[ref]$tokens,[ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 $names = @('Resolve-InstallLanguage','Get-InstallText','Test-OlderRelease','Get-RecordedVersion','Get-MasterAccessUrl','Show-MasterAccess','Show-InstallationSummary','Show-InitialCredentials','Normalize-ReleaseVersion','Normalize-ReleaseUrl','Test-MasterPackageUrl','Test-ReleaseDownloadUrl','Invoke-SourceRequest','Get-PublicIPCountry','Get-SourceMetadata','Resolve-DownloadSource','Get-RegularZipEntry','Read-ZipEntryText','Get-ZipEntryHash','New-ArchiveManifest','Add-InstallerAsset','New-GitHubPackage','Test-LocalReleaseFile','Find-LocalPackageDirectory','New-LocalPackage','Fetch','Prepare-MasterPackages','Assert-BackupSpace','Maintain-Backups','Commit-Start','Write-UTF8','Assert-DirectoryPath','Assert-RegularFile','Read-PublishedMasterOrigin','Read-InstallationRoot','Resolve-LocalAgentRoot','Protect-File','Protect-Directory','Resolve-BackupDirectory','Prepare-BackupDirectory','New-TemporaryBackup','Remove-TemporaryBackup','Finish-TemporaryBackup')
+$names += 'Remove-InstalledFile'
 foreach ($definition in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names},$true)) {
     . ([ScriptBlock]::Create($definition.Extent.Text))
 }
@@ -55,7 +56,7 @@ function Invoke-AgentInstallFixture([string]$Scenario) {
 param($FixtureRoot,$Scenario)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-$Lang='zh'; $Role='agent'; $version='4.1.23'; $WithAgent=$false
+$Lang='zh'; $Role='agent'; $version='4.1.23'; $WithAgent=$false; $Uninstall=$false
 $RootDir=$FixtureRoot; $base=Join-Path $RootDir 'agent'
 $InstallDir=Join-Path $base 'bin'; $ConfigDir=Join-Path $base 'config'; $DataDir=Join-Path $base 'data'
 $BackupDir=Join-Path $base 'backups'; $work=Join-Path $FixtureRoot 'work'; $sourceWork=$null
@@ -68,6 +69,8 @@ $config=Join-Path $ConfigDir 'service.json'; $metadata=Join-Path $InstallDir 'in
 [IO.File]::WriteAllText($config,'{"dataDirectory":"retained"}'); [IO.File]::WriteAllText($metadata,'old-metadata')
 [IO.File]::WriteAllText($database,'old-identity|retained-task')
 $existing=-not $Scenario.StartsWith('adopt-'); $AdoptConfig=if($existing){''}else{$config}; $autoAdopt=-not $existing
+$retainedVersion=Join-Path $ConfigDir 'installed-version'
+if ($autoAdopt) { [IO.File]::WriteAllText($retainedVersion,$version) }
 $freshConfig=Join-Path $work 'fresh.json'; Copy-Item $config $freshConfig
 $ServiceName='FixtureAgent'; $service=$true; $hadBinary=$true; $hadCli=$true; $hadCliSidecars=$false; $hadDataCLIConnections=$false
 $cliChanged=$false; $changed=$false; $installationSucceeded=$false; $agentMaintenanceStarted=$false; $enrollmentAttempted=$false
@@ -131,6 +134,7 @@ Write-Output ([PSCustomObject]@{
     failure=$failure;events=@($script:events);database=[IO.File]::ReadAllText($database)
     binary=[IO.File]::ReadAllText($binary);config=[IO.File]::ReadAllText($config);cli=[IO.File]::ReadAllText($CliPath)
     tokenPresent=([bool]$env:TRANSFER_JOIN_TOKEN -or [bool]$env:OSS_TRANSFER_JOIN_TOKEN)
+    versionRetained=(Test-Path -LiteralPath $retainedVersion)
     backupPresent=($backup -and (Test-Path (Join-Path $backup 'database/agent.db')))
 } | ConvertTo-Json -Compress)
 '@
@@ -306,6 +310,7 @@ $script:logFile=$masterLog; $script:startupLogLines=1
         foreach ($scenario in @('existing-success','adopt-success')) {
             $result=Invoke-AgentInstallFixture $scenario
             Assert (-not $result.failure) "Join failed: $($result.failure)"
+            Assert (-not $result.versionRetained) 'Successful reinstall left a stale version marker.'
             Assert (($result.events -join ',') -eq 'stop,backup,enroll,start,success,finish') "Unexpected rejoin order: $($result.events)"
             Assert ($result.database -ceq 'new-identity|retained-task') 'Enrollment lost task data.'
         }
@@ -314,6 +319,7 @@ $script:logFile=$masterLog; $script:startupLogLines=1
         foreach ($scenario in @('existing-enroll-failure','adopt-enroll-failure','existing-ready-failure','adopt-ready-failure')) {
             $result=Invoke-AgentInstallFixture $scenario
             Assert ($result.failure -like 'fixture *') 'Enrollment/startup failure was hidden.'
+            if ($scenario.StartsWith('adopt-')) { Assert $result.versionRetained 'Failed reinstall lost the retained version guard.' }
             Assert (-not ($result.events -contains 'restore')) 'Rollback replaced a potentially accepted identity.'
             $identity=if($scenario -like '*enroll-failure'){'pending'}else{'new'}
             Assert ($result.database -ceq "$identity-identity|retained-task") 'Rollback lost enrollment state or task data.'

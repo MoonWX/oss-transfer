@@ -462,6 +462,10 @@ test("unknown task details have no actions and refresh the same requested ID wit
   page,
 }) => {
   await mockApi(page);
+  // The manual click must fetch the new task before any background poll can.
+  await page.addInitScript(() =>
+    localStorage.setItem("oss-transfer-refresh-seconds", "0"),
+  );
   let available = false;
   let reads = 0;
   await page.route("**/api/master/status", (route) => {

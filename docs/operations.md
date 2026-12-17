@@ -220,6 +220,8 @@ Regardless of which action you choose, completed objects are never transferred a
 
 Stopping a task (`task stop ID`) preserves every object that has already completed (succeeded or skipped). Objects that were being transferred at the moment of the stop are interrupted; the task resumes them from the beginning when it continues. A large object therefore re-transfers the bytes it had already sent. The stop confirmation shows the number of objects in flight and the bytes already transferred for them. A stopped task can be resumed at any time, including after a restart of the Master or the Agents.
 
+When an Agent has already sent a complete `PutObject` or `CompleteMultipartUpload` request, a manual stop allows up to four more seconds for the reply. Writes confirmed by the destination count as transferred. If the request times out or the connection drops, the destination may still finish the write later. After resuming, use [object comparison](#compare-objects) to verify those objects.
+
 From the task list you can resume or retry several tasks at once. When the selection includes both stopped and failed tasks, the button reads **Recover tasks** and performs both actions. `task recover-child ID-N` tells a node to resume one recoverable child task immediately.
 
 A retry reads the source again: an object that changed since the scan is copied in its current version.

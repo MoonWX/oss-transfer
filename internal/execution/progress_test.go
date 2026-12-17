@@ -555,7 +555,7 @@ func (s *causeStore) Write(ctx context.Context, _ string, _ io.Reader, _ transfe
 
 // An attempt ends with the reason it was cancelled for: a stop, a shutdown
 // and an interrupted lease may continue on this Agent; a task moved to another
-// Agent and a deleted task may not. Behaviour does not depend on it yet.
+// Agent and a deleted task may not. Explicit stops can wait for a final reply.
 func TestAttemptsEndWithTheirCause(t *testing.T) {
 	type trigger func(f *fixture, lease context.CancelCauseFunc) error
 	for _, tc := range []struct {
@@ -565,10 +565,10 @@ func TestAttemptsEndWithTheirCause(t *testing.T) {
 	}{
 		{"stop child", func(f *fixture, _ context.CancelCauseFunc) error {
 			return f.engine.Stop(bg, f.job.ChildID, 1)
-		}, transferstore.ErrInterrupted},
+		}, transferstore.ErrStopRequested},
 		{"stop task", func(f *fixture, _ context.CancelCauseFunc) error {
 			return f.engine.StopParent(bg, f.job.ParentID, 1)
-		}, transferstore.ErrInterrupted},
+		}, transferstore.ErrStopRequested},
 		{"resume fence", func(f *fixture, _ context.CancelCauseFunc) error {
 			return f.engine.ResumeParent(bg, f.job.ParentID, 2, false)
 		}, transferstore.ErrInterrupted},

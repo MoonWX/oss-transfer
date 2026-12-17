@@ -47,7 +47,7 @@ func (s3RequestReplay) HandleFinalize(ctx context.Context, in middleware.Finaliz
 	if err != nil {
 		return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("S3 request replay position: %w", err)
 	}
-	source := &s3ReplaySource{reader: stream, start: start, length: request.ContentLength}
+	source := &s3ReplaySource{ctx: ctx, reader: stream, start: start, length: request.ContentLength}
 	request.GetBody = source.body
 	// As with Smithy's original body, finish outstanding reads before the
 	// caller releases its buffer/file, even if the transport closes bodies
@@ -58,6 +58,7 @@ func (s3RequestReplay) HandleFinalize(ctx context.Context, in middleware.Finaliz
 
 type s3ReplaySource struct {
 	mu            sync.Mutex
+	ctx           context.Context
 	reader        io.ReaderAt
 	start, length int64
 	bodies        []*s3ReplayBody
@@ -69,6 +70,11 @@ func (s *s3ReplaySource) body() (io.ReadCloser, error) {
 	if s.reader == nil {
 		return nil, io.ErrClosedPipe
 	}
+	// The final request may still be awaiting a reply. Replaying it would
+	// start another write, which needs the original authority.
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
 	// ReadAt leaves the source cursor untouched. Each replay owns its own
 	// offset and uses the already-budgeted memory buffer or spool file.
 	body := &s3ReplayBody{reader: io.NewSectionReader(s.reader, s.start, s.length)}
@@ -78,6 +84,7 @@ func (s *s3ReplaySource) body() (io.ReadCloser, error) {
 
 func (s *s3ReplaySource) close() {
 	s.mu.Lock()
+	s.ctx = nil
 	s.reader = nil
 	bodies := s.bodies
 	s.bodies = nil

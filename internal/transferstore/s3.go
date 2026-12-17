@@ -162,7 +162,7 @@ func NewS3(config S3Config) (*S3, error) {
 			}
 		}
 		o.HTTPClient = &s3DiagnosticClient{next: o.HTTPClient, credentials: []string{config.AccessKey, config.SecretKey, config.SessionToken}}
-		o.APIOptions = append(o.APIOptions, addS3RequestReplay, addS3RetryCount)
+		o.APIOptions = append(o.APIOptions, addS3RequestReplay, addS3RetryCount, addS3PublicationGuard)
 		if config.Endpoint != "" {
 			o.BaseEndpoint = aws.String(config.Endpoint)
 		}

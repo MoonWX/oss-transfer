@@ -429,7 +429,7 @@ func (e *Engine) Stop(ctx context.Context, child string, generation uint64) erro
 	}
 	active := e.active[child]
 	if active != nil {
-		active.cancel(transferstore.ErrInterrupted)
+		active.cancel(transferstore.ErrStopRequested)
 	}
 	e.mu.Unlock()
 	if active != nil {
@@ -476,9 +476,11 @@ func (e *Engine) stopParent(ctx context.Context, parentID int64, generation uint
 	e.forgetHolds(parentID)
 	var pending []chan struct{}
 	var stopErr error
-	cause := transferstore.ErrInterrupted
+	cause := transferstore.ErrStopRequested
 	if deleted {
 		cause = transferstore.ErrTaskDeleted
+	} else if len(fenceOnly) > 0 && fenceOnly[0] {
+		cause = transferstore.ErrInterrupted
 	}
 	for child, a := range e.active {
 		if a.parentID == parentID {

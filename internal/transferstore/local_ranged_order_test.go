@@ -72,23 +72,26 @@ func TestLocalRangedWriteHoldsLaterChunksBehindTheGap(t *testing.T) {
 	data := randomPayload(29, size)
 	harness := newRangeHarness(t, data, 29)
 	gate := make(chan struct{})
-	var ahead sync.WaitGroup
-	ahead.Add(base - 1)
+	// The three later reads can all finish before the goroutine fetching
+	// offset zero has even opened its range. Observe both conditions.
+	var window sync.WaitGroup
+	window.Add(base)
 	harness.hook = func(ctx context.Context, offset, _ int64, _ int, reader io.ReadCloser) (io.ReadCloser, error) {
 		switch {
 		case offset == 0:
+			window.Done()
 			return &gatedRange{ReadCloser: reader, ctx: ctx, gate: gate}, nil
 		case offset < base*testRangePart:
-			return &gatedRange{ReadCloser: reader, ctx: ctx, gate: closedGate, eof: ahead.Done}, nil
+			return &gatedRange{ReadCloser: reader, ctx: ctx, gate: closedGate, eof: window.Done}, nil
 		}
 		return reader, nil
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.Write(context.Background(), "large.bin", unusedInput{t}, WriteOptions{Size: size, Ranges: harness.ranges})
+		_, err := s.Write(t.Context(), "large.bin", unusedInput{t}, WriteOptions{Size: size, Ranges: harness.ranges})
 		done <- err
 	}()
-	ahead.Wait()
+	window.Wait()
 	if sizes := tempFileSizes(t, root); len(sizes) != 1 || sizes[0] != 0 {
 		t.Fatalf("data written past the missing first chunk: %v", sizes)
 	}

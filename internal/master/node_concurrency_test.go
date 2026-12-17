@@ -13,6 +13,29 @@ func TestNodeConcurrencyAppliedImmediatelyAndPersists(t *testing.T) {
 	call := func(body any) (int, map[string]any) {
 		return request(t, f.http.Client(), "PUT", f.http.URL+"/api/master/nodes/"+a.address, f.admin, body)
 	}
+	// Enrollment alone marks a node online. Wait for a real round trip
+	// through its command channel before issuing a non-retried update.
+	assertReportedLimits := func(children, objects int) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			status, body := request(t, f.http.Client(), "GET", f.http.URL+"/api/master/worker-status", f.admin, nil)
+			if status != 200 {
+				t.Fatal(status, body)
+			}
+			workers, _ := body["workers"].(map[string]any)
+			worker, _ := workers[a.address].(map[string]any)
+			load, _ := worker["executionStatus"].(map[string]any)
+			if load != nil {
+				if load["maxConcurrentChildren"] != float64(children) || load["objectsPerChild"] != float64(objects) {
+					t.Fatal("status did not report applied settings", load)
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Agent never reported its status", body)
+			}
+		}
+	}
 	assertLimits := func(wantChildren, wantObjects int) {
 		t.Helper()
 		_, children := a.service.Engine.Concurrency()
@@ -28,6 +51,7 @@ func TestNodeConcurrencyAppliedImmediatelyAndPersists(t *testing.T) {
 			t.Fatal("changed another node")
 		}
 	}
+	assertReportedLimits(32, 4)
 	assertLimits(32, 4)
 	if _, saved := a.service.Nodes.SavedConcurrency(); saved {
 		t.Fatal("new node unexpectedly has saved concurrency overrides")
@@ -59,27 +83,7 @@ func TestNodeConcurrencyAppliedImmediatelyAndPersists(t *testing.T) {
 	a.close(t)
 	a.open(t)
 	assertLimits(3, 6)
-	// The reopened Agent reports again only after it reconnects; wait for its
-	// entry instead of assuming the reconnect has already happened.
-	var load map[string]any
-	for deadline := time.Now().Add(30 * time.Second); load == nil; {
-		status, body = request(t, f.http.Client(), "GET", f.http.URL+"/api/master/worker-status", f.admin, nil)
-		if status != 200 {
-			t.Fatal(status, body)
-		}
-		workers, _ := body["workers"].(map[string]any)
-		worker, _ := workers[a.address].(map[string]any)
-		load, _ = worker["executionStatus"].(map[string]any)
-		if load == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("reopened Agent never reported its status", body)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	if load["maxConcurrentChildren"] != float64(3) || load["objectsPerChild"] != float64(6) {
-		t.Fatal("status did not report applied settings", load)
-	}
+	assertReportedLimits(3, 6)
 	// The former default remains a valid saved choice after restart.
 	if status, body := call(map[string]any{"maxConcurrentChildren": 8, "objectsPerChild": 4}); status != 200 || body["success"] != true {
 		t.Fatal(status, body)

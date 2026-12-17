@@ -1,0 +1,149 @@
+// Command oss-transfer-queue runs independently of the Master. It can
+// accept notifications, deliver an existing queue, or do both.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+var (
+	version = "dev"
+	commit  = "unknown"
+	builtAt = "unknown"
+)
+
+type counters struct {
+	published, failed, delivered, retries, rejected, ignored atomic.Uint64
+}
+type service struct {
+	cfg                  config
+	driver               driver
+	producer, quarantine *publisher
+	http                 *http.Client
+	stats                counters
+	slots                chan struct{}
+	commits              chan pendingWrite
+}
+
+func (s *service) report() {
+	c := &s.stats
+	slog.Info("event totals", "published", c.published.Load(), "publishFailures", c.failed.Load(),
+		"delivered", c.delivered.Load(), "retries", c.retries.Load(), "quarantined", c.rejected.Load(), "ignored", c.ignored.Load())
+}
+
+func (s *service) run(parent context.Context) error {
+	ctx, cancel := context.WithCancel(parent)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+		s.producer.close()
+		s.quarantine.close()
+		s.http.CloseIdleConnections()
+		s.report()
+	}()
+	failed := make(chan error, 1)
+	if i := s.cfg.Ingress; i != nil {
+		listener, err := net.Listen("tcp", i.Listen)
+		if err != nil {
+			return errors.New("cannot bind ingress listener")
+		}
+		defer listener.Close()
+		if s.driver.groupCommits {
+			s.commits = make(chan pendingWrite, cap(s.slots))
+			workers.Go(func() { s.commitLoop(ctx) })
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(s.receive), ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
+			TLSConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+			BaseContext: func(net.Listener) context.Context { return ctx }}
+		workers.Go(func() {
+			var err error
+			if i.CertFile != "" {
+				err = srv.ServeTLS(listener, i.CertFile, i.KeyFile)
+			} else {
+				err = srv.Serve(listener)
+			}
+			if !errors.Is(err, http.ErrServerClosed) {
+				failed <- errors.New("ingress stopped")
+			}
+		})
+		defer func() {
+			stop, done := context.WithTimeout(context.Background(), 15*time.Second)
+			defer done()
+			if srv.Shutdown(stop) != nil {
+				_ = srv.Close()
+			}
+		}()
+	}
+	if s.cfg.Delivery != nil {
+		workers.Go(func() { s.relay(ctx) })
+	}
+	slog.Info("queue service started", "queue", s.driver.name, "ingress", s.cfg.Ingress != nil, "delivery", s.cfg.Delivery != nil, "quarantine", s.quarantine != nil)
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-failed:
+			return err
+		case <-tick.C:
+			s.report()
+		}
+	}
+}
+
+func execute() error {
+	path := flag.String("config", "", "Queue service JSON file")
+	check := flag.Bool("check", false, "Validate local settings and required environment references offline")
+	showVersion := flag.Bool("version", false, "Print build information")
+	flag.Parse()
+	if *showVersion {
+		fmt.Printf("oss-transfer-queue %s (%s) %s\n", version, commit, builtAt)
+		return nil
+	}
+	if flag.NArg() != 0 || *path == "" {
+		return errors.New("usage: oss-transfer-queue -config FILE [-check]")
+	}
+	raw, err := readLimited(*path)
+	if err != nil {
+		return errors.New("cannot read configuration (maximum 64 KiB)")
+	}
+	svc, err := configure(raw)
+	if err != nil {
+		return err
+	}
+	if i := svc.cfg.Ingress; i != nil && i.CertFile != "" {
+		if _, err := tls.LoadX509KeyPair(i.CertFile, i.KeyFile); err != nil {
+			return errors.New("invalid ingress TLS key pair")
+		}
+	}
+	if *check {
+		fmt.Println("Local queue configuration OK")
+		return nil
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return svc.run(ctx)
+}
+
+func main() {
+	if err := execute(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

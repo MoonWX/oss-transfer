@@ -1,0 +1,21 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "redis",
+    "url": "rediss://mq.example.com:6379",
+    "username": "transfer",
+    "passwordEnv": "QUEUE_PASSWORD",
+    "stream": "oss-events",
+    "group": "transfer",
+    "consumer": "relay-1"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

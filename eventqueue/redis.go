@@ -1,0 +1,169 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func init() { drivers["redis"] = redisDriver }
+
+type redisSettings struct {
+	options
+	URL            string `json:"url"`
+	Username       string `json:"username"`
+	PasswordEnv    string `json:"passwordEnv"`
+	Stream         string `json:"stream"`
+	Group          string `json:"group"`
+	Consumer       string `json:"consumer"`
+	Field          string `json:"field"`
+	DeleteAfterAck bool   `json:"deleteAfterAck,omitempty"`
+}
+
+func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
+	var o redisSettings
+	if !strict(raw, &o) || o.Stream == "" || read && (o.Group == "" || o.Consumer == "") {
+		return driver{}, errSettings
+	}
+	u, err := endpoint(o.URL, "rediss", "redis")
+	if err != nil || u.Path != "" || u.Port() == "" {
+		return driver{}, errSettings
+	}
+	pass, err := secret(o.PasswordEnv)
+	if err != nil || o.Username != "" && pass == "" {
+		return driver{}, errSettings
+	}
+	if o.Field == "" {
+		o.Field = "body"
+	}
+	client := func() *redis.Client {
+		opts := &redis.Options{Addr: u.Host, Username: o.Username, Password: pass, ContextTimeoutEnabled: true, MaxRetries: -1, DialTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 5 * time.Second}
+		if u.Scheme == "rediss" {
+			opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}
+		}
+		return redis.NewClient(opts)
+	}
+	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true,
+		publish: func(ctx context.Context) (*sender, error) {
+			c := client()
+			// Fail before XADD on a server without AOF or WAITAOF support.
+			counts, err := c.WaitAOF(ctx, 1, 0, time.Second).Result()
+			if err != nil || len(counts) < 1 || counts[0] != 1 {
+				_ = c.Close()
+				return nil, errUnconfirmed
+			}
+			return &sender{close: func() { _ = c.Close() }, sendMany: func(ctx context.Context, records [][]byte) error {
+				// A non-transactional pipeline pins all XADDs and their WAITAOF
+				// to one connection. A write error fails the entire group.
+				// Never trim the stream on publish: that can remove pending payloads.
+				p := c.Pipeline()
+				ids := make([]*redis.StringCmd, 0, len(records))
+				for _, b := range records {
+					ids = append(ids, p.XAdd(ctx, &redis.XAddArgs{Stream: o.Stream, Values: map[string]any{o.Field: b}}))
+				}
+				durable := redis.NewIntSliceCmd(ctx, "WAITAOF", 1, 0, 5000)
+				if err := p.Process(ctx, durable); err != nil {
+					return err
+				}
+				if _, err := p.Exec(ctx); err != nil {
+					return err
+				}
+				n := durable.Val()
+				for _, id := range ids {
+					if id.Err() != nil || id.Val() == "" {
+						return errUnconfirmed
+					}
+				}
+				if len(n) < 1 || n[0] != 1 {
+					return errUnconfirmed
+				}
+				return nil
+			}}, nil
+		},
+		consume: func(ctx context.Context, accept deliver) error {
+			c := client()
+			defer c.Close()
+			if err := c.XGroupCreateMkStream(ctx, o.Stream, o.Group, "0").Err(); err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP ") {
+				return err
+			}
+			handle := func(m redis.XMessage) error {
+				payload, ok := m.Values[o.Field].(string)
+				if !ok {
+					return errMalformed
+				}
+				if err := accept(ctx, []byte(payload)); err != nil {
+					return err
+				}
+				if o.DeleteAfterAck {
+					// Redis 8.2+ performs the check against all groups and
+					// deletion atomically. Never substitute XACK then XDEL.
+					replies, err := c.XAckDel(ctx, o.Stream, o.Group, "ACKED", m.ID).Result()
+					if err != nil {
+						return err
+					}
+					if len(replies) != 1 || (replies[0] != int64(1) && replies[0] != int64(2)) {
+						return errUnconfirmed
+					}
+					return nil
+				}
+				n, err := c.XAck(ctx, o.Stream, o.Group, m.ID).Result()
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return errUnconfirmed
+				}
+				return nil
+			}
+			// Replay this consumer's own pending entries immediately after a
+			// reconnect. Periodically reclaim abandoned entries of other workers.
+			pending := true
+			var nextSweep time.Time
+			for ctx.Err() == nil {
+				if !pending && !time.Now().Before(nextSweep) {
+					cursor := "0-0"
+					for {
+						msgs, next, lost, err := c.XAutoClaimWithDeleted(ctx, &redis.XAutoClaimArgs{Stream: o.Stream, Group: o.Group, Consumer: o.Consumer, Start: cursor, MinIdle: time.Minute, Count: 4}).Result()
+						if err != nil {
+							return err
+						}
+						if len(lost) > 0 {
+							slog.Error("stream trimmed before delivery; reconcile source", "missing", len(lost))
+						}
+						for _, m := range msgs {
+							if err := handle(m); err != nil {
+								return err
+							}
+						}
+						if next == "0-0" {
+							break
+						}
+						cursor = next
+					}
+					nextSweep = time.Now().Add(15 * time.Second)
+				}
+				id, block := ">", 2*time.Second
+				if pending {
+					id, block = "0", -1
+				}
+				streams, err := c.XReadGroup(ctx, &redis.XReadGroupArgs{Group: o.Group, Consumer: o.Consumer, Streams: []string{o.Stream, id}, Count: 1, Block: block}).Result()
+				if err != nil && err != redis.Nil {
+					return err
+				}
+				if len(streams) == 0 || len(streams[0].Messages) == 0 {
+					pending = false
+					continue
+				}
+				if err := handle(streams[0].Messages[0]); err != nil {
+					return err
+				}
+			}
+			return ctx.Err()
+		},
+	}, nil
+}

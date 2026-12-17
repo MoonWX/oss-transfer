@@ -1,0 +1,13 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "sqs",
+    "region": "us-east-1",
+    "url": "https://sqs.us-east-1.amazonaws.com/000000000000/oss-events"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN",
+    "format": "aws"
+  }
+}

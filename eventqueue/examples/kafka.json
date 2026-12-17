@@ -1,0 +1,25 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "kafka",
+    "brokers": [
+      "mq.example.com:9093"
+    ],
+    "topic": "oss-events",
+    "group": "transfer",
+    "sessionTimeoutSeconds": 12,
+    "sasl": "scram-sha-512",
+    "username": "transfer",
+    "passwordEnv": "QUEUE_PASSWORD"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "jdcloud",
+    "tokenEnv": "SOURCE_TOKEN",
+    "ruleId": "transfer-rule"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

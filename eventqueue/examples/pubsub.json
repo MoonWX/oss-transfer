@@ -1,0 +1,14 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "pubsub",
+    "project": "example-project",
+    "topic": "oss-events",
+    "subscription": "transfer"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN",
+    "format": "gcs"
+  }
+}

@@ -1,0 +1,27 @@
+[Unit]
+Description=OSS Transfer notification queue (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=oss-transfer-queue
+Group=oss-transfer-queue
+StateDirectory=oss-transfer-queue/%i
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/oss-transfer-queue/%i
+Environment=HOME=/var/lib/oss-transfer-queue/%i
+EnvironmentFile=/etc/oss-transfer-queue/%i.env
+ExecStartPre=/usr/local/bin/oss-transfer-queue -config /etc/oss-transfer-queue/%i.json -check
+ExecStart=/usr/local/bin/oss-transfer-queue -config /etc/oss-transfer-queue/%i.json
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

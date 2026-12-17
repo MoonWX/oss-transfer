@@ -1,0 +1,19 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "amqp10",
+    "url": "amqps://mq.example.com:5671",
+    "queue": "oss-events",
+    "username": "transfer",
+    "passwordEnv": "QUEUE_PASSWORD"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

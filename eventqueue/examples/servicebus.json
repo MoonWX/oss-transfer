@@ -1,0 +1,13 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "servicebus",
+    "connectionEnv": "SERVICE_BUS_CONNECTION_STRING",
+    "queue": "oss-events"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN",
+    "format": "azure"
+  }
+}

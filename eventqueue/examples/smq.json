@@ -1,0 +1,13 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "smq",
+    "endpoint": "https://0000000000000000.mns.cn-hangzhou.aliyuncs.com",
+    "queue": "oss-events"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN",
+    "format": "aliyun"
+  }
+}

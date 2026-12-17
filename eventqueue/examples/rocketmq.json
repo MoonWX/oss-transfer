@@ -1,0 +1,20 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "rocketmq",
+    "endpoint": "mq.example.com:8081",
+    "topic": "TransferEvents",
+    "group": "TransferWorker",
+    "accessKeyEnv": "ROCKETMQ_ACCESS_KEY",
+    "secretKeyEnv": "ROCKETMQ_SECRET_KEY"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

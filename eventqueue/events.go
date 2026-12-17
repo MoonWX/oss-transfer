@@ -1,0 +1,206 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/MoonWX/oss-transfer/internal/jdnotify"
+	"github.com/MoonWX/oss-transfer/internal/objectevent"
+)
+
+const maxMessage = 2 << 20
+
+// Decode vendor-specific key escaping exactly once. Queue only literal
+// keys, never the signed request, receipt credentials or an object URL.
+func normalize(format, rule, bucket string, raw []byte) ([]byte, error) {
+	if len(raw) == 0 || len(raw) > maxMessage {
+		return nil, errMalformed
+	}
+	var events []objectevent.Event
+	var err error
+	if format == objectevent.JDCloud {
+		var id string
+		id, events, err = jdnotify.Decode(raw)
+		if id != rule {
+			return nil, errMalformed
+		}
+	} else {
+		events, err = objectevent.Decode(format, raw)
+	}
+	if err != nil || len(events) == 0 || len(events) > objectevent.MaxRecords {
+		return nil, errMalformed
+	}
+	msg := struct {
+		Bucket string   `json:"bucket"`
+		Keys   []string `json:"keys"`
+	}{Bucket: bucket}
+	for _, e := range events {
+		if e.Bucket != bucket {
+			return nil, errMalformed
+		}
+		if !e.Removed && !e.Test && !e.SkipProbe {
+			msg.Keys = append(msg.Keys, e.Key)
+		}
+	}
+	if len(msg.Keys) == 0 {
+		return nil, nil
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(msg) != nil || b.Len()-1 > maxMessage {
+		return nil, errMalformed
+	}
+	return b.Bytes()[:b.Len()-1], nil
+}
+func (i *ingressConfig) authorized(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Content-Encoding")) != 0 {
+		return false
+	}
+	var token string
+	if objectevent.Auth(i.Provider) == objectevent.Header {
+		if r.URL.Path != "/events" {
+			return false
+		}
+		direct, bearer := r.Header.Values(objectevent.TokenHeader), r.Header.Values("Authorization")
+		switch {
+		case len(direct) == 1 && len(bearer) == 0:
+			token = direct[0]
+		case len(direct) == 0 && len(bearer) == 1 && strings.HasPrefix(bearer[0], "Bearer "):
+			token = strings.TrimPrefix(bearer[0], "Bearer ")
+		default:
+			return false
+		}
+	} else {
+		var found bool
+		token, found = strings.CutPrefix(r.URL.Path, "/events/")
+		if !found {
+			return false
+		}
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(i.token)) == 1
+}
+func (s *service) receive(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	i := s.cfg.Ingress
+	if !i.authorized(r) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	signed := i.Provider == objectevent.JDCloud
+	challenge := false
+	if signed {
+		if len(r.Header.Values("X-Jdcloud-Message-Type")) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch strings.ToLower(r.Header.Get("X-Jdcloud-Message-Type")) {
+		case "subscriptionconfirmation", "subscriptionconfiguration":
+			challenge = true
+		case "notification":
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	} else if i.Provider == objectevent.Azure && strings.EqualFold(r.Header.Get("Aeg-Event-Type"), "SubscriptionValidation") {
+		challenge = true
+	}
+	limit := int64(maxMessage)
+	if challenge {
+		limit = 16 << 10
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		return
+	}
+	if signed && !i.verifier.Verify(r, raw, time.Now()) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if challenge {
+		if signed {
+			_, _ = io.WriteString(w, base64.StdEncoding.EncodeToString(raw))
+			return
+		}
+		code, err := objectevent.AzureValidation(raw)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"validationResponse": code})
+		return
+	}
+	body, err := normalize(i.Provider, i.RuleID, s.cfg.Bucket, raw)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if len(body) == 0 {
+		s.stats.ignored.Add(1)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if s.enqueue(r.Context(), body) != nil {
+		s.stats.failed.Add(1)
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	s.stats.published.Add(1)
+	w.WriteHeader(http.StatusOK)
+}
+
+func deliveryClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+func (s *service) post(ctx context.Context, body []byte) error {
+	d := s.cfg.Delivery
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(body))
+	if err != nil {
+		return errDelivery
+	}
+	req.Header.Set(objectevent.TokenHeader, d.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return errDelivery
+	}
+	defer resp.Body.Close()
+	// Reject login pages, redirects, and generic proxy responses. The
+	// existing Master writes this empty reply only after its bbolt commit.
+	mimeType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1))
+	if resp.StatusCode != http.StatusOK || err != nil || mimeType != "text/plain" || resp.Header.Get("Referrer-Policy") != "no-referrer" || readErr != nil || len(data) != 0 {
+		slog.Warn("unexpected Master receipt", "status", resp.StatusCode)
+		return errDelivery
+	}
+	return nil
+}

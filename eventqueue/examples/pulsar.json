@@ -1,0 +1,19 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "pulsar",
+    "url": "pulsar+ssl://mq.example.com:6651",
+    "topic": "persistent://transfer/migration/oss-events",
+    "subscription": "relay",
+    "tokenEnv": "QUEUE_TOKEN"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

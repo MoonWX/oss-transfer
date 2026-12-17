@@ -1,0 +1,20 @@
+{
+  "bucket": "photos",
+  "queue": {
+    "type": "jetstream",
+    "url": "tls://mq.example.com:4222",
+    "stream": "TRANSFER",
+    "subject": "oss.events",
+    "durable": "RELAY",
+    "tokenEnv": "QUEUE_TOKEN"
+  },
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "tokenEnv": "SOURCE_TOKEN"
+  },
+  "delivery": {
+    "url": "https://master.example.com/api/hooks/webhook/42",
+    "tokenEnv": "TASK_TOKEN"
+  }
+}

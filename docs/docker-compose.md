@@ -239,9 +239,9 @@ Agents added before v4.1.42 use the names `oss-transfer-agent` and `oss-transfer
 For an Agent installed with the Linux Compose installer, remove the node as described above and then run on its host:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --uninstall --method compose --role agent
+sudo bash install.sh --uninstall --method compose --role agent --dry-run
 ```
 
-The command lists what it will remove and waits for confirmation (`--yes` skips the confirmation). It stops the Compose project and deletes the Compose file, and unless `--keep-data` is added, also deletes `/var/lib/oss-transfer-compose/agent`. The command handles only the Compose projects created by the installer. Docker images are kept.
+Preview with a saved copy of the installer. Review the project and data directory before omitting `--dry-run`. The installer stops the selected project and removes its Compose file. A full removal also removes its database, key and recognized runtime files. Use `--keep-data` to retain state and `--yes` to skip confirmation. This applies to installer-created projects only. Images and unrelated containers remain.
 
 To remove the Master, work in its directory. `docker compose down` removes the containers and keeps the `master-data` volume. `docker compose down -v` also deletes the volume, permanently losing all tasks, accounts and storage connections. Remove the image with `docker image rm moonwx/osstransfer:<tag>` when you no longer need it.

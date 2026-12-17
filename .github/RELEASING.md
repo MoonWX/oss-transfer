@@ -6,7 +6,7 @@ Push a `v*` tag to publish a version. The release workflow waits for CI on the t
 
 ## Publish a version
 
-1. Update `VERSION` to the release number, for example `4.1.3` or `4.1.3-rc.1`.
+1. Update `VERSION` to `<version>` or `<prerelease-version>`.
 2. Commit the change.
 3. Tag that commit and push the commit and the tag together.
 
@@ -60,33 +60,35 @@ The release workflow selects artifacts by commit and CI run ID. Only push runs o
 To retry publication for an existing tag using the current release workflow, run:
 
 ```sh
-gh workflow run release.yml --ref main -f tag=v4.1.7
+gh workflow run release.yml --ref main -f tag="v$(cat VERSION)"
 ```
 
 This keeps the tag and its artifacts unchanged.
 
 ## Publish a beta
 
-A prerelease is any version with a SemVer prerelease suffix, such as `4.1.29-beta.1` or `4.1.29-rc.1`. Publish it exactly like a stable release: set `VERSION`, commit, tag `v4.1.29-beta.1` and push. Use dot-separated identifiers so ordering is predictable (`beta.2` before `beta.10`, `beta` before `rc`, every prerelease before `4.1.29`). Do not use build metadata (`+...`), leading zeros in numeric identifiers (`beta.01`), or a `-dev` suffix, which is reserved for unreleased builds; such versions cannot be installed online.
+A prerelease is any version with a SemVer prerelease suffix, such as `<prerelease-version>`. Publish it exactly like a stable release: set `VERSION`, commit, tag `v<prerelease-version>` and push. Use dot-separated identifiers so ordering is predictable (`beta.2` before `beta.10`, `beta` before `rc`, every prerelease before `<version>`). Do not use build metadata (`+...`), leading zeros in numeric identifiers (`beta.01`), or a `-dev` suffix, which is reserved for unreleased builds; such versions cannot be installed online.
 
 What a beta touches:
 
 - GitHub creates the release as a **prerelease** and does not mark it latest.
-- OSS uploads only the versioned directory `oss-transfer/v4.1.29-beta.1/`. `oss-transfer/latest/` keeps pointing at the last stable release.
-- Docker Hub receives only the exact tag `4.1.29-beta.1`; `X.Y`, `latest` and other aliases stay on the stable release.
+- OSS uploads only the versioned directory `oss-transfer/v<prerelease-version>/`. `oss-transfer/latest/` keeps pointing at the last stable release.
+- Docker Hub receives only the exact tag `<prerelease-version>`; `X.Y`, `latest` and other aliases stay on the stable release.
 
 What it does not touch: default installer runs, **Check for updates** in the console, `update check` in the CLI and Compose files using `latest` all keep resolving the latest stable release. No installation is offered a prerelease.
 
 To try a beta:
 
-- New installation: run the installer with `--version 4.1.29-beta.1` (PowerShell `-Version 4.1.29-beta.1`), or set `OSS_TRANSFER_IMAGE=moonwx/osstransfer:4.1.29-beta.1` for Compose. See [installing a specific version](../docs/install.md#install-a-specific-or-prerelease-version).
-- Existing managed installation: open `/tools?tab=updates&channel=prerelease` in the console, or run `oss-transfer-cli update master --version 4.1.29-beta.1 --allow-prerelease --yes`. Agents can then follow the Master's version. See [prerelease updates](../docs/operations.md#try-a-prerelease).
+- New installation: run the installer with `--version <prerelease-version>` (PowerShell `-Version <prerelease-version>`), or set `OSS_TRANSFER_IMAGE=moonwx/osstransfer:<prerelease-version>` for Compose. See [installing a specific version](../docs/install.md#install-a-specific-or-prerelease-version).
+- Existing managed installation: open `/tools?tab=updates&channel=prerelease` in the console, or run `oss-transfer-cli update master --version <prerelease-version> --allow-prerelease --yes`. Agents can then follow the Master's version. See [prerelease updates](../docs/operations.md#try-a-prerelease).
 
-When the stable `4.1.29` is published, installations running any `4.1.29-*` prerelease are offered it by the normal update check, because a release outranks its prereleases.
+When the stable `<version>` is published, installations running any `<prerelease-version>` prerelease are offered it by the normal update check, because a release outranks its prereleases.
 
 ## Published files
 
-GitHub Release attaches the eleven platform archives listed in [platforms.json](../deploy/native/platforms.json), `manifest.tsv`, `SHA256SUMS` and the three installation scripts (`install.sh`, `native-install.sh` and `Install.ps1`), so its assets form a complete offline bundle. Each archive includes Master, Agent, CLI, documentation and checksums.
+GitHub Release has 17 assets. These include the eleven archives for the [supported platforms](../deploy/native/platforms.json), `manifest.tsv`, `SHA256SUMS`, three installers (`install.sh`, `native-install.sh` and `Install.ps1`) and the manual launcher `oss-transfer-run.sh`.
+
+The Linux, macOS and Windows amd64 and arm64 packages include an optional queue component in the CLI. Native acceptance runs `queue export` and checks architecture, version, build time, checksums and receiver configuration. The package root and checksum format remain compatible. Run `bash eventqueue/build.sh` for a standalone build.
 
 Each OSS version directory stores the same files plus `release.json`. The installer downloads one platform archive and extracts the service and CLI. For example, Linux amd64 uses `oss-transfer-linux-amd64.tar.gz`. The Docker image uses the tested Linux binaries.
 

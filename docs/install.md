@@ -256,45 +256,47 @@ For an unattended native Master installation, use `--with-agent` or `--without-a
 
 ## Uninstall
 
-Before uninstalling an Agent, remove it on the Master so that it no longer appears among the available nodes for tasks. Use the **Execution nodes** page, or run `oss-transfer-cli agent remove NODE --yes` (see [remove a node](operations.md#remove-a-node)). Uninstalling a Master does not uninstall its Agents; they must be uninstalled separately on their own hosts.
+Before removing an Agent, export any task reports and comparisons you need, then [remove the node](operations.md#remove-a-node) on the Master. Before removing a Master, stop transfers and back up the database, matching key and configuration. Handle each host separately.
+
+A full uninstall removes the selected role’s local database, key, logs and managed backups. Preview the scope first. Keep the data if you plan to reinstall or recover the service. The scripts leave migration buckets, source and destination files and external queues intact. Keep business data outside the internal state directory.
 
 ### Linux, macOS and FreeBSD
 
-Run the installer with `--uninstall`. The uninstall downloads nothing, because `install.sh` contains a built-in copy of the native installer.
+Choose removal from the `bash install.sh` menu or use a saved copy of `install.sh` or `native-install.sh` offline. Preview a single native role first.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --uninstall --role agent
+sudo bash install.sh --uninstall --role agent --dry-run
 ```
 
-With a saved copy, run `sudo bash install.sh --uninstall --role agent`.
+After reviewing the plan, omit `--dry-run`. To retain identity and tasks, run `sudo bash install.sh --uninstall --role agent --keep-data`.
 
 | Option | Effect |
 | --- | --- |
-| `--role master` or `--role agent` | Uninstall only that role. Without it, every installation on the host is uninstalled. |
+| `--role master` or `--role agent` | Select one role. If omitted, review all local installations in the plan. |
+| `--dry-run` | Display the plan without stopping services or deleting files. |
 | `--keep-data` | Keep the configuration, the data directory and the upgrade backups, so that the installation can be restored later with the same identity, tasks and settings. The installed version is recorded in `installed-version` beside the retained `service.json`, and the output ends with the command to reinstall. If you plan to reinstall an Agent, do not remove it on the Master. |
 | `--yes` | Do not ask for confirmation. Required when there is no terminal. |
 | `--service-name`, `--root-dir`, `--install-dir`, `--user` | Select an installation with a custom name or location, or a macOS user service. |
 
 `--uninstall` cannot be combined with installation options, and `--keep-data` must be used with `--uninstall`.
 
-The installer first lists everything under `Installations to uninstall:`, `Will remove:` and `Will keep:`, then asks `Uninstall? [y/N]`. It stops all services before deleting any files, and finishes with `=== Uninstalled ===` and the next steps.
+After confirmation, the installer stops the selected services and checks ownership before removing files. It stops if ownership cannot be verified.
 
-What is removed:
+The selected roles and retention options determine which files are removed.
 
-- Service definitions (systemd unit, launchd plist or rc.d script) and programs.
-- The installation record (`install.tsv`) and the CLI recorded by that installation (for example `/usr/local/bin/oss-transfer-cli`) with its state files.
-- Without `--keep-data`: `service.json` (and `installed-version`), the data directory, the service's upgrade backups, and when no other backups remain, the backup directory with its `.retention.lock`.
-- When no installation remains on the host (and without `--keep-data`): the CLI logins and preferences of root and the user who ran `sudo` (`~/.config/oss-transfer-cli`, or `~/Library/Application Support/oss-transfer-cli` on macOS).
+- Service definitions, binaries, installation records and a CLI no longer shared by another installation.
+- On a full uninstall, configuration, recognized state files and backups for that service.
+- After the last native installation is fully removed, CLI sessions and preferences in the profiles covered by the installer.
 
-The following are kept, and the installer explains why: a CLI that is still used by another installation, other installations' backups, a data directory that contains unrecognized files or is a shared or shallow directory, and directories that still contain other files (shown as `Kept (contains other files)`). If a service definition runs a different program, or a service cannot be stopped, the installer refuses to uninstall and makes no changes. When there is nothing installed, it reports that there is nothing to uninstall and exits with status 0. Migrated files in source and destination directories are never touched.
+A shared CLI, backups for other services, symbolic links and unrecognized files are retained. Inspect any remaining directories listed by the installer.
 
 ### Docker Compose installations made by the installer
 
 ```sh
-sudo bash install.sh --uninstall --method compose --role agent
+sudo bash install.sh --uninstall --method compose --role agent --dry-run
 ```
 
-This command runs `docker compose down` on the project created by the installer, removes the Compose files under `/opt/oss-transfer-compose/<role>`, and without `--keep-data` also removes the data under `/var/lib/oss-transfer-compose/<role>`. It acts only on Compose files written by the installer; Docker images are not removed (use `docker image rm` to remove them). When such an installation exists, a plain `--uninstall` also mentions it.
+Check the project directory and data path, then omit `--dry-run`. The script runs `docker compose down` for the recorded project and removes its project files. Use `--keep-data` to retain state. Shared images and unrelated containers are preserved.
 
 ### Agents started with the console's Docker command
 
@@ -309,21 +311,39 @@ Agents added this way before v4.1.42 use `oss-transfer-agent` and `oss-transfer-
 
 ### Windows
 
-`Install.ps1` does not provide an uninstall option yet. In Administrator PowerShell, for an Agent with the default service name and paths (for a Master, replace `OSSTransferAgent` with `OSSTransferMaster` and `agent` with `master`):
+Run the installer from an elevated PowerShell session. For a custom installation, use the original `-RootDir`, `-InstallDir` or `-ServiceName`.
 
 ```powershell
-Stop-Service OSSTransferAgent
-sc.exe delete OSSTransferAgent
-Remove-Item -Recurse -Force "$env:ProgramData\OSS Transfer\agent\bin"
+.\Install.ps1 -Uninstall -Role agent -DryRun
 ```
 
-To delete the data as well, also remove `config`, `data` and `backups`:
+After reviewing the plan, omit `-DryRun`. Use `-KeepData` to retain configuration, database, key and upgrade backups. `-Yes` skips confirmation. Removal stops if the service executable or configuration path differs from its installation record.
 
-```powershell
-Remove-Item -Recurse -Force "$env:ProgramData\OSS Transfer\agent\config", "$env:ProgramData\OSS Transfer\agent\data", "$env:ProgramData\OSS Transfer\agent\backups"
+### Manually started processes
+
+Preview from the launcher directory. Supply the original `--data` directory if you used one at startup.
+
+```sh
+bash oss-transfer-run.sh agent uninstall --dry-run
 ```
 
-Each user's CLI logins and preferences are in `%APPDATA%\oss-transfer-cli`; remove that folder when the CLI is no longer needed.
+After reviewing the plan, omit `--dry-run`. Substitute `master` to remove the Master. Use `--keep-data` for a future reinstall. The script verifies and stops the selected process, removes its binary and removes the adjacent CLI after the last role. Remove any custom startup entries separately. Administrators manage downloaded media, scripts and independent queue services separately.
+
+### Queue component
+
+The Linux, macOS and Windows packages for amd64 and arm64 include an optional component in the CLI. Verify the package, then run the following commands from its extracted directory. Use a new output directory.
+
+```sh
+./oss-transfer-cli queue export ./queue
+cd queue
+shasum -a 256 -c SHA256SUMS
+```
+
+Linux also supports `sha256sum -c SHA256SUMS`. On Windows run `.\oss-transfer-cli.exe queue export .\queue` and compare `Get-FileHash -Algorithm SHA256` output with the manifest. Export works offline and leaves services stopped or running as they were.
+
+To use an external queue, place `oss-transfer-queue` (`oss-transfer-queue.exe` on Windows) beside the Master executable. Give the service account execute permission and restrict write access to administrators. Replace this component when upgrading. The default built-in queue works without it. Deploy receivers on separate hosts as needed. See [receiver groups](../eventqueue/receiver/README.md) for load balancing, credentials and replicas.
+
+Before removing a manually deployed component, disable its notifications and drain its queue. Stop the service instance before removing its configuration, credentials and route cache. Keep binaries and service templates that other instances still use.
 
 ## Install the CLI on another computer
 

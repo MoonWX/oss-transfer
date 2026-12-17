@@ -239,9 +239,9 @@ v4.1.42 之前添加的执行节点，名称是 `oss-transfer-agent` 和 `oss-tr
 用 Linux Compose 安装器安装的执行节点，按上面的方法移除节点，然后在它的主机上运行：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --uninstall --method compose --role agent
+sudo bash install.sh --uninstall --method compose --role agent --dry-run
 ```
 
-运行后先列出要删除的内容，等待确认（加 `--yes` 跳过确认）。确认后停止 Compose 项目、删除 Compose 文件，如果未加 `--keep-data` 还会删除 `/var/lib/oss-transfer-compose/agent`。该命令只处理安装脚本生成的 Compose 项目，Docker 镜像保留。
+使用保存的安装脚本预览，确认项目和数据目录后去掉 `--dry-run`。脚本停止所选项目并移除 Compose 文件，完整卸载还会移除该角色的数据库、密钥和已识别的运行文件。`--keep-data` 保留数据，`--yes` 跳过确认。仅适用于安装脚本创建的项目，镜像和无关容器保留。
 
 Master 在它所在的目录中删除。`docker compose down` 删除容器，保留 `master-data` 数据卷。`docker compose down -v` 会同时删除数据卷，其中所有任务、账号和存储连接将全部丢失。不再需要镜像时，用 `docker image rm moonwx/osstransfer:<标签>` 删除。

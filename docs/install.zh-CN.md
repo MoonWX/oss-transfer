@@ -256,45 +256,47 @@ curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh
 
 ## 卸载
 
-卸载执行节点之前，先在 Master 上将其移除，使它不再出现在任务的可选节点中。在 **执行节点** 页面操作，或运行 `oss-transfer-cli agent remove 节点 --yes`（见[移除执行节点](operations.zh-CN.md#移除执行节点)）。卸载 Master 不会连带卸载它的执行节点，需要在各自的机器上分别卸载。
+卸载执行节点前，先导出仍需保留的任务报告和比对结果，再到 Master [移除节点](operations.zh-CN.md#移除执行节点)。卸载 Master 前，先停止任务，备份数据库、配套密钥和配置。卸载只影响本机，其他主机上的服务需要分别处理。
+
+完整卸载会删除所选角色的本机数据库、密钥、日志和受管备份。请先预览范围。计划重装或恢复时选择保留数据。脚本不会清空迁移桶、源目录、目标目录或外部消息队列。不要把业务数据放在服务的内部状态目录。
 
 ### Linux、macOS 和 FreeBSD
 
-带 `--uninstall` 运行安装脚本。卸载不下载任何内容，因为 `install.sh` 中自带原生安装脚本的副本。
+运行 `bash install.sh` 可从菜单选择卸载。已下载的 `install.sh` 和 `native-install.sh` 都支持离线卸载，原生安装可先预览单个角色。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --uninstall --role agent
+sudo bash install.sh --uninstall --role agent --dry-run
 ```
 
-使用已保存的脚本时，运行 `sudo bash install.sh --uninstall --role agent`。
+核对范围后去掉 `--dry-run`。如需保留身份和任务，运行 `sudo bash install.sh --uninstall --role agent --keep-data`。
 
 | 选项 | 作用 |
 | --- | --- |
-| `--role master` 或 `--role agent` | 只卸载该角色。不指定时卸载本机全部安装。 |
+| `--role master` 或 `--role agent` | 只选该角色。省略时请核对预览列出的全部本机安装。 |
+| `--dry-run` | 只列出计划，不停止服务或删除文件。 |
 | `--keep-data` | 保留配置、数据目录和升级备份，以后可以用原来的身份、任务和设置重新安装。已安装的版本记录在保留的 `service.json` 旁边的 `installed-version` 中，输出结尾会给出重新安装的命令。如果需要重装执行节点，不要在 Master 上移除它。 |
 | `--yes` | 不再询问确认。没有终端时必须加。 |
 | `--service-name`、`--root-dir`、`--install-dir`、`--user` | 选择自定义名称或位置的安装，或 macOS 用户服务。 |
 
 `--uninstall` 不能与安装选项一起使用，`--keep-data` 必须与 `--uninstall` 一起使用。
 
-安装脚本先在 `将卸载以下安装：`、`将删除：` 和 `将保留：` 下列出全部内容，并询问 `确认卸载？[y/N]`。它先停止所有服务，再删除文件，最后显示 `=== 卸载完成 ===` 和后续步骤。
+确认卸载后，脚本先停止选中的服务，核对安装记录后清理文件。无法确认服务归属时会中止。
 
-删除的内容：
+清理范围取决于所选角色和保留选项。
 
-- 服务定义（systemd 单元、launchd plist 或 rc.d 脚本）和程序；
-- 安装记录（`install.tsv`）和该安装记录的 CLI（例如 `/usr/local/bin/oss-transfer-cli`）及其状态文件；
-- 不加 `--keep-data` 时：`service.json`（和 `installed-version`）、数据目录、该服务的升级备份，以及没有其他备份时的备份目录及其中的 `.retention.lock`；
-- 本机已没有任何安装（且不加 `--keep-data`）时：root 和运行 `sudo` 的用户的 CLI 登录会话和偏好设置（`~/.config/oss-transfer-cli`，macOS 为 `~/Library/Application Support/oss-transfer-cli`）。
+- 服务定义、程序、安装记录和不再共用的 CLI。
+- 完整卸载还会移除配置、状态目录内已识别的文件和该服务的升级备份。
+- 最后一个原生安装完成清理后，脚本会移除当前安装涉及的 CLI 会话和偏好文件。
 
-以下内容会保留，脚本会说明原因：仍被其他安装使用的 CLI、其他安装的备份、含有无法识别文件、属于共享目录或层级过浅的数据目录，以及仍有其他文件的目录（显示为 `已保留（目录中还有其他文件）`）。如果某个服务定义运行的是其他程序，或某个服务无法停止，安装脚本会拒绝卸载，不做任何更改。本机没有安装时，提示无需卸载并以状态 0 退出。源目录和目标目录中已迁移的文件不受影响。
+其他服务仍在使用的 CLI、其他实例的备份、符号链接和无法识别的文件会保留。目录中仍有其他文件时，请根据脚本列出的路径检查。
 
 ### 安装脚本创建的 Docker Compose 安装
 
 ```sh
-sudo bash install.sh --uninstall --method compose --role agent
+sudo bash install.sh --uninstall --method compose --role agent --dry-run
 ```
 
-这条命令对安装脚本创建的项目运行 `docker compose down`，删除 `/opt/oss-transfer-compose/<角色>` 下的 Compose 文件；不加 `--keep-data` 时还会删除 `/var/lib/oss-transfer-compose/<角色>` 下的数据。它只处理安装脚本写入的 Compose 文件，Docker 镜像不会删除（可用 `docker image rm` 删除）。存在这类安装时，普通的 `--uninstall` 也会提示。
+核对项目目录和数据路径后，去掉 `--dry-run`。脚本只对安装时记录的项目运行 `docker compose down`，并移除该项目的配置文件。`--keep-data` 可保留状态。共用镜像和无关容器不受影响。
 
 ### 用控制台 Docker 指令启动的执行节点
 
@@ -309,21 +311,39 @@ v4.1.42 之前用这种方式添加的执行节点使用 `oss-transfer-agent` �
 
 ### Windows
 
-`Install.ps1` 暂不提供卸载选项。在管理员 PowerShell 中，对默认服务名和路径的执行节点执行以下命令（Master 将 `OSSTransferAgent` 替换为 `OSSTransferMaster`，`agent` 替换为 `master`）：
+在管理员 PowerShell 中运行安装时使用的脚本。自定义安装需指定相同的 `-RootDir`、`-InstallDir` 或 `-ServiceName`。
 
 ```powershell
-Stop-Service OSSTransferAgent
-sc.exe delete OSSTransferAgent
-Remove-Item -Recurse -Force "$env:ProgramData\OSS Transfer\agent\bin"
+.\Install.ps1 -Uninstall -Role agent -DryRun
 ```
 
-如需同时删除数据，再删除 `config`、`data` 和 `backups`：
+核对预览后去掉 `-DryRun`。`-KeepData` 保留配置、数据库、密钥和升级备份。`-Yes` 跳过确认。服务与记录的程序和配置路径不匹配时，脚本会拒绝移除。
 
-```powershell
-Remove-Item -Recurse -Force "$env:ProgramData\OSS Transfer\agent\config", "$env:ProgramData\OSS Transfer\agent\data", "$env:ProgramData\OSS Transfer\agent\backups"
+### 手动启动的进程
+
+在启动脚本目录中预览。使用过 `--data` 时，需指定同一目录。
+
+```sh
+bash oss-transfer-run.sh agent uninstall --dry-run
 ```
 
-每个用户的 CLI 登录会话和偏好设置位于 `%APPDATA%\oss-transfer-cli`，不再使用 CLI 时可以删除。
+确认范围后去掉 `--dry-run`。卸载 Master 时将 `agent` 替换为 `master`。需要重装时添加 `--keep-data`。脚本核对进程后停止所选角色，移除程序，最后一个角色卸载时移除同目录的 CLI。请另行移除手动设置的自启动项。下载的安装介质、脚本和独立部署的队列服务由管理员分别管理。
+
+### 队列组件
+
+Linux、macOS 和 Windows 的 amd64、arm64 平台包通过 CLI 附带可选组件。先校验平台包，在解压目录内运行下列命令。输出目录必须尚未创建。
+
+```sh
+./oss-transfer-cli queue export ./queue
+cd queue
+shasum -a 256 -c SHA256SUMS
+```
+
+Linux 也可用 `sha256sum -c SHA256SUMS`。Windows 使用 `.\oss-transfer-cli.exe queue export .\queue`，用 `Get-FileHash -Algorithm SHA256` 核对清单。导出过程离线运行，不启动服务。
+
+Master 使用外部队列时，将 `oss-transfer-queue`（Windows 为 `oss-transfer-queue.exe`）放在 Master 程序旁，确保服务账户有执行权限，其他用户没有写权限。升级后同步替换此组件。默认内置队列无需部署。独立接收器可部署在其他主机上，按[接收组部署说明](../eventqueue/receiver/README.zh-CN.md)配置负载均衡、凭据和副本。
+
+移除手动部署的组件前，先停用相应通知并确认队列已消费完毕。停止对应服务实例，再清理该实例的配置、凭据和路由缓存。其他实例仍在使用时保留共用程序和服务模板。
 
 ## 在其他电脑上安装 CLI
 

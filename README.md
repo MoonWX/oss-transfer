@@ -2,19 +2,21 @@
 
 [中文](README.zh-CN.md)
 
-OSS Transfer is a distributed data migration tool for copying data between S3-compatible object stores, between local directories and object storage, and in the reverse direction.
+OSS Transfer is a distributed migration tool for S3-compatible storage, local uploads and downloads, and public URL imports.
 
-One Master handles the web console, the API and task scheduling. Multiple Agents (execution nodes) run on hosts close to the data and do the actual scanning and transfers. Every operation can be carried out in the web console or from the command line.
+The Master serves the console and API and schedules tasks. Agents run near the data and handle scanning and transfer.
 
 ![Transfer tasks page: one task running on two Agents, two completed](docs/images/overview.en.png)
 
 ## Features
 
-Supported directions are object storage to object storage, local to object storage, and object storage to local. A migration can cover an entire bucket, a prefix, a single object or a key list, and the destination prefix can be preserved, added or replaced.
+Transfers support bucket-to-bucket copies, local uploads and downloads, and imports from a public URL list into a bucket. Select a bucket, prefix, single object or manifest and narrow the scope with include and exclude rules. **Copy task** opens a new draft with the previous settings.
 
 A task can be assigned to multiple Agents; the work is distributed evenly and [large objects](docs/operations.md#large-objects) are split into parts transferred in parallel. [Agents can be added or removed](docs/operations.md#change-a-tasks-execution-nodes) while a task runs, and bandwidth and request rate limits can be changed at any time. When the storage service throttles requests, Agents [slow down automatically](docs/operations.md#storage-throttling).
 
-When an object with the same name already exists at the destination, three conflict policies are available: Skip existing objects or files, Overwrite existing objects or files, and Overwrite changed objects. The third is intended for [incremental migration](docs/planning.md#incremental-migration-and-cut-over): copy everything once, then transfer only what has changed in each subsequent round. When an Agent goes offline, its unfinished work is reassigned to healthy Agents and scanning resumes from the checkpoint. Failed objects can be retried, and every task has a downloadable report. After the migration, use [object comparison](docs/operations.md#compare-objects) to verify the two sides object by object.
+One-time transfers skip existing names by default. Other policies overwrite all matches, changed objects, or objects of a different size. A same-size rewrite can escape detection. Use [object comparison](docs/operations.md#compare-objects) to verify content before cutover.
+
+An object storage source supports [continuous sync](docs/operations.md#continuous-sync). After the first scan, notifications trigger copies of new or updated objects. Periodic scans catch missed changes. Deleting a source object leaves its destination intact. The built-in queue is the default. To accept notifications during Master downtime, deploy [independent receivers](eventqueue/receiver/README.md) with an external durable queue.
 
 Online updates roll back automatically on failure, storage credentials (AK/SK) are stored encrypted, and the web console and command line support Chinese, English and Japanese.
 
@@ -119,22 +121,22 @@ After a successful save, the card shows the addressing style, for example **Auto
 
 ### 5. Create a transfer task
 
-Choose **Create transfer** in the top left corner and fill in the numbered areas:
+Open **Create transfer** to configure the task.
 
-1. Select the **Transfer direction**: object storage to object storage, object storage to local, or local to object storage.
-2. Fill in the **Source** and **Destination**: select the storage connections and buckets. The migration can be limited to a prefix or a single object, and the destination key names can be changed. When local files are involved, enter paths on the Agent hosts and pass the directory precheck.
-3. Set the **Transfer options**: select the Agents, the conflict policy (**If the destination exists**: **Skip existing objects or files**, **Overwrite changed objects** or **Overwrite existing objects or files**) and the distribution mode. Below are date filters (in the server time zone), **Ranged download** (for download tasks only) and task limits.
-4. Choose **Create a transfer task**. The task scans first, then begins transferring.
+1. Select a source and destination. For a URL list, separate each public HTTP(S) address from its destination key with a tab.
+2. Select the connection and bucket. If the credentials lack permission to list buckets, enter the name directly. For local files, enter the path on the Agent and run preflight.
+3. Choose a transfer mode and conflict policy. Add filters as needed. Use **Transfer options** for Agents, rate limits and distribution.
+4. For continuous sync, choose how events arrive. For a callback, generate the address, configure notifications at the storage provider and store the secret securely before submitting the task.
 
-![Create transfer page with the direction, source and destination, transfer options and create button outlined in order](docs/images/create.en.png)
+![Source, destination and object filters](docs/images/create.en.png)
 
 When uploading local files, the Agent needs read permission on the source directory. When downloading to local, the Agent needs write permission on the destination directory. If the destination directory is not writable, the precheck reports it.
 
 ### 6. Follow progress
 
-On the **Transfer tasks** page, choose a task to expand its details on the right. From there, stop or resume the task. **Adjust** (shown as **Set limit** when no bandwidth limit has been set) lets you change the bandwidth and request limits while the task runs. **Transfer statistics** updates in real time with the number and size of found, transferred, skipped and failed objects. **Request rate** shows the actual LIST, GET, HEAD and PUT requests per second, along with the task limits and the limits in effect.
+Open a task in **Transfer tasks** to stop, resume or change its limits. Under **Transfer statistics**, switch between throughput, copied objects and request rate for the last ten minutes of samples. The Master keeps the series in memory and starts collecting again after a restart.
 
-<p align="center"><img src="docs/images/task-detail.en.png" width="440" alt="Task details with stop and limit controls, transfer statistics and request rates outlined in red"></p>
+<p align="center"><img src="docs/images/task-detail.en.png" width="480" alt="Task details and transfer history"></p>
 
 After the task finishes, check whether the status is **Completed** and whether any objects failed. When objects have failed, the task details show the main reason; retry them from the **Exceptions** page. Objects that completed successfully are not transferred again. Choose **Export task report** to download a ZIP containing the result for every object.
 
@@ -142,15 +144,13 @@ After the task finishes, check whether the status is **Completed** and whether a
 
 A status of "Completed" does not guarantee that the destination data is identical to the source. "Completed" means only that every scanned object was processed. The default conflict policy, Skip existing objects or files, matches by name alone and never compares content. Before switching over, run at least one metadata comparison.
 
-In the task details, choose **Compare source and target** (for object storage to object storage tasks). The page navigates to **Tools**, then **Compare objects**, with the buckets and prefixes already filled in. Choose **Compare**.
+Choose **Compare source and target** in the task details to review the inherited endpoints, scope and filters. You can also start a separate comparison under **Tools → Compare objects**.
 
 <p align="center"><img src="docs/images/comparison.en.png" width="720" alt="Object comparison results with the result filter and the Export all differences button outlined"></p>
 
-The comparison re-lists both sides and checks each object. It can find three kinds of problems: objects missing at the destination, objects whose size or metadata differ, and extra objects at the destination (for example objects that have been deleted at the source). If the comparison shows **No differences found.** after it finishes, the verification has passed. If differences exist, export the results; the ZIP includes a key list for re-transferring the missing and inconsistent objects (see [Object comparison](docs/operations.md#compare-objects), [Verifying a large migration](docs/planning.md#verify-a-large-migration)).
+Review missing, different and extra destination objects. With one-way comparison, only the source set is checked. No comparison deletes data.
 
-A comparison has a cost. Both sides are listed once more, and each object receives one HEAD request on each side. Storage services that bill per request charge accordingly. In terms of speed, a single comparison is limited by sequential listing: roughly 600 objects per second in the test environment. When there are many objects, split the comparison by prefix and let several Agents run the parts in parallel (see [Verifying a large migration](docs/planning.md#verify-a-large-migration)).
-
-The comparison has two modes. The default metadata mode compares size and metadata. If both sides have the same size and metadata but different content, the difference is not detected. A differing ETag is only a hint, because multipart uploads and server-side encryption also produce different ETags. Content mode reads both sides in full and compares SHA-256 hashes; it is more reliable, but slower, and may incur traffic charges. It is best suited for spot checks.
+Size-only comparison is useful for a quick check but misses same-size rewrites. Two object stores can also be compared by metadata. Use SHA-256 to verify content. Reading both sides can incur request and transfer charges.
 
 Comparisons and transfer tasks share an Agent's rate limit quota, and comparison results are stored on the Agent. If that Agent is removed later, the results can no longer be read.
 
@@ -233,7 +233,7 @@ You can also run the programs directly without the script:
 
 The Master address in the invitation must be reachable from the Agent. `127.0.0.1` works only for an Agent on the same machine as the Master. The script does not handle startup at boot; add `@reboot /path/oss-transfer-run.sh master start` to root's crontab (and the same for the Agent).
 
-This approach does not support online updates from the web console or the CLI, nor the installer's `--uninstall`. To upgrade, run `stop`, replace the three programs with the new version and run `start`; do not change the data directory. To uninstall, stop the programs and delete the directory.
+For a manual upgrade, stop the service, replace its programs and start it again. Preview removal with `bash oss-transfer-run.sh agent uninstall --dry-run`. Use `--keep-data` to retain identity and state. Remove custom startup entries separately. See [Uninstall](docs/install.md#uninstall).
 
 ## Command line
 
@@ -257,7 +257,7 @@ Update when no tasks are running, if possible.
 
 A backup is taken automatically before each upgrade, and the backup is deleted only after the new version passes its health check. If startup fails, the previous version is restored automatically. Running the install command again also performs an upgrade. Update checks offer only stable releases; to try a beta, see [Trying a prerelease](docs/operations.md#try-a-prerelease).
 
-To reinstall, keep each role's `config` directory and its entire `data` directory, including the key file (`master.db.key` or `agent.db.key`). To remove a native installation, run the installer with `--uninstall` (see [Installation options](docs/install.md)). For Docker deployments, see [Removing an installation](docs/docker-compose.md#remove-an-installation). For full details, see [Operations](docs/operations.md).
+Before reinstalling, back up each configuration, database and matching key (`master.db.key` or `agent.db.key`). Preview the removal plan first. Use `--keep-data` or `-KeepData` on Windows to retain configuration and state. See [Uninstall](docs/install.md#uninstall).
 
 ## Things to know
 
@@ -265,9 +265,9 @@ The default conflict policy, Skip existing objects or files, compares names only
 
 Migration copies objects but does not delete them. Objects deleted at the source remain at the destination and appear as **Only on target** in a comparison. For cleanup methods, see [Deletions at the source](docs/planning.md#deletions-at-the-source).
 
-When local files are involved, paths refer to paths on the Agent hosts. When multiple Agents work on the same local directory, it must be a shared directory. The mount paths on each Agent may differ. The precheck confirms that they point to the same directory: one node writes a test file and every node reads it. An upload source that no node can write is verified by comparing sampled file names, sizes and modification times instead. When adding nodes to a task, the new nodes are checked in the same way, regardless of whether the original task creation skipped the check; only the node change itself can choose to skip the check for those nodes (see [Shared directory verification](docs/operations.md#shared-directory-verification)).
+Local paths refer to the Agent hosts. Nodes working on the same directory must mount the same storage, though their mount paths can differ. The precheck verifies the shared directory with a test file. If every node fails to write to an upload source because of permissions, a read-only mount or full storage, it samples up to 16 files and compares their relative paths, sizes and hashes of the first and last 64 KiB. Identical copies can also pass this check. New nodes undergo a precheck by default even if the check was skipped at task creation. See [Shared directory verification](docs/operations.md#shared-directory-verification).
 
-A task reflects the data as it was at the time of the scan. Changes behind the scan's progress are not captured in the current round. When the data keeps changing, copy it in rounds and stop writes before the final round (see [Cut-over](docs/planning.md#incremental-migration-and-cut-over)).
+An object can change after a scan has passed it. Before cutover, stop source writes, drain pending events, run reconciliation and verify the result. See [Incremental migration and cutover](docs/planning.md#incremental-migration-and-cut-over).
 
 ## Supported platforms
 
@@ -292,6 +292,7 @@ Each release is published to [GitHub Releases](https://github.com/MoonWX/oss-tra
 | [Offline installation](docs/offline-install.md) | Installing in environments without internet access |
 | [Docker Compose](docs/docker-compose.md) | Container deployment on Linux and Docker Desktop, Agents in containers, directory mounts, logs, CLI, updates and removal |
 | [CLI](docs/cli.md) | Full command-line usage |
+| [Independent receivers](eventqueue/receiver/README.md) | Queue deployment, receiver groups, replicas and failure modes |
 | [Operations](docs/operations.md) | Concurrency, scan concurrency, node limits, task limit distribution, storage throttling, large objects, object comparison, updates, prereleases, failover, execution node changes, scan resume and password reset |
 | [Database maintenance](docs/database-maintenance.md) | Reclaiming database file space |
 | [Upgrading from V4.0.x](docs/migration.md) | Offline conversion of older data |

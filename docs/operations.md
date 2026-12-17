@@ -92,7 +92,7 @@ Open the task details (or run `oss-transfer-cli task show ID`) and check in this
 2. Compare **Current** with **Effective limit** in the **Request rate** table. A rate that constantly sits at its limit means the limit is holding the task back: raise the task limit with **Adjust**, or raise the node limits on the **Execution nodes** page. Each node defaults to 2,000 Mbps bandwidth and 100 LIST requests per second (see [Node limits](#node-limits)); raise them on fast networks.
 3. A node card that shows *Automatically reduced* means the storage service is throttling and the Agent is slowing down on purpose (see [Storage throttling](#storage-throttling)).
 4. Many small objects are limited by request latency, not bandwidth. Raise [node concurrency](#node-concurrency) or add Agents (see [Change a task's execution nodes](#change-a-tasks-execution-nodes)).
-5. A task lists the source first. No transfers begin until the scan has found objects; after a restart the scan continues from its checkpoint (see [Resume a scan](#resume-a-scan)). While the scan runs, **Scan progress** in the task details shows the entries examined in this run, the mean time of an entry lookup, and the current directory. The current directory's line says how far the scan has got there: the names read while its names are being read, the position while its entries are examined, and both while a large directory is read and examined at once. A count of names that keeps growing means that the source is still returning a large directory. A directory with 4,096 names or fewer is read completely before its files are examined and migrated; a directory with more than 4,096 names is read and examined incrementally, so objects found early in a large directory begin migrating before the entire directory has been read. The block also says when the source storage has not answered for some time, when the scan is waiting for the node's local file operation limit, and when it has made no progress.
+5. A task lists the source first. No transfers begin until the scan has found objects; after a restart the scan continues from its checkpoint (see [Resume a scan](#resume-a-scan)). While the scan runs, **Scan progress** in the task details shows the entries examined in this run, the mean time of an entry lookup, and the current directory. The current directory's line says how far the scan has got there: the names read while its names are being read, the position while its entries are examined, and both while a large directory is read and examined at once. A count of names that keeps growing means that the source is still returning a large directory. A directory with 4,096 names or fewer is read completely before its files are examined and migrated; a directory with more than 4,096 names is read and examined incrementally, so objects found early in a large directory begin migrating before the entire directory has been read. The block also says when an individual request to the source has been waiting for a response, when the scan is waiting for the node's local file operation limit, and when it has made no progress.
 
 `oss-transfer-cli task nodes ID` shows each node's share of the task limits and whether it is busy.
 
@@ -176,15 +176,15 @@ When every node sees the same change at the source and at least two nodes agree,
 
 Skip the check only when you are certain that every node mounts the same storage but the check cannot pass. An upload source that no node can write usually does not need it, because the precheck then compares sampled files automatically.
 
-On the **Create transfer** page, the **Skip the shared directory check (not recommended)** checkbox appears when two or more nodes are bound. The hint below it depends on the direction. For an upload, it says that a source that no node can write usually does not need the option, because the precheck then compares up to 16 sampled files by size and by their first and last 64 KiB. For a download, it says that the destination must be writable, because the precheck writes a test file through one node and reads it through every node.
+On **Create transfer**, bind at least two nodes and expand **How the shared directory is checked** to review the checks. Read-only upload sources usually need no exception. Download destinations must be writable, and the precheck still tests write access if you skip shared directory verification.
 
-Selecting the checkbox opens the dialog *Skip the shared directory check?*, which lists what happens when the nodes do not mount the same storage. For an upload, different nodes read different data, and files can be missed or uploaded from the wrong copy. For a download, the files are split across each node's own directory, none of which holds the complete data, and the conflict policy only sees each node's own directory. In both cases the task report can still show success, and neither automatic takeover of a lost node nor nodes added later are checked. **Skip the check** stays disabled until you select **I have confirmed that every execution node mounts the same storage**.
+After selecting **Skip the shared directory check (not recommended)**, select **I have confirmed that every execution node mounts the same storage** to enable **Skip the check**. If the mounts differ, uploads can miss files or read the wrong copy. For downloads, each node checks only its own directory for conflicts and the files may end up split across directories. The task can still report success when files are missing.
 
 After you skip the check, the page shows a warning and the summary line includes *Shared directory check skipped*. The precheck panel and its notification read *Paths passed the precheck; the shared directory was not checked*, and each binding shows *Not checked*. The skip is never restored from a draft. If a restored draft had a pending submission that skipped the check, a warning says that the submission may already have been accepted and asks you to check **Transfer tasks** before retrying. To retry the same submission, select the skip option again so that the original request ID is reused.
 
 In an import file, on the **Batch import** tab or for `task import local`, a row skips the check with `"skipSharedCheck": true` and `"skipSharedCheckAcknowledged": true`. The console then shows a warning that names those rows, and the CLI prints one to standard error before it submits.
 
-In the task details, such a task shows the warning *This task skipped the shared directory check*. It explains that nothing verified at creation that the execution nodes mount the same storage, and that nodes added later are not checked either. The task information shows *Shared directory check: Skipped*.
+The **This task skipped the shared directory check** warning in task details explains the risk. Expand **Which nodes are checked** to see which nodes skip verification at runtime.
 
 When you add nodes to such a task with **Edit node**, the new nodes are checked by default using the same method as task creation (including the sampled-file comparison for upload sources that no node can write, and the write probe for download destinations), regardless of whether the task creation skipped the check. To skip the check for the new nodes as well, select **Skip the new nodes' shared directory check (not recommended)** in the dialog, which opens a confirmation dialog listing the consequences. The precheck result for skipped new nodes reads *Paths passed; the shared directory was not checked*.
 
@@ -194,7 +194,7 @@ In the API (`POST /api/master/local-transfers` and `POST /api/master/local-trans
 
 `task show` lists *Shared directory check* as *Skipped (nodes not verified to mount the same storage)* and adds a warning. `task report` prints a warning when a task in the report skipped the check. `task-summary.csv` has a `sharedCheckSkipped` column. When a task in the report skipped the check, `report-metadata.json` also sets `sharedCheckSkipped` to `true` and explains it in English in `sharedCheckSkippedMeaning`, and that task's entry under `tasks` carries `sharedCheckSkipped` as well.
 
-A task that skipped the check runs no shared directory check when it starts, during automatic takeover or when a node rejoins. When nodes are added, the new nodes are checked by default; only the node change itself can skip the check for those new nodes (see above). The Master grants each Agent permission to work in its directory without a check for nodes whose check was skipped. It logs the creation of the task, each grant to an Agent process that did not hold one, each takeover and each rejoin. Recovering a child task of such a download with `task recover-child` also skips the write probe, and the Master logs this as well. Creating a task that skips the check raises the Master database format to schema 12.
+The precheck for new nodes is independent of runtime verification. Skipping the check at creation disables runtime verification for every node, including later additions, at startup, on takeover and when rejoining. Skipping only when adding nodes disables runtime verification just for those additions. The Master logs the creation of the task, each grant to an Agent process that did not hold one, each takeover and each rejoin. Recovering a child task of such a download with `task recover-child` also skips the write probe, and the Master logs this as well. Creating a task that skips the check raises the Master database format to schema 12.
 
 #### Version requirements
 
@@ -238,6 +238,7 @@ These options are set in **Create transfer** or with `task create` (see [CLI](cl
 | --- | --- | --- | --- |
 | **Skip existing objects or files** (default) | `--conflict skip` | `SKIP` | Keeps the existing object or file in place, without comparing size or content |
 | **Overwrite changed objects** | `--conflict changed` | `OVERWRITE_CHANGED` | Overwrites only when the destination looks outdated (rule below); skips the rest |
+| **Overwrite if size differs** | `--conflict size` | `OVERWRITE_SIZE` | Equal sizes are skipped. Same-size edits can be missed. |
 | **Overwrite existing objects or files** | `--conflict overwrite` | `OVERWRITE` | Replaces every existing object or file; everything is transferred again |
 
 Objects that do not exist at the destination are always copied. Under **Overwrite changed objects**, an existing destination object is overwritten when any of the following conditions is met:
@@ -246,7 +247,7 @@ Objects that do not exist at the destination are always copied. Under **Overwrit
 2. Both ETags are plain MD5 ETags (32 hexadecimal digits) and they differ.
 3. The source's Last-Modified time is later than the destination's.
 
-When none of these conditions is met, the object is skipped and counted as skipped. The decision uses listing metadata only; object content is never read. Multipart ETags (`…-N`), weak ETags and local file fingerprints are never compared; an unknown modification time never counts as later.
+The transfer skips the object if none of these conditions hold. It uses listing or HEAD attributes without reading the body. Weak ETags, multipart ETags (`…-N`) and local files cannot participate in a simple MD5 ETag comparison. Continuous sync also uses recorded source fingerprints when available. Missing fingerprints can leave same-size changes undetected.
 
 This policy has several limitations.
 
@@ -258,9 +259,9 @@ The rule compares the clocks of two storage systems. After a first copy, the des
 
 Every Agent of the task must run v4.1.42 or later. Creating such a task on an older Agent fails with *Agent … does not support overwriting changed objects; upgrade it first*, and older Agents cannot join the task.
 
-For a source that keeps changing, the incremental approach is as follows. Run a full migration first, then repeat the same task definition with **Overwrite changed objects** (or with **Skip existing objects or files** and a **Modified after** time) until the remaining changes in each round are small. Then stop writes at the source, run one last round, and [compare](#compare-objects) before switching over. Migrations only copy objects; they do not delete objects. An object deleted at the source still has its copy at the destination. The full cut-over runbook is in [planning](planning.md).
+For an active source, use [continuous sync](#continuous-sync) or repeat a one-time task. **Copy task** opens an editable draft. Review the policy, endpoints, Agents, filters and notifications before submitting it.
 
-After a task under **Skip existing objects or files** finishes, if it skipped objects the task details show a note, because skipped objects may be stale. For tasks between two object stores, the note provides a **Compare objects** button that opens a prefilled comparison. `task show` prints the same note.
+An object skipped by name may already be out of date. Open [object comparison](#compare-objects) from the task details to verify the scope and results.
 
 ### What to transfer
 
@@ -271,6 +272,12 @@ After a task under **Skip existing objects or files** finishes, if it skipped ob
 | Single object | Single object | `--object-key` | Cannot be combined with a prefix |
 | Key list | — | `import-inventory` | One task per `.incr` file; see `help tools` |
 | Modification time | **Modified after**, **Modified before** | `--date-after`, `--date-before` | Compares the source's Last-Modified time. "After" includes the given time; "before" excludes it. `YYYY-MM-DDTHH:mm:ss` is read in the Master's time zone (the form names it, for example UTC); RFC 3339 with a time zone offset is also accepted. The task details and child task details display this time with the offset the Master used when it read the input, and name the time zone, for example "2026/11/1 00:00:00 (UTC)", so the displayed time matches the input rather than being converted to the browser's time zone |
+
+### Object filters and URL lists
+
+Use up to 100 prefix, glob or RE2 regular expression rules on source-relative paths. A single `*` stays within one directory and `**` spans directories. Without includes, all paths are candidates. Otherwise, a path must match at least one include. Exclusions always win regardless of rule order. For example, include `images/**` and exclude `**/*.tmp` to omit temporary files.
+
+URL lists are source-only. For imports to a bucket, put a public HTTP(S) address and a destination key on each line, separated by a tab. The limits are 128 rows and 64 KiB. The origin must support HEAD and GET on the default port. Addresses are stored with the task. Credentials, signed URLs, query strings and fragments are rejected.
 
 ### Destination naming
 
@@ -305,6 +312,23 @@ Transfers copy the object content, `Content-Type`, `Content-Encoding`, `Content-
 
 Objects of 128 MiB or more are written as multipart uploads, in parts of 8 MiB (16 MiB from 1 GiB, larger when needed to stay within 10,000 parts). Their ETags therefore differ from single-part ETags.
 
+## Continuous sync
+
+An object storage source can sync to a bucket or local directory. The first run scans the selected scope. Subsequent notifications cause the Agent to recheck the current source object. Periodic scans catch missed changes. Source deletions leave destination objects intact. Updates to the same key within one task are serialized and duplicate notifications may be coalesced. Use versioning separately if every revision must be retained.
+
+1. In **Create transfer**, select the endpoints and **Continuous sync**. Review the prefix and filters. The default checks for changed objects. Comparing only size can miss same-size rewrites.
+2. Choose the event path. With the built-in queue, the Master receives callbacks. An external queue can accept callbacks through the Master or independent receivers, or the Master can consume an existing queue directly. External queues require a matching [queue component](install.md#queue-component).
+3. For callbacks, generate the address, configure source notifications and save the secret when it is first shown. Share the address and credentials only with the trusted notification service. Resetting the draft callback invalidates the previous credentials and preserves received events. Review the cleanup scope before removing a callback.
+4. Check the initial scan, latest event, pending work and next reconciliation time. For independent receivers, check replicas and lag in the task details. Consult the broker if no reading is available. Zero lag measures consumption. Verify task failures and destination content separately.
+
+Without notifications, scans are the only way to detect changes. Set a reconciliation interval between 15 minutes and 30 days. The default is 24 hours. Reconciliation incurs listing and metadata requests. Master restarts preserve the schedule. Run a manual scan if notifications may have been lost.
+
+### Failure handling
+
+When an Agent disconnects, eligible nodes with access to the required paths can take over. If none is available, wait for recovery. Completed objects remain in place. In-flight objects may restart. While the Master is offline, it cannot schedule new work or accept direct requests. An external queue covers this interval only if producers can still write to it.
+
+To accept events during a Master outage, consume a queue directly or deploy [independent receivers](../eventqueue/receiver/README.md). Use separate failure domains, a redundant ingress and a durable broker. Allow enough retention for downtime and catch-up. Back up the Master database and key before registering the first group. Offline replicas may apply authorization changes late. Block a compromised address at ingress immediately.
+
 ## Task details: attention and failure summary
 
 The task details show what needs attention above the statistics.
@@ -315,9 +339,13 @@ When nodes are offline while the task runs, the display shows *Node ... is offli
 
 `oss-transfer-cli task show ID` prints the same content as an *Attention* line. `exceptions list` shows the cause of each record. The API returns them as `attention`, `failureSummary` and `offlineNodes` in `GET /api/master/tasks/{id}`.
 
+Progress in the task list and for child tasks includes both transferred and skipped data. It uses bytes, or object counts when the total size is zero. The transferred amount excludes skips. For example, skipping all 10 GiB of a task shows 100% progress with 0 B transferred.
+
 When some execution nodes do not report their progress within one second, the task's progress and migrated byte count include only the reporting nodes' in-flight bytes (a lower bound). The task details and the list-row tooltip name the nodes that did not report. While this applies, the task's current speed, average speed and request rates are hidden. Child task and file progress on reporting nodes show as usual; those on a silent node name it. The API returns `liveProgress: "PARTIAL"` and `unreportedNodes` alongside the other task detail fields.
 
 In the progress and migrated bytes of tasks and child tasks, the part still in transfer is measured at the destination. For uploads to object storage it counts the bytes the destination has confirmed plus the bytes the current requests have handed to the network, and a failed request's bytes are withdrawn; for downloads to a local directory it counts the bytes written to the temporary file. Until the destination has confirmed all of an object's data, that object's progress shows at most 99.9%. Some of the bytes handed to the network may still sit in local send buffers; the destination's confirmation is what counts in the end. The current speed is the rate sent to the destination, including bytes sent again after a failed request, while the bandwidth on the **Execution nodes** page is the rate read from the source, so the two can differ. Execution nodes older than v4.1.47 still count source reads for speed and progress, and the task details say so.
+
+Under **Transfer statistics**, switch between transfer speed, cumulative objects copied and request rate. Hover, tap or use the arrow keys to inspect a sample. Gaps indicate missing readings. The final count reflects the completed task record. The Master keeps up to ten minutes of samples for each of up to 256 tasks in memory. A new run, a restart or eviction can discard older samples.
 
 ## Task reports
 
@@ -354,11 +382,13 @@ Reason codes in `file-results.csv` include `TRANSFER_FAILED` (see the error mess
 
 ## Compare objects
 
-Under **Tools → Compare objects**, choose a single object or a bucket/prefix on each side. In a prefix comparison, the source prefix is replaced with the target prefix: `images/a.jpg` under `images/` matches `backup/a.jpg` under `backup/`. An empty prefix covers the whole bucket. Results include objects missing from either side.
+Under **Tools → Compare objects**, select buckets, local directories or a public URL list as the source. For local paths choose an Agent with access. With source prefix `images/` and target prefix `backup/`, the key `images/a.jpg` maps to `backup/a.jpg`.
+
+Starting from task details carries over the endpoints and task filters. A standalone comparison can use multiple include and exclude rules. One-way comparison checks the source set only. Turn it off to report extra destination objects.
 
 Each Agent runs one comparison at a time. The Master starts a comparison on an online Agent that has no comparison running, preferring Agents that have been upgraded to this version; the results are stored on that Agent. From the CLI, use `object compare` (see [CLI](cli.md#compare-stored-objects)).
 
-Two modes are available.
+**Size only** works across supported endpoints. Equal length does not prove equal content. Local directories and URL lists also support SHA-256. Metadata comparison requires two object storage endpoints.
 
 **Metadata (does not read content)** sends a HEAD request for each object on both sides and compares the size, `Content-Type`, `Content-Encoding`, `Content-Disposition`, `Cache-Control` and custom metadata, that is, the properties that transfers preserve. Matching metadata does not prove matching content. Modification times and storage classes are not compared.
 
@@ -383,7 +413,7 @@ Each compared object gets one of the following results:
 
 Every result except `MATCH` is stored as a difference. The counts cover every compared object; "differences" in the list means every result except *Match*.
 
-In metadata mode each Agent compares up to 32 objects at once; in content mode up to 8. Each side is listed in pages of 1,000 keys. Comparisons have no task limits, but they share the node's request and bandwidth limits with transfers on that node (see [Node limits](#node-limits)), so a large comparison and busy transfers slow each other down.
+Set comparison concurrency between 1 and 64. The default is 32 objects for metadata or size and 8 for content. Comparisons share Agent request and bandwidth limits with transfers. Review throttling and storage charges before increasing concurrency.
 
 In metadata mode each object requires a HEAD request on each side. At the default HEAD limit of 2,800 requests/s, up to about 1,400 objects per second can be compared; the latency of the storage service often sets a lower actual rate. In content mode the reads of both sides count against the node bandwidth limit, so each byte counts twice: at the default 2,000 Mbps, a comparison covers up to about 125 MB of objects per second.
 
@@ -492,7 +522,7 @@ Update the Agents (see [Software updates](#software-updates)). Comparisons that 
 ### Limitations
 
 - A comparison is not a point-in-time snapshot: each object is compared when its turn comes. Pause writes if you need a fixed dataset verified.
-- Only S3-compatible object storage can be compared; local directories cannot.
+- Local directories must be readable by the selected Agent. URL lists can only be sources. Use size or content checks with these endpoints.
 - Listings must return keys in ascending byte order, as S3 requires. Storage that lists in another order fails the comparison, which cannot be continued.
 - Keys are matched byte for byte after removing each prefix, without case folding, Unicode normalization or slash cleanup.
 
@@ -657,7 +687,7 @@ When you no longer need an Agent, or want to replace it:
 
 1. Stop or finish the tasks that use it, or move the tasks to other nodes first (see [Change a task's execution nodes](#change-a-tasks-execution-nodes)). The Master refuses to remove an Agent that an unfinished task uses; completed and stopped tasks do not block the removal.
 2. Export anything you want to keep. Per-object results of [task reports](#task-reports) and [object comparison](#export-results) results are stored on the Agent. After the Agent is removed, the results stored on it are no longer available: a task report exported later for a task that had child tasks on that node is incomplete (objects on that node are `UNKNOWN`), and the Agent's comparisons disappear from the comparison history. Tasks that never ran child tasks on the removed node are not affected. Save the task reports (`oss-transfer-cli task report ID`) and comparison results (`oss-transfer-cli object export ID`) first. The removal dialog and `agent remove` without `--yes` also give this reminder.
-3. On the **Execution nodes** page, choose **Remove node**, or run `oss-transfer-cli agent remove NODE --yes`. The CLI confirms: *Removed node NODE; it can no longer connect to the cluster. An Agent running in a container stays idle until the container is removed; any other Agent stops by itself and does not restart. Its program and data are not deleted. To delete them, use the way it was deployed: for an installer installation, run the installer on that host with --uninstall --role agent; for a container, remove the container and its volume; remove a Windows service or a manually run program by hand (see the uninstall section of the installation guide)*.
+3. Choose **Remove node** under **Execution nodes** or run `oss-transfer-cli agent remove NODE --yes`. The node can no longer reconnect. A containerized Agent stays idle and other Agents exit. Local data is retained.
 4. On the Agent host, [uninstall](install.md#uninstall) it, or leave it stopped.
 
 The removed Agent writes to its service log *Service failed: agent enrollment was revoked by the Master. This Agent was removed from the cluster or its enrollment was revoked on the Master, so the service has stopped and will not restart automatically …* and exits. The behavior on each system:
@@ -906,7 +936,7 @@ A request already accepted by object storage may finish after its client is canc
 
 Open a task, then **Execution details → Execution nodes → Edit node**, or use [`oss-transfer-cli task nodes`](cli.md#change-a-tasks-execution-nodes). The API endpoint is `GET`/`POST /api/master/tasks/{id}/nodes`. The dialog lists the current nodes with their state, the scanning node, unfinished child tasks, and each node's share of the task's bandwidth and QPS limits with its demand (see [Task limits across nodes](#task-limits-across-nodes)).
 
-When adding a node, only online, enrolled Agents that support task leases, recovery fencing and queued handoff can be added; the same checks gate automatic takeover. Older Agents are listed but cannot be selected, with a reason given; tasks whose current nodes are too old also reject the addition; an Agent that is being updated must finish its update first. For upload and download tasks, each added node needs the local path of the task's shared directory. The system runs the same preflight as task creation (see [Shared directory verification](#shared-directory-verification)), including the sampled-file fallback for an upload source that no node can write. A task that skipped the shared directory check does not check added nodes either, but requires confirmation that the new nodes mount the same storage. A new node starts as *Joining*: it receives no work until the Master has revoked any residual authority on it, verified its shared directory against the task's marker file or sampled-file baseline (unless the task skipped the check), and issued a fresh ownership epoch. After that it receives future child tasks, and queued children that never started are also moved to it through the queue handoff mechanism. Adding a node to a single-node task first enables lease fencing for the task; the existing node's running transfers pause briefly while that is armed and continue from their saved progress. Adding a node switches an affinity task to balanced placement, so the added node receives work instead of only holding a share of the limits.
+When adding a node, only online, enrolled Agents that support task leases, recovery fencing and queued handoff can be added; the same checks gate automatic takeover. Older Agents are listed but cannot be selected, with a reason given; tasks whose current nodes are too old also reject the addition; an Agent that is being updated must finish its update first. For upload and download tasks, each added node needs the local path of the task's shared directory. The system runs the same preflight as task creation (see [Shared directory verification](#shared-directory-verification)), including the sampled-file fallback for an upload source that no node can write. New nodes go through the shared directory precheck by default. Skipping it requires a new confirmation that they mount the same storage. A new node starts as *Joining*: it receives no work until the Master has revoked any residual authority on it, verified its shared directory against the task's marker file or sampled-file baseline (unless that node skips runtime verification), and issued a fresh ownership epoch. After that it receives future child tasks, and queued children that never started are also moved to it through the queue handoff mechanism. Adding a node to a single-node task first enables lease fencing for the task; the existing node's running transfers pause briefly while that is armed and continue from their saved progress. Adding a node switches an affinity task to balanced placement, so the added node receives work instead of only holding a share of the limits.
 
 When removing a node, at least one node that can receive work must remain; joining nodes do not count, because a joiner may never finish its handshake. To replace a node, add the new one first and remove the old one after it has joined.
 

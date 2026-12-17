@@ -183,18 +183,23 @@ For a running task, `task retry <ID>` retries only the failed objects in finishe
 
 ## Create tasks and set rate limits
 
-The CLI supports three directions: between object stores (`oss-to-oss`), download to local (`oss-to-local`) and upload from local (`local-to-oss`). `help task create` lists every option; [task options](operations.md#task-options) explains their meaning.
+`task create` supports bucket copies (`oss-to-oss`), downloads (`oss-to-local`), uploads (`local-to-oss`) and public URL imports (`url-to-oss`). Run `help task create` for flags and see [Task options](operations.md#task-options) for scope.
 
 ```sh
 oss-transfer-cli task create oss-to-oss source/photos target/archive --prefix 2026/ --mapping replace-prefix --target-prefix backup/2026/ --conflict changed
 oss-transfer-cli task create oss-to-oss source/photos target/archive --node 10.0.0.2,10.0.0.3 --date-after 2026-11-01T00:00:00
 oss-transfer-cli task create oss-to-local source/photos --binding 10.0.0.2=/data/download
 oss-transfer-cli task create local-to-oss target/archive --binding 10.0.0.2=/data/upload --target-prefix upload/
+oss-transfer-cli task create url-to-oss urls.tsv target/archive
+oss-transfer-cli task create oss-to-oss source/photos target/archive --sync --include 'images/**' --exclude-regex '[.]tmp$'
 ```
 
 Several commonly used options:
 
-- `--conflict skip|overwrite|changed` chooses the [conflict policy](operations.md#conflict-policies); the default is `skip`. `--overwrite` is equivalent to `--conflict overwrite` and cannot be combined with another `--conflict` value. `changed` requires Agents of v4.1.42 or later.
+- Set the [conflict policy](operations.md#conflict-policies) with `--conflict skip|overwrite|changed|size`. A one-time task defaults to `skip` and continuous sync defaults to `changed`. The `size` policy misses same-size edits. `--overwrite` is equivalent to `--conflict overwrite`.
+- Repeat `--include`, `--exclude`, `--include-regex`, `--exclude-regex`, `--include-prefix` and `--exclude-prefix` as needed. Exclusions take precedence on relative paths.
+- Use `--sync` with an object storage source. Set `--reconcile-minutes` between 15 and 43200. The default is 1440. Source deletions leave the destination intact.
+- Each line of `urls.tsv` contains a public URL and a destination key separated by a tab. The URL is saved with the task. Do not use signed links.
 - `--date-after` and `--date-before` accept `YYYY-MM-DDTHH:mm:ss` (interpreted in the Master's time zone) or RFC 3339 format with a time zone offset.
 - `--distribution balanced|affinity` chooses how child tasks are distributed.
 - `import buckets|tasks|local FILE` creates tasks in bulk from a file; see `help task import`.
@@ -235,6 +240,14 @@ QPS values are average rates and may be fractional, ranging from 0.000001 to 1,0
 `task show ID` displays the current limits and their scope, and shows the live request rates alongside the task limit and the effective limit. The *Request rate*, *Task request limit* and *Effective request limit* lines are rounded to one decimal place, so a limit below 0.05 shows as 0; the *LIST / GET QPS*, *HEAD QPS* and *PUT QPS* lines show exact values. The current speed is the rate of bytes sent to the target (including bytes re-sent after a failure), averaged over the last few seconds. When some execution nodes run an older version, the speed line notes that speed and progress are measured at the source for those nodes. The node page's bandwidth is the source-side read rate and may differ from the task's current speed. `task nodes ID` shows each node's share.
 
 Task limits are totals: the Master distributes them among the active Agents by demand. Nodes that have work share almost all of the limit evenly, while idle nodes keep a small floor (see [task limits across nodes](operations.md#task-limits-across-nodes)). Node limits (see [set node limits](#set-node-limits)) still apply; a request must satisfy both.
+
+### Reuse a task and connect events
+
+`oss-transfer-cli task copy 42 --output task.json` writes settings to a local file. Review them and use the import type shown in the output. Copying leaves the task list unchanged.
+
+`oss-transfer-cli task callback status 42` shows callback status. Use `task callback create`, `rotate` and `disable` to manage the callback. See `help task` for providers and required arguments. The address and secret are shown only once. Keep the output out of shared logs.
+
+Run `oss-transfer-cli queue export ./queue` to export the [queue component](install.md#queue-component) from the six supported platform packages. Select a new directory. Export works offline without Master login.
 
 ## Exceptions and retries
 
@@ -342,7 +355,7 @@ oss-transfer-cli agent remove storage-01 --yes
 
 `--child-concurrency` (1 to 256, default 32) and `--object-concurrency` (objects per child task, 1 to 64, default 4) take effect immediately; one node can transfer up to 256 × 64 = 16,384 objects at once, while products above 1,024 require an execution node of v4.1.50 or later and a sufficient open-file limit on that node (see [node concurrency](operations.md#node-concurrency)). `--scan-concurrency` (1 to 16, default 2) sets how many scans the node can run at once. Lowering it does not interrupt running scans; new scans start only after the number of running scans drops below the new limit. Agents running an older version keep a fixed scan concurrency of 2 until they are updated. `node list` shows a **Scans** column, for example `1/2` meaning 1 scan running under a limit of 2. `--local-root` replaces the list of directories the node may use for local transfers. The node rejects a directory that is not an absolute path on its own operating system, or more than 100 directories.
 
-When the node still has active tasks, `agent remove` is refused. After removal, the command prints on standard error: *Removed node NODE; it can no longer connect to the cluster. An Agent running in a container stays idle until the container is removed; any other Agent stops by itself and does not restart. Its program and data are not deleted. To delete them, use the way it was deployed: for an installer installation, run the installer on that host with --uninstall --role agent; for a container, remove the container and its volume; remove a Windows service or a manually run program by hand (see the uninstall section of the installation guide)* (see [remove a node](operations.md#remove-a-node)).
+The Master rejects `agent remove` while the node has active tasks. After removal, a containerized Agent stays idle and other Agents exit. Local programs and data remain. The command shows how to [preview removal](install.md#uninstall) for each deployment method.
 
 ## Set node limits
 
@@ -376,10 +389,12 @@ The V4 commands `rate-limit`, `list-rate-limit`, `rate-limit-history [N]` and `s
 
 ## Compare stored objects
 
-`object compare` starts a comparison: use `--scope object` to compare a single object, or `--scope prefix` to compare a bucket or prefix. The comparison is executed by the Master on an Agent. `--mode metadata` compares size and metadata through HEAD requests; `--mode content` computes SHA-256 on both sides by streaming, without staging anything on disk. The checks and results are described in [object comparison](operations.md#compare-objects); see `help object` for the parameters.
+`object compare` accepts buckets, local directories and URL lists as sources. Use `--task-id` to inherit endpoints and filters. Standalone comparisons accept repeated include and exclude rules. `--size-only` misses same-size edits. `--download` streams both sides for SHA-256 checks and can incur transfer charges. `--mode metadata` requires two object stores. Add `--one-way` to ignore extra destination objects and `--checkers` to set concurrency from 1 to 64.
 
 ```sh
 oss-transfer-cli object compare --source-bucket source/photos --dest-bucket target/archive --scope prefix --source-prefix 2026/ --dest-prefix 2026/ --mode metadata
+oss-transfer-cli object compare --task-id 42 --size-only --one-way --checkers 8
+oss-transfer-cli object compare --source-local /data/photos --dest-bucket target/archive --node 10.0.0.2 --download
 oss-transfer-cli object list
 ```
 

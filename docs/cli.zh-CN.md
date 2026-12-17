@@ -183,18 +183,23 @@ oss-transfer-cli task resume "$TRANSFER_TASK"
 
 ## 创建任务和设置限速
 
-CLI 支持三个方向：对象存储之间（`oss-to-oss`）、下载到本地（`oss-to-local`）、从本地上传（`local-to-oss`）。`help task create` 列出全部选项，[迁移选项](operations.zh-CN.md#迁移选项)解释它们的含义。
+`task create` 支持对象存储之间迁移（`oss-to-oss`）、下载（`oss-to-local`）、上传（`local-to-oss`）和公开 URL 清单导入（`url-to-oss`）。用 `help task create` 查看选项，适用范围见[迁移选项](operations.zh-CN.md#迁移选项)。
 
 ```sh
 oss-transfer-cli task create oss-to-oss source/photos target/archive --prefix 2026/ --mapping replace-prefix --target-prefix backup/2026/ --conflict changed
 oss-transfer-cli task create oss-to-oss source/photos target/archive --node 10.0.0.2,10.0.0.3 --date-after 2026-11-01T00:00:00
 oss-transfer-cli task create oss-to-local source/photos --binding 10.0.0.2=/data/download
 oss-transfer-cli task create local-to-oss target/archive --binding 10.0.0.2=/data/upload --target-prefix upload/
+oss-transfer-cli task create url-to-oss urls.tsv target/archive
+oss-transfer-cli task create oss-to-oss source/photos target/archive --sync --include 'images/**' --exclude-regex '[.]tmp$'
 ```
 
 几个常用选项：
 
-- `--conflict skip|overwrite|changed` 选择[冲突策略](operations.zh-CN.md#冲突策略)，默认 `skip`。`--overwrite` 等同 `--conflict overwrite`，不能与其他 `--conflict` 值同时使用。`changed` 需要 v4.1.42 及以上版本的执行节点。
+- `--conflict skip|overwrite|changed|size` 设置[冲突策略](operations.zh-CN.md#冲突策略)。单次任务默认 `skip`，持续同步默认 `changed`。`size` 会漏掉同大小改写。`--overwrite` 等同 `--conflict overwrite`。
+- `--include`、`--exclude`、`--include-regex`、`--exclude-regex`、`--include-prefix` 和 `--exclude-prefix` 可以重复。筛选相对路径时排除优先。
+- `--sync` 适用于对象存储源，`--reconcile-minutes` 取值为 15 到 43200，默认 1440。源端删除不会影响目标。
+- `urls.tsv` 每行包含公开 URL 和目标 Key，用制表符分隔。地址会保存在任务中，请勿使用签名链接。
 - `--date-after` 和 `--date-before` 接受 `YYYY-MM-DDTHH:mm:ss`（按 Master 时区解释），或带时区偏移的 RFC 3339 格式。
 - `--distribution balanced|affinity` 选择子任务的分发方式。
 - `import buckets|tasks|local 文件` 从文件批量创建任务，见 `help task import`。
@@ -235,6 +240,14 @@ QPS 是平均速率，可以是小数，范围 0.000001–1,000,000,000。`--lis
 `task show ID` 显示当前限速及其适用范围，并把实时请求速率与任务上限、生效上限对照列出。*请求速率*、*任务请求上限* 和 *生效请求上限* 各行保留一位小数，低于 0.05 的上限显示为 0；*LIST / GET QPS*、*HEAD QPS*、*PUT QPS* 各行显示精确值。当前速度是发往目标端的速率（含请求失败后重新发送的字节），取最近几秒的平均值。部分执行节点为旧版本时，速度行注明这些节点的速度和进度按读取源端计算。节点页的带宽仍是读取源端的速率，可能与任务的当前速度不同。`task nodes ID` 显示每个节点的份额。
 
 任务限速是总量：Master 按需求把它分给活动的执行节点。有工作的节点平分绝大部分限速，空闲节点只保留很小的下限（见[任务限速在节点间的分配](operations.zh-CN.md#任务限速在节点间的分配)）。节点限速（见[设置节点限速](#设置节点限速)）仍然生效，请求需要同时满足两者。
+
+### 复用任务和接入事件
+
+`oss-transfer-cli task copy 42 --output task.json` 将配置写入本地文件。核对内容后按输出提示选择导入类型。复制操作不会创建新任务。
+
+`oss-transfer-cli task callback status 42` 查看回调状态。生成、轮换和停用回调使用 `task callback create`、`rotate` 和 `disable`。先用 `help task` 查看来源与必填项。地址和密钥只显示一次，请勿将输出写入共享日志。
+
+六种受支持的平台包可以离线导出[队列组件](install.zh-CN.md#队列组件)。运行 `oss-transfer-cli queue export ./queue`。输出目录必须尚未创建。导出无需登录 Master。
 
 ## 异常记录和重试
 
@@ -342,7 +355,7 @@ oss-transfer-cli agent remove storage-01 --yes
 
 `--child-concurrency`（1–256，默认 32）和 `--object-concurrency`（每个子任务的对象并发，1–64，默认 4）立即生效，单节点最多同时传输 256 × 64 = 16,384 个对象；两者乘积超过 1,024 时，需要 v4.1.50 及以上的执行节点且节点的打开文件数上限足够（见[节点并发](operations.zh-CN.md#节点并发)）。`--scan-concurrency`（1–16，默认 2）设置该节点同时运行的扫描数。调低时不会中断正在运行的扫描，运行中的扫描数低于新上限后才开始新的扫描。旧版 Agent 的扫描并发固定为 2，升级后才能修改。`node list` 新增“扫描”列，例如 `1/2` 表示正在运行 1 个扫描、上限为 2。`--local-root` 替换该节点可用于本地迁移的目录列表。节点会拒绝不是本机操作系统绝对路径的目录，或超过 100 个的目录。
 
-执行节点上还有活动任务时，`agent remove` 会被拒绝。移除后，命令在标准错误中显示：*已移除执行节点 节点，它不能再连接集群。以容器运行的 Agent 会保持空闲，直到容器被删除；其他方式运行的 Agent 会自行停止且不再重启。节点上的程序和数据不会被删除；需要时请按其部署方式删除：用安装脚本安装的，在该主机运行安装脚本并加 --uninstall --role agent；容器请删除容器和数据卷；Windows 服务和手动运行的程序请手动删除（见安装文档的“卸载”一节）*（见[移除执行节点](operations.zh-CN.md#移除执行节点)）。
+节点上仍有活动任务时，`agent remove` 会被拒绝。移除节点后，容器内的 Agent 保持空闲，其他 Agent 退出。节点上的程序和数据仍保留。命令会显示不同部署方式的[卸载预览](install.zh-CN.md#卸载)指令。
 
 ## 设置节点限速
 
@@ -376,10 +389,12 @@ V4 的命令 `rate-limit`、`list-rate-limit`、`rate-limit-history [N]` 和 `se
 
 ## 比对存储的对象
 
-`object compare` 启动一次比对：用 `--scope object` 比对单个对象，用 `--scope prefix` 比对存储桶或前缀。比对由 Master 安排在某个执行节点上执行。`--mode metadata` 通过 HEAD 请求比较大小和元数据；`--mode content` 以流式方式对两端对象计算 SHA-256，不在磁盘上暂存。检查方式和结果见[对象比对说明](operations.zh-CN.md#对象比对)，参数见 `help object`。
+`object compare` 支持对象存储、本地目录和作为源端的 URL 清单。`--task-id` 沿用任务端点和筛选。单独发起比对时可重复指定包含和排除规则。`--size-only` 只检查大小，会漏掉同大小改写。`--download` 流式读取两端并比较 SHA-256，可能产生流量费用。`--mode metadata` 仅适用于两个对象存储端点。`--one-way` 忽略目标多余项，`--checkers` 指定 1 到 64 的并发数。
 
 ```sh
 oss-transfer-cli object compare --source-bucket source/photos --dest-bucket target/archive --scope prefix --source-prefix 2026/ --dest-prefix 2026/ --mode metadata
+oss-transfer-cli object compare --task-id 42 --size-only --one-way --checkers 8
+oss-transfer-cli object compare --source-local /data/photos --dest-bucket target/archive --node 10.0.0.2 --download
 oss-transfer-cli object list
 ```
 

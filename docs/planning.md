@@ -230,7 +230,7 @@ These records are kept until the task is permanently deleted; stopping a task or
 
 ## Verify a large migration
 
-Use [object comparison](operations.md#compare-objects) to verify the data after migration (**Tools → Compare objects**, or `oss-transfer-cli object compare`). It has two modes.
+Use [object comparison](operations.md#compare-objects) over the same scope after a transfer. Starting from a task carries over its filters. A size check quickly finds missing objects and length differences but misses same-size edits. Use size or content checks for local directories and URL lists.
 
 Metadata mode sends one HEAD request per object on each side and compares size, content-related headers and custom metadata, without reading content. Use it for all objects.
 
@@ -246,11 +246,13 @@ When exporting results, confirm that `summary.json` in the ZIP has `complete: tr
 
 If there are inconsistent objects, the export's `retry-source-keys.incr` lists the missing or inconsistent keys. Import it with `import-inventory ... --overwrite` to transfer these objects again (see [export results](operations.md#export-results)).
 
-In the task details of an object storage to object storage task, **Compare source and target** opens the comparison form pre-filled with the task's buckets and prefixes.
+Select **Compare source and target** from a task, review the inherited endpoints, scope and filters, then choose a comparison mode.
 
 ## Incremental migration and cut-over
 
-During a large-scale copy, the data usually continues to change. The approach is to copy in rounds and stop writes only during the last, short round.
+For a live source, configure [continuous sync](operations.md#continuous-sync) so changes can queue during the first scan. Before cutover, stop writes, wait for pending objects and queue lag to reach zero, reconcile manually and compare the same scope. Keep periodic reconciliation enabled. Notification outages, expired records and credential changes can leave gaps.
+
+Use the rounds below if the source cannot send events or transfers must run in fixed windows.
 
 ### What each conflict policy does with existing objects
 
@@ -258,6 +260,7 @@ During a large-scale copy, the data usually continues to change. The approach is
 | --- | --- | --- |
 | Skip existing objects or files (default) | `skip` | Skipped by name only. Objects modified at the source remain the old version on the target. |
 | Overwrite changed objects | `changed` | Overwritten when it appears changed (rules below); otherwise skipped |
+| Overwrite if size differs | `size` | Same-size objects are skipped, so rewrites can be missed. |
 | Overwrite existing objects or files | `overwrite` | Always copied again |
 
 **Overwrite changed objects** decides from the metadata of the listing and one HEAD request, without reading content. It overwrites the target object when any of the following conditions is met:
@@ -266,7 +269,7 @@ During a large-scale copy, the data usually continues to change. The approach is
 - Both ETags are plain MD5 ETags (32 hexadecimal digits) and they differ.
 - The source's Last-Modified time is later than the target's.
 
-Otherwise the object is skipped and counted as skipped.
+A one-time transfer skips the object if none of the conditions hold. Continuous sync also considers recorded source fingerprints. Verify important data with content comparison.
 
 This policy has several limitations. If an object is modified at the source without a change in size, has a multipart ETag (`…-N`) or another non-MD5 format, and its Last-Modified time is not later than the target's, the policy cannot detect the change. Multipart ETags and the fingerprints of local files are never compared.
 
@@ -288,7 +291,7 @@ This policy requires Agents on v4.1.42. The Master refuses the policy when a sel
 2. Run incremental rounds. Create the same task again with **Overwrite changed objects** (`--conflict changed`). Each round lists the entire source again and checks each existing object, copying only new and changed objects. Repeat until a round is short enough to fit in your maintenance window. To reduce the listing scope, you can add **Modified after** (`--date-after`), which filters by the source's Last-Modified time interpreted in the server's time zone. Choose a time well before the previous round started, to allow for clock differences.
 3. Freeze writes at the source. Stop the applications from writing, or switch them to read-only.
 4. Run the final round. Run one more round with **Overwrite changed objects** and wait until it reaches **Completed** with no failed objects.
-5. Verify. Run a metadata comparison for each prefix and content comparisons for samples (see [verification](#verify-a-large-migration)). A result of **No differences found** means all objects match; confirm that the number of checked objects is greater than zero, because a comparison that found no objects does not display this result. If objects are missing or inconsistent, export the comparison results, transfer `retry-source-keys.incr` again with `import-inventory ... --overwrite`, and compare again.
+5. Compare the migration scope. Review missing, different, unreadable and extra destination objects. Identical sizes or metadata can still hide different content. Use SHA-256 for critical data.
 6. Switch the applications to the target endpoint, bucket and keys.
 7. Keep the source read-only until you are sure you no longer need it.
 

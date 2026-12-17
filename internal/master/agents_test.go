@@ -46,7 +46,14 @@ func newAgentHTTPFixture(t *testing.T) *agentHTTPFixture {
 	if agentFixtureCredential.err != nil {
 		t.Fatal(agentFixtureCredential.err)
 	}
+	// Seed a distinct, persisted session per fixture. Repeating an Argon2
+	// login in every business test exhausts the emulated runners. The real
+	// HTTP path below still validates the session against the user revision.
 	var err error
+	f.admin, err = randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.db, err = state.Open(f.path)
 	if err != nil {
 		t.Fatal(err)
@@ -56,6 +63,11 @@ func newAgentHTTPFixture(t *testing.T) *agentHTTPFixture {
 		if err := tx.Put("users", "admin", User{
 			Username: "admin", DisplayName: "admin", Role: "admin",
 			PasswordHash: agentFixtureCredential.hash, Revision: 1,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Put("sessions", tokenKey(f.admin), session{
+			Username: "admin", UserRevision: 1, ExpiresAt: time.Now().Add(24 * time.Hour),
 		}); err != nil {
 			return err
 		}
@@ -73,12 +85,7 @@ func newAgentHTTPFixture(t *testing.T) *agentHTTPFixture {
 	if initialPassword := f.open(t); initialPassword != "" {
 		t.Fatal("existing administrator unexpectedly replaced")
 	}
-	status, body := request(t, f.http.Client(), "POST", f.http.URL+"/api/auth/login", "", map[string]string{"username": "admin", "password": agentFixturePassword})
-	if status != 200 {
-		t.Fatalf("fixture login: HTTP %d", status)
-	}
-	f.admin = body["token"].(string)
-	status, _ = request(t, f.http.Client(), "PUT", f.http.URL+"/api/master/network", f.admin, map[string]string{"publicUrl": "https://master.example:1685"})
+	status, _ := request(t, f.http.Client(), "PUT", f.http.URL+"/api/master/network", f.admin, map[string]string{"publicUrl": "https://master.example:1685"})
 	if status != 200 {
 		t.Fatalf("fixture legacy default endpoint: HTTP %d", status)
 	}

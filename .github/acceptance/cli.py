@@ -53,9 +53,12 @@ def main():
         return proc, log
 
     def cli(*arguments, expected=0, input_text=None):
+        # Password hashing is CPU-heavy under emulation. Let the real CLI's
+        # 60-second HTTP timeout report the failure before the process guard.
+        guard = 75 if arguments[0] in ("login", "change-password") else 20
         result = subprocess.run([str(args.cli.resolve()), "--host", origin, "--json", *arguments],
                                 cwd=root, env=environment, input=input_text, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, encoding="utf-8")
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=guard, encoding="utf-8")
         if result.returncode != expected:
             # Do not include successful invitation output or secret inputs in diagnostics.
             raise AssertionError(f"CLI {arguments[0:2]} exited {result.returncode}, expected {expected}: {result.stderr}")

@@ -638,6 +638,19 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Progress includes data sent but not yet confirmed by the destination. If a request fails, its bytes are deducted.",
     ja: "送信済みで転送先がまだ確認していないデータも進捗に含まれます。リクエストが失敗すると、その送信分を差し引きます。",
   },
+  "数据已全部被目标端接收，正在完成分片上传，或把文件同步到磁盘并发布": {
+    en: "The destination has received all data; the multipart upload is being completed, or the file is being synced and published",
+    ja: "転送先がすべてのデータを受信しました。マルチパートアップロードを完了しているか、ファイルをディスクに同期して公開しています",
+  },
+  "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行": {
+    en: "This Agent is an older version; progress counts source reads, and writing to the destination may still be in progress",
+    ja: "この実行ノードは旧バージョンのため、進捗は転送元の読み取り量で計算されており、転送先への書き込みは継続中の可能性があります",
+  },
+  "已传输为目标端已确认的字节，加上各请求本次尝试已交给网络的字节；请求失败时，该次尝试的字节会撤回。":
+    {
+      en: "Transferred bytes are those the destination has confirmed, plus the bytes the current attempt of each request has handed to the network; a failed attempt's bytes are withdrawn.",
+      ja: "転送済みのバイト数は、転送先が確認したバイト数に、各リクエストの現在の試行がネットワークに渡したバイト数を加えた値です。失敗した試行のバイト数は差し引かれます。",
+    },
   "发往目标端的速率（最近几秒的平均值），包含请求失败后重新发送的字节。": {
     en: "Rate of data sent to the destination, averaged over the last few seconds, including bytes sent again after a failed request.",
     ja: "転送先へ送信している速度（直近数秒の平均）です。失敗したリクエストの再送分を含みます。",
@@ -737,6 +750,10 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   所属任务: { en: "Task", ja: "対象タスク" },
   "任务 #{id}": { en: "Task #{id}", ja: "タスク #{id}" },
   重试失败项: { en: "Retry failed items", ja: "失敗した項目を再試行" },
+  "查看异常及重试结果，导出记录。": {
+    en: "Review exceptions and retry results, and export records.",
+    ja: "例外と再試行の結果を確認し、記録をエクスポートします。",
+  },
   重试节点: { en: "Retry node", ja: "再試行ノード" },
   重试未完成: { en: "Retry incomplete", ja: "再試行未完了" },
   重试结果: { en: "Retry result", ja: "再試行の結果" },
@@ -3490,6 +3507,10 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Skipped {n} entries found earlier",
     ja: "発見済みの {n} 件は再確認を省略しました",
   },
+  "其中 {n} 项此前已发现，未再次检查": {
+    en: "Already found and not examined again: {n}",
+    ja: "うち {n} 件は発見済みのため、再確認していません",
+  },
   "{n} 项在检查前已被删除，已跳过": {
     en: "Deleted before examination and skipped: {n}",
     ja: "{n} 件は確認前に削除されていたため、スキップしました",
@@ -3502,11 +3523,23 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Local file operations are rate-limited",
     ja: "ローカルファイル操作の制限に達しました",
   },
+  "源存储已有 {d} 未响应": {
+    en: "The source storage has not responded for {d}",
+    ja: "転送元ストレージから {d} 応答がありません",
+  },
+  正在等待本节点的本地文件操作限制: {
+    en: "Waiting for this node's local file operation limit",
+    ja: "このノードのローカルファイル操作の上限を待っています",
+  },
   正在保存扫描结果: {
     en: "Saving scan results",
     ja: "スキャン結果を保存しています",
   },
   "{d}内无新进展": {
+    en: "No progress for {d}",
+    ja: "{d} 進捗がありません",
+  },
+  "已有 {d} 没有新进展": {
     en: "No progress for {d}",
     ja: "{d} 進捗がありません",
   },

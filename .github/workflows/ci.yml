@@ -715,7 +715,9 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.freebsd_arm64 && '["arm64"]' || '["amd64"]') }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: 25
+    # The two-vCPU ARM guest runs without KVM. A cold image can spend
+    # 18 minutes booting and installing Python before any tests start.
+    timeout-minutes: ${{ matrix.arch == 'arm64' && 90 || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -799,8 +801,18 @@ jobs:
             . /tmp/oss-qa-tests.env
             transfer=core
             if [ "$QA_SCOPE" = full ]; then transfer=full; fi
+            # Keep the two emulated CPUs available to the service and transfer
+            # tests. Run the same unit shards separately with their usual limits.
+            unit=$QA_SCOPE
+            if [ "$QA_ARCH" = arm64 ]; then unit=none; fi
+            acceptance=0
             "$py" .github/acceptance/run-platform.py --platform "freebsd/$QA_ARCH" --test-binaries output/test-binaries --bin-dir /tmp/oss-transfer-package \
-              --unit "$QA_SCOPE" --transfer "$transfer"
+              --unit "$unit" --transfer "$transfer" || acceptance=$?
+            if [ "$QA_ARCH" = arm64 ]; then
+              "$py" .github/acceptance/test-binaries.py run --platform "freebsd/$QA_ARCH" --directory output/test-binaries \
+                --repo "$PWD" --output output/unit --parallel 2 --scope "$QA_SCOPE"
+            fi
+            exit "$acceptance"
             TESTS
             mkdir -p output
             printf '%s\n' "$status" > output/freebsd-exit-code

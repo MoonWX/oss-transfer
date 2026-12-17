@@ -179,6 +179,12 @@ test("size-only and one-way use the selected local node, rules and checkers", as
   ).toBeVisible();
   await expect(result.getByText("忽略目标端多出的对象")).toBeVisible();
   await expect(result.getByText("大小一致，未校验内容。")).toBeVisible();
+  await expect(result.getByRole("group", { name: "按结果筛选" })).toHaveCount(
+    0,
+  );
+  await expect(result.getByText("未发现差异。", { exact: true })).toHaveCount(
+    0,
+  );
   await expect(result.getByText(/任务 #0/)).toHaveCount(0);
   expect(starts).toEqual([
     {

@@ -250,6 +250,28 @@ const stateColors: Record<
 // not a finding that the objects match.
 const foundNothing = (progress: Progress) =>
   progress.status === "COMPLETED" && progress.compared === 0;
+
+function noObjectsMessage(progress: Progress) {
+  if (progress.selection?.taskId) return t("没有符合任务筛选条件的对象。");
+  if (
+    progress.selection ||
+    progress.oneWay ||
+    progress.source?.kind === "URL" ||
+    progress.source?.kind === "LOCAL" ||
+    progress.destination?.kind === "LOCAL"
+  )
+    return t("没有符合比对条件的对象。");
+  return t(
+    "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
+  );
+}
+
+function matchMessage(progress: Progress) {
+  return progress.mode === "size-only"
+    ? t("大小一致，未校验内容。")
+    : t("未发现差异。");
+}
+
 function StateChip({
   status,
   empty = false,
@@ -398,6 +420,7 @@ function timeText(value?: string) {
 }
 
 function formatElapsed(milliseconds: number) {
+  if (milliseconds > 0 && milliseconds < 1000) return t("< 1 秒");
   const total = Math.max(0, Math.floor(milliseconds / 1000));
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
@@ -1142,6 +1165,19 @@ function ComparisonResult({
   const stalledHere = stalled?.key === requestKey ? stalled : undefined;
   const unavailable =
     nodeDown || (!progress && !notFound && listed?.status === "UNAVAILABLE");
+  // An empty filtered page, an older Agent's incomplete counts, or a truncated
+  // result must still expose all categories and the way back to the full list.
+  const summaryOnly =
+    progress?.status === "COMPLETED" &&
+    current &&
+    !filter &&
+    !view?.nextAfter &&
+    shownRows.length === 0 &&
+    progress.compared != null &&
+    progress.compared === progress.matched &&
+    !progress.resultLimit &&
+    !progress.rowsTruncated &&
+    filters.every((option) => !option.count(progress));
 
   function choose(next: string) {
     if (next === filter) return;
@@ -1361,11 +1397,35 @@ function ComparisonResult({
                 )}
               </Alert>
             )}
-            <Box sx={{ display: "flex", gap: 2.5, flexWrap: "wrap" }}>
-              <Typography variant="body2">{statsText(progress)}</Typography>
-              <Typography variant="body2">
-                {`${t("一致")} ${formatNumber(progress.matched)}`}
+            <Box
+              sx={{
+                display: "flex",
+                flexDirection: summaryOnly ? "column" : "row",
+                gap: summaryOnly ? 0.75 : 2.5,
+                flexWrap: "wrap",
+              }}
+            >
+              {summaryOnly &&
+                (foundNothing(progress) ? (
+                  <Alert severity="warning" data-testid="comparison-empty">
+                    {noObjectsMessage(progress)}
+                  </Alert>
+                ) : (
+                  <Typography variant="subtitle2">
+                    {matchMessage(progress)}
+                  </Typography>
+                ))}
+              <Typography
+                variant="body2"
+                color={summaryOnly ? "text.secondary" : "text.primary"}
+              >
+                {statsText(progress)}
               </Typography>
+              {!summaryOnly && (
+                <Typography variant="body2">
+                  {`${t("一致")} ${formatNumber(progress.matched)}`}
+                </Typography>
+              )}
               {!!progress.resumes && (
                 <Typography variant="body2" color="text.secondary">
                   {t("已从检查点继续 {count} 次（如节点重启后）", {
@@ -1373,27 +1433,36 @@ function ComparisonResult({
                   })}
                 </Typography>
               )}
+              {summaryOnly && (
+                <Typography variant="caption" color="text.secondary">
+                  {t("比对期间有写入时，结果可能变化。")}
+                </Typography>
+              )}
             </Box>
-            <Box
-              role="group"
-              aria-label={t("按结果筛选")}
-              sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}
-            >
-              {filters.map((option) => {
-                const selected = option.status === filter;
-                return (
-                  <Chip
-                    key={option.status || "all"}
-                    label={`${option.label(progress)} ${formatNumber(option.count(progress))}`}
-                    clickable
-                    color={selected ? "primary" : "default"}
-                    variant={selected ? "filled" : "outlined"}
-                    aria-pressed={selected}
-                    onClick={() => choose(option.status)}
-                  />
-                );
-              })}
-            </Box>
+            {summaryOnly ? (
+              <Divider />
+            ) : (
+              <Box
+                role="group"
+                aria-label={t("按结果筛选")}
+                sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}
+              >
+                {filters.map((option) => {
+                  const selected = option.status === filter;
+                  return (
+                    <Chip
+                      key={option.status || "all"}
+                      label={`${option.label(progress)} ${formatNumber(option.count(progress))}`}
+                      clickable
+                      color={selected ? "primary" : "default"}
+                      variant={selected ? "filled" : "outlined"}
+                      aria-pressed={selected}
+                      onClick={() => choose(option.status)}
+                    />
+                  );
+                })}
+              </Box>
+            )}
             {progress.rowsTruncated && (
               <Alert severity="warning">{truncationText(progress)}</Alert>
             )}
@@ -1468,9 +1537,11 @@ function ComparisonResult({
                 >
                   {exporting
                     ? t("正在准备下载")
-                    : progress.rowsTruncated || active
-                      ? t("导出已保存的差异（ZIP）")
-                      : t("导出全部差异（ZIP）")}
+                    : summaryOnly
+                      ? t("导出结果（ZIP）")
+                      : progress.rowsTruncated || active
+                        ? t("导出已保存的差异（ZIP）")
+                        : t("导出全部差异（ZIP）")}
                 </Button>
                 {!active && (
                   <Button
@@ -1504,142 +1575,139 @@ function ComparisonResult({
                 </Typography>
               )}
             </Box>
-            <Divider />
-            <Typography variant="body2" color="text.secondary">
-              {t(
-                "下方仅列出差异和未能确认的对象。结果反映比对时的状态；持续写入的存储桶不提供同一时刻的快照。",
-              )}
-            </Typography>
-            <Box
-              ref={rowsRef}
-              aria-busy={!current || searching}
-              sx={{ scrollMarginTop: { xs: 76, md: 16 } }}
-            >
-              {(searching || (!current && !stalledHere)) && (
-                <LinearProgress aria-label={t("加载中…")} sx={{ mb: 1.5 }} />
-              )}
-              {searching && (
+            {!summaryOnly && (
+              <>
+                <Divider />
                 <Typography variant="body2" color="text.secondary">
-                  {t("正在查找符合条件的差异…")}
+                  {t(
+                    "下方仅列出差异和未能确认的对象。结果反映比对时的状态；持续写入的存储桶不提供同一时刻的快照。",
+                  )}
                 </Typography>
-              )}
-              {stalledHere && !searching && (
-                <Alert
-                  severity="info"
-                  action={
-                    <Button
-                      color="inherit"
-                      size="small"
-                      onClick={() =>
-                        setCursors((previous) => [
-                          ...previous.slice(0, -1),
-                          stalledHere.next,
-                        ])
+                <Box
+                  ref={rowsRef}
+                  aria-busy={!current || searching}
+                  sx={{ scrollMarginTop: { xs: 76, md: 16 } }}
+                >
+                  {(searching || (!current && !stalledHere)) && (
+                    <LinearProgress
+                      aria-label={t("加载中…")}
+                      sx={{ mb: 1.5 }}
+                    />
+                  )}
+                  {searching && (
+                    <Typography variant="body2" color="text.secondary">
+                      {t("正在查找符合条件的差异…")}
+                    </Typography>
+                  )}
+                  {stalledHere && !searching && (
+                    <Alert
+                      severity="info"
+                      action={
+                        <Button
+                          color="inherit"
+                          size="small"
+                          onClick={() =>
+                            setCursors((previous) => [
+                              ...previous.slice(0, -1),
+                              stalledHere.next,
+                            ])
+                          }
+                        >
+                          {t("继续查找")}
+                        </Button>
                       }
                     >
-                      {t("继续查找")}
-                    </Button>
-                  }
-                >
-                  {t("已查找到第 {number} 条，暂未找到符合条件的差异。", {
-                    number: formatNumber(stalledHere.next),
-                  })}
-                </Alert>
-              )}
-              {current &&
-                shownRows.length === 0 &&
-                !stalledHere &&
-                (!filter && !active && foundNothing(progress) ? (
-                  <Alert severity="warning" data-testid="comparison-empty">
-                    {progress.selection?.taskId
-                      ? t("没有符合任务筛选条件的对象。")
-                      : progress.selection ||
-                          progress.oneWay ||
-                          progress.source?.kind === "URL" ||
-                          progress.source?.kind === "LOCAL" ||
-                          progress.destination?.kind === "LOCAL"
-                        ? t("没有符合比对条件的对象。")
-                        : t(
-                            "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
-                          )}
-                  </Alert>
-                ) : (
-                  <Typography variant="body2" color="text.secondary">
-                    {filter
-                      ? progress.rowsTruncated &&
-                        (filters
-                          .find((option) => option.status === filter)
-                          ?.count(progress) ?? 0) > 0
-                        ? t(
-                            "已保存的差异中没有符合条件的记录；截断之后的差异只计数，未保存明细。",
-                          )
-                        : t("没有符合条件的差异。")
-                      : differences(progress) > 0
-                        ? t("暂无已保存的差异明细。")
-                        : active
-                          ? t("暂未发现差异。")
-                          : progress.status === "COMPLETED"
-                            ? progress.mode === "size-only"
-                              ? t("大小一致，未校验内容。")
-                              : t("未发现差异。")
-                            : progress.compared
-                              ? t(
-                                  "比对未完成：已检查的 {count} 个对象中暂未发现差异。",
-                                  { count: formatNumber(progress.compared) },
-                                )
-                              : t("比对未完成，尚未检查任何对象。")}
-                  </Typography>
-                ))}
-              {shownRows.length > 0 && !stalledHere && (
-                <Box
-                  sx={{
-                    opacity: current ? 1 : 0.5,
-                    transition: "opacity .2s",
-                  }}
-                >
-                  <RowsTable
-                    rows={shownRows}
-                    content={progress.mode === "content"}
-                  />
+                      {t("已查找到第 {number} 条，暂未找到符合条件的差异。", {
+                        number: formatNumber(stalledHere.next),
+                      })}
+                    </Alert>
+                  )}
+                  {current &&
+                    shownRows.length === 0 &&
+                    !stalledHere &&
+                    (!filter && !active && foundNothing(progress) ? (
+                      <Alert severity="warning" data-testid="comparison-empty">
+                        {noObjectsMessage(progress)}
+                      </Alert>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary">
+                        {filter
+                          ? progress.rowsTruncated &&
+                            (filters
+                              .find((option) => option.status === filter)
+                              ?.count(progress) ?? 0) > 0
+                            ? t(
+                                "已保存的差异中没有符合条件的记录；截断之后的差异只计数，未保存明细。",
+                              )
+                            : t("没有符合条件的差异。")
+                          : differences(progress) > 0
+                            ? t("暂无已保存的差异明细。")
+                            : active
+                              ? t("暂未发现差异。")
+                              : progress.status === "COMPLETED"
+                                ? matchMessage(progress)
+                                : progress.compared
+                                  ? t(
+                                      "比对未完成：已检查的 {count} 个对象中暂未发现差异。",
+                                      {
+                                        count: formatNumber(progress.compared),
+                                      },
+                                    )
+                                  : t("比对未完成，尚未检查任何对象。")}
+                      </Typography>
+                    ))}
+                  {shownRows.length > 0 && !stalledHere && (
+                    <Box
+                      sx={{
+                        opacity: current ? 1 : 0.5,
+                        transition: "opacity .2s",
+                      }}
+                    >
+                      <RowsTable
+                        rows={shownRows}
+                        content={progress.mode === "content"}
+                      />
+                    </Box>
+                  )}
+                  {(cursors.length > 1 || (current && !!view?.nextAfter)) && (
+                    <Stack
+                      component="nav"
+                      aria-label={t("差异明细分页")}
+                      direction="row"
+                      alignItems="center"
+                      justifyContent="space-between"
+                      gap={1}
+                      sx={{ mt: 1.5 }}
+                    >
+                      <Button
+                        startIcon={<ChevronLeftRounded />}
+                        disabled={cursors.length <= 1}
+                        onClick={() => move(cursors.slice(0, -1))}
+                      >
+                        {t("上一页")}
+                      </Button>
+                      <Typography variant="body2" color="text.secondary">
+                        {t("第 {page} 页", { page: cursors.length })}
+                      </Typography>
+                      <Button
+                        endIcon={<ChevronRightRounded />}
+                        disabled={!current || !view?.nextAfter}
+                        onClick={() =>
+                          view &&
+                          move([
+                            ...cursors.slice(0, -1),
+                            view.after,
+                            view.nextAfter,
+                          ])
+                        }
+                      >
+                        {t("下一页")}
+                      </Button>
+                    </Stack>
+                  )}
                 </Box>
-              )}
-              {(cursors.length > 1 || (current && !!view?.nextAfter)) && (
-                <Stack
-                  component="nav"
-                  aria-label={t("差异明细分页")}
-                  direction="row"
-                  alignItems="center"
-                  justifyContent="space-between"
-                  gap={1}
-                  sx={{ mt: 1.5 }}
-                >
-                  <Button
-                    startIcon={<ChevronLeftRounded />}
-                    disabled={cursors.length <= 1}
-                    onClick={() => move(cursors.slice(0, -1))}
-                  >
-                    {t("上一页")}
-                  </Button>
-                  <Typography variant="body2" color="text.secondary">
-                    {t("第 {page} 页", { page: cursors.length })}
-                  </Typography>
-                  <Button
-                    endIcon={<ChevronRightRounded />}
-                    disabled={!current || !view?.nextAfter}
-                    onClick={() =>
-                      view &&
-                      move([
-                        ...cursors.slice(0, -1),
-                        view.after,
-                        view.nextAfter,
-                      ])
-                    }
-                  >
-                    {t("下一页")}
-                  </Button>
-                </Stack>
-              )}
-            </Box>
+              </>
+            )}
           </>
         )}
       </Stack>

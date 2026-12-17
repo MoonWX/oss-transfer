@@ -32,6 +32,8 @@ test("a comparison that checked nothing warns instead of finding no differences"
   await expect(page.getByTestId("comparison-empty")).toHaveText(
     "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
   );
+  await expect(page.getByRole("group", { name: "按结果筛选" })).toHaveCount(0);
+  await expect(page.getByText("一致 0", { exact: true })).toHaveCount(0);
   await expect(page.getByText("未发现差异。", { exact: true })).toHaveCount(0);
   const history = page.getByRole("table", { name: "比对历史" });
   await expect(history.getByText("未找到对象", { exact: true })).toBeVisible();

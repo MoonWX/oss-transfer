@@ -156,6 +156,7 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
     ja: "{minutes} 分 {seconds} 秒",
   },
   "{seconds} 秒": { en: "{seconds} s", ja: "{seconds} 秒" },
+  "< 1 秒": { en: "< 1 s", ja: "1 秒未満" },
   "已检查 {count}，平均 {rate} 个/秒，已用 {elapsed}": {
     en: "Checked {count}, {rate} objects/s on average, elapsed {elapsed}",
     ja: "確認済み {count}、平均 {rate} 件/秒、経過 {elapsed}",
@@ -223,6 +224,14 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
     ja: "比較済みの位置から再開し、集計済みの結果は保持します。",
   },
   "导出 ZIP": { en: "Export ZIP", ja: "ZIP をエクスポート" },
+  "导出结果（ZIP）": {
+    en: "Export results (ZIP)",
+    ja: "結果をエクスポート（ZIP）",
+  },
+  "比对期间有写入时，结果可能变化。": {
+    en: "Writes during comparison can affect the results.",
+    ja: "比較中に書き込みがあると、結果が変わることがあります。",
+  },
   比对结果导出: {
     en: "Comparison results export",
     ja: "比較結果のエクスポート",

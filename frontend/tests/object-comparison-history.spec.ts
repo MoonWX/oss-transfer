@@ -463,13 +463,31 @@ test("empty result pages say whether nothing differs, nothing matches or nothing
     missing: 0,
     extra: 0,
     rows: 0,
+    elapsedMillis: 130,
   };
   await routeComparisons(page, {
     list: () => ({ items: [historyItem(current)], complete: true }),
-    page: (_, query) => pageOf(current, [], query),
+    page: (_, query) =>
+      pageOf(current, current.rows ? [row(1, "EXTRA_TARGET")] : [], query),
   });
   await page.goto("/tools?comparison=comparison-1");
   await expect(page.getByText("未发现差异。", { exact: true })).toBeVisible();
+  const result = page.getByRole("region", { name: "比对结果" });
+  await expect(result.getByRole("group", { name: "按结果筛选" })).toHaveCount(
+    0,
+  );
+  await expect(result.getByText("一致 5", { exact: true })).toHaveCount(0);
+  await expect(result).toContainText("已用 < 1 秒");
+  await expect(result).toContainText("比对期间有写入时，结果可能变化。");
+  await expect(
+    result.getByRole("button", { name: "导出结果（ZIP）" }),
+  ).toBeEnabled();
+  // An empty category in a nonempty comparison still needs a way back.
+  current = { ...current, matched: 4, extra: 1, rows: 1 };
+  await page.getByRole("button", { name: "刷新" }).click();
+  await expect(
+    result.getByRole("button", { name: "目标多余 1" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "目标缺失 0" }).click();
   await expect(
     page.getByText("没有符合条件的差异。", { exact: true }),
@@ -478,6 +496,8 @@ test("empty result pages say whether nothing differs, nothing matches or nothing
     ...current,
     matched: 0,
     missing: 5,
+    rows: 0,
+    extra: 0,
     rowsTruncated: true,
     truncatedReason: "LOW_DISK_SPACE",
   };

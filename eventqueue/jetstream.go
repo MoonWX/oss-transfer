@@ -61,6 +61,14 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return js, c.Close, nil
 	}
 	return driver{identity: u.Host + "/" + o.Stream + "/" + o.Subject,
+		probe: func(ctx context.Context) error {
+			c, err := nats.Connect(o.URL, opts...)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			return c.FlushWithContext(ctx)
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			js, done, err := connect(ctx)
 			if err != nil {

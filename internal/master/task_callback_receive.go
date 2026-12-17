@@ -158,11 +158,7 @@ func (s *Server) callbackHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	scope := callbackScope{target, events[0].Bucket}
 	err = s.callbackBatches.enqueue(scope, events, func(batch []task.Notification) error {
-		receipt, id, err := s.tasks.repo.EnqueueSourceCallback(target, batch)
-		if err == nil && id > 0 && receipt.Accepted > 0 {
-			s.tasks.signalEvents(id)
-		}
-		return err
+		return s.acceptCallback(target, batch)
 	})
 	if err != nil {
 		callbackFailure(w, err)

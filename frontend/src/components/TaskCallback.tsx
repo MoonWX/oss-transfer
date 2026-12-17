@@ -35,7 +35,57 @@ import {
   ProviderField,
   RuleField,
 } from "./CallbackSetup";
-type Reply = { success: boolean; data: CallbackInfo & { enabled: boolean } };
+import { drivers, queueFields, type QueueStatus } from "../lib/queues";
+type Reply = {
+  success: boolean;
+  data: CallbackInfo & { enabled: boolean; queue?: QueueStatus };
+};
+
+function QueueInfo({ queue }: { queue: QueueStatus }) {
+  const fields = drivers.includes(queue.type)
+    ? queueFields(queue.type)
+    : undefined;
+  const problem =
+    queue.state === "unavailable" ||
+    queue.state === "blocked" ||
+    queue.state === "retrying";
+  return (
+    <Stack spacing={1} sx={{ overflowWrap: "anywhere" }}>
+      <Typography variant="body2" fontWeight={600}>
+        {queue.mode === "direct" ? tr("队列直读") : tr("源桶回调")} ·{" "}
+        {queue.name} {fields?.name}
+      </Typography>
+      {problem ? (
+        <Alert severity="warning">
+          {queue.state === "blocked"
+            ? tr("事件未能入库，等待重试。")
+            : tr("队列连接异常，正在重试。")}
+        </Alert>
+      ) : (
+        queue.state === "starting" && (
+          <Typography variant="body2" color="text.secondary">
+            {tr("正在连接")}
+          </Typography>
+        )
+      )}
+      <HelpDetails summary={tr("队列选项")}>
+        <Typography variant="body2">
+          {fields?.channel}　{queue.channel}
+        </Typography>
+        {queue.group && (
+          <Typography variant="body2">
+            {fields?.group}　{queue.group}
+          </Typography>
+        )}
+        {isProvider(queue.format) && (
+          <Typography variant="body2">
+            {tr("消息格式")}　{callbackSources()[queue.format].label}
+          </Typography>
+        )}
+      </HelpDetails>
+    </Stack>
+  );
+}
 type Action = "create" | "rotate" | "disable";
 
 export function TaskCallback({ id }: { id: number }) {
@@ -120,116 +170,135 @@ export function TaskCallback({ id }: { id: number }) {
         minWidth: 0,
       }}
     >
-      <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-        {binding ? (
-          <Typography variant="body2" fontWeight={600}>
-            {labels[provider].label}
-          </Typography>
-        ) : valid ? (
-          <Box sx={{ minWidth: 0, flex: "1 1 160px" }}>
-            <ProviderField
-              value={selected}
-              onChange={(s) => s && setSelected(s)}
-              disabled={pending}
-            />
-          </Box>
-        ) : null}
-        {valid && <CallbackStatus binding={binding} provider={provider} />}
-      </Stack>
-      {error || (!valid && !loading) ? (
-        <Alert
-          severity="warning"
-          action={<Button onClick={() => void refresh()}>{tr("刷新")}</Button>}
-        >
-          {error || tr("回调设置未确认，请刷新。")}
-        </Alert>
-      ) : !valid ? (
-        <CircularProgress size={18} />
-      ) : binding ? (
-        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-          {binding.ruleId ? (
-            <Box sx={{ minWidth: 0, flex: "1 1 140px" }}>
-              <Typography variant="caption" color="text.secondary">
-                {tr("通知规则 ID")}
-              </Typography>
-              <Typography
-                component="div"
-                variant="body2"
-                sx={{ overflowWrap: "anywhere" }}
-              >
-                {binding.ruleId}
-              </Typography>
-            </Box>
-          ) : (
-            <Box sx={{ flex: 1 }} />
-          )}
-          <Button
-            size="small"
-            disabled={pending}
-            onClick={() => setConfirm({ action: "rotate", binding, provider })}
-          >
-            {tr("重置地址")}
-          </Button>
-          <Button
-            size="small"
-            color="error"
-            disabled={pending}
-            onClick={() => setConfirm({ action: "disable", binding, provider })}
-          >
-            {tr("停用")}
-          </Button>
-        </Stack>
+      {data?.queue && <QueueInfo queue={data.queue} />}
+      {data?.queue?.mode === "direct" ? (
+        error && <Alert severity="warning">{error}</Alert>
       ) : (
         <>
-          <Stack
-            direction="row"
-            gap={1.5}
-            alignItems="flex-start"
-            flexWrap="wrap"
-            sx={{ pt: 0.5 }}
-          >
-            {provider === "jdcloud" && (
-              <Box sx={{ minWidth: 0, flex: "1 1 175px" }}>
-                <RuleField rule={rule} disabled={pending} onChange={setRule} />
+          <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+            {binding ? (
+              <Typography variant="body2" fontWeight={600}>
+                {labels[provider].label}
+              </Typography>
+            ) : valid ? (
+              <Box sx={{ minWidth: 0, flex: "1 1 160px" }}>
+                <ProviderField
+                  value={selected}
+                  onChange={(s) => s && setSelected(s)}
+                  disabled={pending}
+                />
               </Box>
-            )}
-            <Button
-              variant="contained"
-              disabled={
-                pending || (provider === "jdcloud" && !validRule.test(rule))
+            ) : null}
+            {valid && <CallbackStatus binding={binding} provider={provider} />}
+          </Stack>
+          {error || (!valid && !loading) ? (
+            <Alert
+              severity="warning"
+              action={
+                <Button onClick={() => void refresh()}>{tr("刷新")}</Button>
               }
-              loading={pending}
-              onClick={() => void change("create")}
             >
-              {tr("生成回调地址")}
-            </Button>
-          </Stack>
-          <Stack
-            direction="row"
-            alignItems="center"
-            gap={0.75}
-            sx={{ color: "warning.dark" }}
-          >
-            <LockOutlined sx={{ fontSize: 16 }} />
-            <Typography variant="body2">
-              {tr("地址仅显示一次，请妥善保管。")}
-            </Typography>
-          </Stack>
+              {error || tr("回调设置未确认，请刷新。")}
+            </Alert>
+          ) : !valid ? (
+            <CircularProgress size={18} />
+          ) : binding ? (
+            <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+              {binding.ruleId ? (
+                <Box sx={{ minWidth: 0, flex: "1 1 140px" }}>
+                  <Typography variant="caption" color="text.secondary">
+                    {tr("通知规则 ID")}
+                  </Typography>
+                  <Typography
+                    component="div"
+                    variant="body2"
+                    sx={{ overflowWrap: "anywhere" }}
+                  >
+                    {binding.ruleId}
+                  </Typography>
+                </Box>
+              ) : (
+                <Box sx={{ flex: 1 }} />
+              )}
+              <Button
+                size="small"
+                disabled={pending}
+                onClick={() =>
+                  setConfirm({ action: "rotate", binding, provider })
+                }
+              >
+                {tr("重置地址")}
+              </Button>
+              <Button
+                size="small"
+                color="error"
+                disabled={pending}
+                onClick={() =>
+                  setConfirm({ action: "disable", binding, provider })
+                }
+              >
+                {tr("停用")}
+              </Button>
+            </Stack>
+          ) : (
+            <>
+              <Stack
+                direction="row"
+                gap={1.5}
+                alignItems="flex-start"
+                flexWrap="wrap"
+                sx={{ pt: 0.5 }}
+              >
+                {provider === "jdcloud" && (
+                  <Box sx={{ minWidth: 0, flex: "1 1 175px" }}>
+                    <RuleField
+                      rule={rule}
+                      disabled={pending}
+                      onChange={setRule}
+                    />
+                  </Box>
+                )}
+                <Button
+                  variant="contained"
+                  disabled={
+                    pending || (provider === "jdcloud" && !validRule.test(rule))
+                  }
+                  loading={pending}
+                  onClick={() => void change("create")}
+                >
+                  {tr("生成回调地址")}
+                </Button>
+              </Stack>
+              <Stack
+                direction="row"
+                alignItems="center"
+                gap={0.75}
+                sx={{ color: "warning.dark" }}
+              >
+                <LockOutlined sx={{ fontSize: 16 }} />
+                <Typography variant="body2">
+                  {tr("地址仅显示一次，请妥善保管。")}
+                </Typography>
+              </Stack>
+            </>
+          )}
+          {valid && (
+            <HelpDetails summary={tr("源桶通知设置")}>
+              <Box sx={{ pt: 1 }}>
+                <CallbackGuide
+                  provider={provider}
+                  bucket={data.sourceBucket}
+                  prefix={data.objectKey || data.prefix}
+                  rule={
+                    provider === "jdcloud"
+                      ? (binding?.ruleId ?? rule)
+                      : undefined
+                  }
+                />
+              </Box>
+            </HelpDetails>
+          )}
         </>
-      )}
-      {valid && (
-        <HelpDetails summary={tr("源桶通知设置")}>
-          <Box sx={{ pt: 1 }}>
-            <CallbackGuide
-              provider={provider}
-              bucket={data.sourceBucket}
-              prefix={data.objectKey || data.prefix}
-              rule={
-                provider === "jdcloud" ? (binding?.ruleId ?? rule) : undefined
-              }
-            />
-          </Box>
-        </HelpDetails>
       )}
       <HelpDetails summary={tr("其他接入方式")}>
         <Typography variant="body2" sx={{ mt: 1 }}>

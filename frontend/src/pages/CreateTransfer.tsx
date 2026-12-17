@@ -40,6 +40,7 @@ import {
   TuneRounded,
 } from "@mui/icons-material";
 import { api, useApi, useNotify } from "../lib/api";
+import { bindingFor, useQueueCatalog } from "../lib/queues";
 import { RemoveDraftDialog } from "../components/CreateCallback";
 import {
   copyDraft,
@@ -446,11 +447,15 @@ function TransferEditor({
     setSubmitted(false);
     if (inputChanged) submittedDraft.current = false;
   };
+  const syncing = tab === 0 && form.mode === "sync";
+  const catalog = useQueueCatalog(syncing ? form.queue : undefined);
+  const direct = form.queue?.mode === "direct";
   const needsCallback =
-    tab === 0 &&
-    form.mode === "sync" &&
-    Boolean(form.callbackProvider) &&
-    !form.callbackDraftId;
+    syncing &&
+    (!catalog.ready ||
+      (!direct &&
+        !!(form.queue || form.callbackProvider) &&
+        !form.callbackDraftId));
   const withCallback =
     tab === 0 && form.mode === "sync" && Boolean(form.callbackDraftId);
   const [sourceEdit, setSourceEdit] = useState<{
@@ -542,7 +547,13 @@ function TransferEditor({
       callbackDraftId: withCallback ? form.callbackDraftId : undefined,
       sync:
         form.mode === "sync"
-          ? { reconcileMinutes: Number(form.reconcileMinutes) }
+          ? {
+              reconcileMinutes: Number(form.reconcileMinutes),
+              queue:
+                form.queue && catalog.profile
+                  ? bindingFor(form.queue, catalog.profile.type)
+                  : undefined,
+            }
           : undefined,
       distributionMode: effectiveDistributionMode,
       requestLimits: parseTaskRequestLimits(form),
@@ -879,6 +890,7 @@ function TransferEditor({
       submitted ||
       submissionInFlight.current ||
       connections.loading ||
+      (form.queue && catalog.loading) ||
       localNodes.loading
     )
       return;
@@ -1698,6 +1710,7 @@ function TransferEditor({
                 </Box>
                 <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
                   <TransferOptions
+                    catalog={catalog}
                     form={form}
                     onChange={update}
                     sourceValid={!!sourceConnection}
@@ -2398,7 +2411,7 @@ function TransferEditor({
                       startIcon={
                         busy === "create" ? (
                           <CircularProgress size={17} color="inherit" />
-                        ) : withCallback ? (
+                        ) : withCallback || (syncing && direct) ? (
                           <PlayArrowRounded />
                         ) : (
                           <RocketLaunchOutlined />
@@ -2408,7 +2421,7 @@ function TransferEditor({
                       {busy === "create"
                         ? tr("正在提交")
                         : tab === 0
-                          ? withCallback
+                          ? withCallback || direct
                             ? tr("创建并开始同步")
                             : tr("创建迁移任务")
                           : tr("导入任务")}

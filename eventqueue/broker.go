@@ -20,6 +20,7 @@ type sender struct {
 type driver struct {
 	name, identity string
 	groupCommits   bool
+	probe          func(context.Context) error
 	publish        func(context.Context) (*sender, error)
 	consume        func(context.Context, deliver) error
 }
@@ -129,7 +130,14 @@ func failure(err error) string {
 
 func (s *service) forward(ctx context.Context, b []byte) error {
 	d := s.cfg.Delivery
-	payload, err := normalize(d.Format, d.RuleID, s.cfg.Bucket, b)
+	var payload []byte
+	var callbackID string
+	var err error
+	if s.managed != nil {
+		payload, callbackID, err = s.managed.decode(b)
+	} else {
+		payload, err = normalize(d.Format, d.RuleID, s.cfg.Bucket, b)
+	}
 	if err != nil {
 		// Malformed messages may only leave the source after a separate
 		// operator-selected destination confirms them. Never quarantine a
@@ -161,7 +169,12 @@ func (s *service) forward(ctx context.Context, b []byte) error {
 		s.stats.ignored.Add(1)
 		return nil
 	}
-	if err = s.post(ctx, payload); err != nil {
+	if s.managed != nil {
+		err = s.managed.deliver(ctx, callbackID, payload)
+	} else {
+		err = s.post(ctx, payload)
+	}
+	if err != nil {
 		return err
 	}
 	s.stats.delivered.Add(1)
@@ -215,6 +228,9 @@ func (s *service) relay(ctx context.Context) {
 		}
 		s.stats.retries.Add(1)
 		wait := delay + rand.N(delay/4)
+		if s.managed != nil {
+			s.managed.problem(failure(err))
+		}
 		slog.Warn("consumer will reconnect", "reason", failure(err), "after", wait.Round(time.Millisecond))
 		select {
 		case <-ctx.Done():

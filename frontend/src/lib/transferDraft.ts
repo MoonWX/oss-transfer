@@ -1,3 +1,4 @@
+import { newQueue, safeQueue, type QueueBinding } from "./queues";
 import { isProvider, draftPattern, type Provider } from "./callback";
 import { isConflictPolicy, type ConflictPolicy } from "./conflictPolicy";
 import {
@@ -50,6 +51,7 @@ export type TransferForm = {
   mode: "once" | "sync";
   reconcileMinutes: string;
   // Keep only public identifiers. A copied task always starts unbound.
+  queue?: QueueBinding;
   callbackProvider?: Provider;
   callbackDraftId?: string;
   callbackRuleId?: string;
@@ -112,6 +114,7 @@ export function cleanMappingFields(form: TransferForm): TransferForm {
   }
   if (next.direction === "LOCAL_TO_OSS" || next.direction === "URL_TO_OSS")
     next.mode = "once";
+  if (next.mode !== "sync") delete next.queue;
   if (next.mode !== "sync" || !isProvider(next.callbackProvider)) {
     delete next.callbackProvider;
     delete next.callbackDraftId;
@@ -143,6 +146,8 @@ export function cleanMappingFields(form: TransferForm): TransferForm {
 // A signed link or user information pasted by mistake must not survive
 // a reload. Keep the rest of the unfinished form editable.
 export function storedForm(form: TransferForm) {
+  if (form.queue !== undefined && !safeQueue(form.queue))
+    form = { ...form, queue: newQueue() };
   if (form.urls) {
     try {
       parseURLs(form.urls);
@@ -223,6 +228,7 @@ export function readDraft(storageKey: string): Draft | null {
     delete (form as TransferForm & { storageId?: unknown }).storageId;
     if (
       !validCriteria(form.criteria) ||
+      (form.queue !== undefined && !safeQueue(form.queue)) ||
       (form.callbackProvider !== undefined &&
         !isProvider(form.callbackProvider)) ||
       (form.callbackRuleId !== undefined &&

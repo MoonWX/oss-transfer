@@ -14,6 +14,8 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/queuebridge"
+	"github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
@@ -88,6 +90,9 @@ func (s *Server) Start() {
 		return
 	}
 	t.started = true
+	if s.queues != nil {
+		t.workers.Go(func() { s.queues.run(t.ctx) })
+	}
 	t.workers.Add(1)
 	go t.loop()
 	t.workers.Add(1)
@@ -224,7 +229,11 @@ func (s *Server) createTransfer(ctx context.Context, spec task.Spec, requestKey 
 	if spec, err = s.checkTaskDefinition(ctx, spec); err != nil {
 		return task.Parent{}, false, err
 	}
-	return s.tasks.repo.CreateConfigured(spec, requestKey, options)
+	p, created, err = s.tasks.repo.CreateConfigured(spec, requestKey, options)
+	if err == nil && p.Spec.Sync != nil && p.Spec.Sync.Queue != nil {
+		s.queues.signal()
+	}
+	return
 }
 
 // checkTaskDefinition completes a resolved definition as creation stores it
@@ -233,6 +242,9 @@ func (s *Server) createTransfer(ctx context.Context, spec task.Spec, requestKey 
 // repository's validation. The preflight runs it too, so that a passed
 // preflight means what creating the task requires.
 func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.Spec, error) {
+	if spec.Sync != nil && spec.Sync.Queue != nil && !queuebridge.Available(s.queues.path) {
+		return spec, queueconfig.ErrUnavailable
+	}
 	if spec.Direction == "LOCAL_TO_OSS" && len(spec.Nodes) > 1 {
 		spec.DistributionMode = "BALANCED"
 		spec.SharedLocalSource = true
@@ -285,10 +297,12 @@ func (s *Server) controlTask(ctx context.Context, id int64, action string) (task
 		return p, err
 	case "resume", "retry":
 		p, _, err = s.requestTaskResume(ctx, id, nil)
-	case "clear":
-		return s.tasks.repo.Recycle(id, true)
-	case "restore":
-		return s.tasks.repo.Recycle(id, false)
+	case "clear", "restore":
+		p, err = s.tasks.repo.Recycle(id, action == "clear")
+		if err == nil && p.Spec.Sync != nil && p.Spec.Sync.Queue != nil {
+			s.queues.signal()
+		}
+		return p, err
 	case "permanent-delete":
 		p, _, err = s.requestTaskPurge(ctx, id)
 		return p, err

@@ -1,5 +1,5 @@
-// Command oss-transfer-queue runs independently of the Master. It can
-// accept notifications, deliver an existing queue, or do both.
+// Command oss-transfer-queue accepts notifications, delivers an existing
+// queue, or handles a single subscription under Master supervision.
 package main
 
 import (
@@ -29,6 +29,7 @@ type counters struct {
 	published, failed, delivered, retries, rejected, ignored atomic.Uint64
 }
 type service struct {
+	managed              *managedQueue
 	cfg                  config
 	driver               driver
 	producer, quarantine *publisher
@@ -108,6 +109,7 @@ func (s *service) run(parent context.Context) error {
 }
 
 func execute() error {
+	managed := flag.Bool("managed", false, "Use private control pipes from OSS Transfer Master")
 	path := flag.String("config", "", "Queue service JSON file")
 	check := flag.Bool("check", false, "Validate local settings and required environment references offline")
 	showVersion := flag.Bool("version", false, "Print build information")
@@ -116,7 +118,10 @@ func execute() error {
 		fmt.Printf("oss-transfer-queue %s (%s) %s\n", version, commit, builtAt)
 		return nil
 	}
-	if flag.NArg() != 0 || *path == "" {
+	if *managed && flag.NArg() == 0 && *path == "" && !*check {
+		return runManaged()
+	}
+	if *managed || flag.NArg() != 0 || *path == "" {
 		return errors.New("usage: oss-transfer-queue -config FILE [-check]")
 	}
 	raw, err := readLimited(*path)

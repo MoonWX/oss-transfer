@@ -5,8 +5,8 @@ root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$root/eventqueue"
 version="$(cat ../VERSION)"
 revision="$(git rev-parse --short HEAD)"
-if ! git diff --quiet HEAD -- . ../internal/jdnotify ../internal/objectevent ../VERSION ||
-   [[ -n "$(git ls-files --others --exclude-standard -- . ../internal/jdnotify ../internal/objectevent)" ]]; then
+if ! git diff --quiet HEAD -- . ../internal/jdnotify ../internal/objectevent ../internal/queueconfig ../internal/state ../VERSION ||
+   [[ -n "$(git ls-files --others --exclude-standard -- . ../internal/jdnotify ../internal/objectevent ../internal/queueconfig ../internal/state)" ]]; then
   revision="$revision-dirty"
 fi
 stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

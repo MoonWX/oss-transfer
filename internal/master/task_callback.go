@@ -44,6 +44,13 @@ func (s *Server) callbackAdminHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	info := p.Sync.Callback
 	data := map[string]any{"sourceBucket": p.Spec.Source.Bucket, "prefix": p.Spec.Prefix, "objectKey": p.Spec.ObjectKey}
+	if p.Spec.Sync.Queue != nil {
+		data["queue"] = s.queueSummary(p)
+		if p.Spec.Sync.Queue.Mode == "direct" && r.Method == http.MethodPost {
+			fail(w, 409, "This task reads events directly from a queue")
+			return
+		}
+	}
 	if r.Method == http.MethodPost {
 		var change struct {
 			Provider string `json:"provider"`

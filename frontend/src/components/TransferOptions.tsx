@@ -10,6 +10,7 @@ import {
 } from "../lib/conflictPolicy";
 import type { TransferForm } from "../lib/transferDraft";
 import SelectField from "./SelectField";
+import { queueFields, type QueueCatalog } from "../lib/queues";
 import { CreateCallback } from "./CreateCallback";
 
 function period(minutes: number) {
@@ -18,14 +19,27 @@ function period(minutes: number) {
   return tr("每 {n} 分钟", { n: minutes });
 }
 
-export function TransferRisk({ form }: { form: TransferForm }) {
+export function TransferRisk({
+  form,
+  catalog,
+}: {
+  form: TransferForm;
+  catalog?: QueueCatalog;
+}) {
   const risks = [];
   if (form.conflictPolicy === "OVERWRITE_SIZE")
     risks.push(tr("大小相同就跳过，内容改动可能漏传。"));
   if (form.conflictPolicy === "OVERWRITE")
     risks.push(tr("将覆盖目标同名对象或文件。"));
-  if (form.mode === "sync")
-    risks.push(tr("源端删除不影响目标。未接入事件时仅定期补漏。"));
+  if (form.mode === "sync") {
+    if (form.queue?.mode === "direct") {
+      risks.push(tr("源端删除不影响目标。"));
+      if (catalog?.profile && !queueFields(catalog.profile.type).group)
+        risks.push(tr("与其他任务共用队列可能漏收事件。"));
+    } else risks.push(tr("源端删除不影响目标。未接入事件时仅定期补漏。"));
+    if (form.queue?.group?.trim())
+      risks.push(tr("与其他任务共用消费组可能漏收事件。"));
+  }
   return risks.length ? (
     <Alert severity="warning" sx={{ py: 0.25 }}>
       {risks.join(" ")}
@@ -77,6 +91,7 @@ export function TransferSelect({
 }
 
 export function TransferOptions({
+  catalog,
   form,
   onChange,
   sourceValid,
@@ -88,6 +103,7 @@ export function TransferOptions({
   onBound: (task: number) => void;
   disabled: boolean;
   submitted: boolean;
+  catalog: QueueCatalog;
   form: TransferForm;
   onChange: (next: Partial<TransferForm>) => void;
 }) {
@@ -171,6 +187,7 @@ export function TransferOptions({
       )}
       {syncing && !submitted && (
         <CreateCallback
+          catalog={catalog}
           key={JSON.stringify([
             form.sourceAlias,
             form.sourceBucket.trim(),
@@ -186,7 +203,7 @@ export function TransferOptions({
         />
       )}
       <Box sx={{ gridColumn: "1 / -1", "&:empty": { display: "none" } }}>
-        <TransferRisk form={form} />
+        <TransferRisk form={form} catalog={catalog} />
       </Box>
     </Box>
   );

@@ -2,6 +2,19 @@ package master
 
 // Exact application messages only. Vendor errors and user values are not rewritten.
 var apiMessages = map[string]struct{ en, zh, ja string }{
+	"Check queue type, address and credentials":                      {"Check queue type, address and credentials", "请检查队列类型、地址和凭据", "キューの種類、接続先と認証情報を確認してください"},
+	"Enter a unique queue connection name":                           {"Enter a unique queue connection name", "请填写未使用的连接名称", "使用されていない接続名を入力してください"},
+	"Queue connection not found":                                     {"Queue connection not found", "未找到队列连接", "キュー接続が見つかりません"},
+	"Check the queue, subscription and event format":                 {"Check the queue, subscription and event format", "请检查队列、订阅和消息格式", "キュー、サブスクリプション、メッセージ形式を確認してください"},
+	"Queue or consumer group is already used by another task":        {"Queue or consumer group is already used by another task", "队列或消费组已被其他任务使用", "キューまたはグループは他のタスクで使用中です"},
+	"Queue service is not available":                                 {"Queue service is not available", "队列组件不可用", "キューコンポーネントが利用できません"},
+	"Cannot connect to the queue. Check the address and credentials": {"Cannot connect to the queue. Check the address and credentials", "无法连接队列，请检查地址和凭据", "キューに接続できません。接続先と認証情報を確認してください"},
+	"Too many active queue connections":                              {"Too many active queue connections", "队列连接数已达上限", "キュー接続数が上限に達しました"},
+	"Cannot access queue settings":                                   {"Cannot access queue settings", "无法访问队列设置", "キューの設定にアクセスできません"},
+	"This task reads events directly from a queue":                   {"This task reads events directly from a queue", "此任务从队列直读事件", "このタスクはキューから直接イベントを読み取ります"},
+	"An external queue requires a single continuous sync task":       {"An external queue requires a single continuous sync task", "外部队列只能绑定单个持续同步任务", "外部キューは継続同期タスク 1 件にのみ設定できます"},
+	"Generate the callback URL before creating the task":             {"Generate the callback URL before creating the task", "请先生成回调地址", "先にコールバック URL を生成してください"},
+
 	"Task changed. Refresh and try again.":                                 {"Task changed. Refresh and try again.", "任务状态已变化，请刷新后重试", "タスクの状態が変わりました。更新してから再試行してください"},
 	"Reconciliation requires an active sync task after its first scan.":    {"Reconciliation requires an active sync task after its first scan.", "首次迁移完成且任务运行中时才能补漏", "初回転送を終えた実行中の同期タスクのみ、再照合できます"},
 	"Cannot schedule reconciliation":                                       {"Cannot schedule reconciliation", "无法安排补漏", "再照合を開始できません"},

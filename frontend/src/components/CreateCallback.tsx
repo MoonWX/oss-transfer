@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
-  Box,
   Button,
   Dialog,
   DialogActions,
@@ -26,13 +25,13 @@ import {
 import { t as tr } from "../lib/i18n";
 import type { TransferForm } from "../lib/transferDraft";
 import {
-  CallbackGuide,
   CallbackStatus,
   CallbackValues,
   ProviderField,
   RuleField,
 } from "./CallbackSetup";
-import { HelpDetails } from "./Common";
+import { QueueDetails, QueueSetup } from "./QueueSetup";
+import type { QueueCatalog } from "../lib/queues";
 
 type DraftResponse = {
   success: boolean;
@@ -118,6 +117,7 @@ function matchesSource(data: CallbackInfo, form: TransferForm) {
 }
 
 export function CreateCallback({
+  catalog,
   form,
   onChange,
   sourceValid,
@@ -125,11 +125,13 @@ export function CreateCallback({
   disabled,
 }: {
   form: TransferForm;
+  catalog: QueueCatalog;
   onChange: (patch: Partial<TransferForm>) => void;
   sourceValid: boolean;
   onBound: (task: number) => void;
   disabled: boolean;
 }) {
+  const direct = form.queue?.mode === "direct";
   const provider = form.callbackProvider;
   const id = form.callbackDraftId;
   const rule = form.callbackRuleId ?? "";
@@ -215,6 +217,8 @@ export function CreateCallback({
       writing.current ||
       disabled ||
       pending ||
+      direct ||
+      (!rotate && !catalog.ready) ||
       (rotate ? !confirm || !id : !!id)
     )
       return;
@@ -278,22 +282,14 @@ export function CreateCallback({
       data-testid="create-callback"
       sx={{ gridColumn: "1 / -1", minWidth: 0 }}
     >
-      <Box
-        sx={{
-          display: "grid",
-          gap: 1.5,
-          alignItems: "start",
-          gridTemplateColumns: {
-            xs: "minmax(0,1fr)",
-            sm:
-              provider === "jdcloud"
-                ? "minmax(0,1fr) minmax(0,1.1fr) auto"
-                : "minmax(0,1fr) auto",
-          },
-        }}
+      <QueueSetup
+        form={form}
+        onChange={onChange}
+        disabled={disabled || pending}
+        catalog={catalog}
       >
         <ProviderField
-          optional
+          optional={!form.queue}
           disabled={disabled || pending}
           readOnly={!!id}
           value={provider ?? ""}
@@ -329,6 +325,7 @@ export function CreateCallback({
             loading={pending}
             disabled={
               disabledField ||
+              !catalog.ready ||
               !provider ||
               !ready ||
               (!!rule && !validRule.test(rule))
@@ -338,16 +335,19 @@ export function CreateCallback({
             {tr("生成回调地址")}
           </Button>
         )}
-      </Box>
-      {provider && !ready && !id && (
+      </QueueSetup>
+      {!direct && provider && !ready && !id && (
         <Typography variant="caption" color="text.secondary">
           {!sourceValid || !bucket
             ? tr("请选择源存储连接并填写源存储桶。")
             : tr("请填写源对象前缀或对象 Key。")}
         </Typography>
       )}
-      {error && <Alert severity="error">{error}</Alert>}
-      {provider && id && (
+      {!direct && error && <Alert severity="error">{error}</Alert>}
+      {direct && id && statusError && (
+        <Alert severity="warning">{statusError}</Alert>
+      )}
+      {!direct && provider && id && (
         <>
           <Stack
             direction="row"
@@ -413,18 +413,13 @@ export function CreateCallback({
           </Stack>
         </>
       )}
-      {provider && (
-        <HelpDetails summary={tr("源桶通知设置")}>
-          <Box sx={{ pt: 1 }}>
-            <CallbackGuide
-              provider={provider}
-              rule={rule}
-              bucket={bucket}
-              prefix={objectKey || prefix}
-            />
-          </Box>
-        </HelpDetails>
-      )}
+      <QueueDetails
+        key={[form.queue?.connectionId, form.queue?.mode].join(":")}
+        form={form}
+        onChange={onChange}
+        catalog={catalog}
+        disabled={disabled || pending}
+      />
       <RemoveDraftDialog
         id={removing ? id : undefined}
         onCancel={() => setRemoving(false)}

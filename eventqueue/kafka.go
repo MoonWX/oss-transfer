@@ -74,6 +74,14 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	brokers := slices.Clone(o.Brokers)
 	slices.Sort(brokers)
 	return driver{identity: strings.Join(brokers, ",") + "/" + o.Topic,
+		probe: func(ctx context.Context) error {
+			c, err := kgo.NewClient(base...)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			return c.Ping(ctx)
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			c, err := kgo.NewClient(append(base, kgo.RequiredAcks(kgo.AllISRAcks()), kgo.ProducerBatchMaxBytes(maxMessage+4096), kgo.RecordDeliveryTimeout(10*time.Second))...)
 			if err != nil {

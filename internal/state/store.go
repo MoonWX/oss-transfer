@@ -75,7 +75,11 @@ const SchemaSharedCheckSkipped = 12
 // source settings or an unsupported conflict policy on recovery.
 const SchemaTaskOptions = 13
 
-const latestSchema = SchemaTaskOptions
+// Fence older Masters only after an external queue is attached to a task.
+// A reader that discards the binding could acknowledge a callback locally.
+const SchemaExternalQueue = 14
+
+const latestSchema = SchemaExternalQueue
 
 type databaseFormat struct {
 	Role          string `json:"role"`

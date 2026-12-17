@@ -1,0 +1,228 @@
+package master
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/MoonWX/oss-transfer/internal/objectevent"
+	"github.com/MoonWX/oss-transfer/internal/queuebridge"
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
+	"github.com/MoonWX/oss-transfer/internal/task"
+)
+
+// The durable route index lives in the task transaction. An advisory wake
+// makes new routes available immediately. The periodic pass also reconciles
+// after deletion, restore and restart without scanning the task history.
+type queueRuntime struct {
+	server     *Server
+	path       string
+	wake       chan struct{}
+	probeSlots chan struct{}
+	mu         sync.Mutex
+	routes     map[int64]*queueWorker
+}
+type queueWorker struct {
+	route  q.Route
+	ctx    context.Context
+	cancel context.CancelFunc
+	ready  chan struct{}
+	mu     sync.Mutex
+	client *queuebridge.Client
+	status string
+}
+
+func newQueueRuntime(s *Server) *queueRuntime {
+	return &queueRuntime{server: s, path: queuebridge.Companion(), wake: make(chan struct{}, 1), probeSlots: make(chan struct{}, 3), routes: make(map[int64]*queueWorker)}
+}
+func (rt *queueRuntime) signal() {
+	select {
+	case rt.wake <- struct{}{}:
+	default:
+	}
+}
+func (rt *queueRuntime) worker(id int64) *queueWorker {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.routes[id]
+}
+func (rt *queueRuntime) run(ctx context.Context) {
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer func() {
+		rt.mu.Lock()
+		for _, w := range rt.routes {
+			w.cancel()
+		}
+		clear(rt.routes)
+		rt.mu.Unlock()
+	}()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		routes, err := q.Routes(rt.server.store)
+		if err == nil {
+			rt.mu.Lock()
+			seen := make(map[int64]bool, len(routes))
+			for _, route := range routes {
+				id := route.TaskID
+				seen[id] = true
+				if old := rt.routes[id]; old != nil {
+					if old.route == route {
+						continue
+					}
+					old.cancel()
+				}
+				child, cancel := context.WithCancel(ctx)
+				w := &queueWorker{route: route, ctx: child, cancel: cancel, ready: make(chan struct{}), status: "starting"}
+				rt.routes[id] = w
+				workers.Go(func() { w.run(rt) })
+			}
+			for id, w := range rt.routes {
+				if !seen[id] {
+					w.cancel()
+					delete(rt.routes, id)
+				}
+			}
+			rt.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-rt.wake:
+		case <-tick.C:
+		}
+	}
+}
+func (w *queueWorker) problem(name string) { w.mu.Lock(); w.status = name; w.mu.Unlock() }
+func (w *queueWorker) snapshot() (*queuebridge.Client, string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.client, w.status
+}
+
+func (w *queueWorker) run(rt *queueRuntime) {
+	delay := time.Second
+	initial := true
+	for w.ctx.Err() == nil {
+		conn, err := q.Lookup(rt.server.store, w.route.Binding.ConnectionID)
+		var client *queuebridge.Client
+		if err == nil {
+			client, err = queuebridge.Open(w.ctx, rt.path, conn, w.route)
+		}
+		w.mu.Lock()
+		w.client = client
+		w.status = "unavailable"
+		if err == nil {
+			w.status = "waiting"
+		}
+		w.mu.Unlock()
+		if initial {
+			close(w.ready)
+			initial = false
+		}
+		if err == nil {
+			for w.ctx.Err() == nil {
+				msg, err := client.Next()
+				if err != nil {
+					break
+				}
+				if msg.Problem != "" {
+					w.problem("retrying")
+					continue
+				}
+				err = rt.receive(w.route, msg)
+				if err == nil {
+					delay = time.Second
+					w.problem("waiting")
+				} else {
+					w.problem("blocked")
+				}
+				// No other delivery is read while settlement is outstanding. A failed
+				// transaction, connection loss or late lease reply cannot advance it.
+				if client.Settle(msg.Sequence, err == nil) != nil {
+					break
+				}
+			}
+			w.mu.Lock()
+			w.client = nil
+			w.status = "unavailable"
+			w.mu.Unlock()
+			client.Close()
+		}
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, 30*time.Second)
+	}
+}
+
+func (rt *queueRuntime) receive(r q.Route, m q.Message) error {
+	events, err := objectevent.Decode(objectevent.Webhook, m.Body)
+	if err != nil {
+		return err
+	}
+	receipt, err := rt.server.tasks.repo.EnqueueDelivery(r.TaskID, r.ID, m.CallbackID, events)
+	if err == nil && receipt.Accepted > 0 {
+		rt.server.tasks.signalEvents(r.TaskID)
+	}
+	return err
+}
+
+func (rt *queueRuntime) publish(p *task.Publication) error {
+	if len(p.Keys) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(rt.server.tasks.ctx, 20*time.Second)
+	defer cancel()
+	w := rt.worker(p.TaskID)
+	if w == nil {
+		rt.signal()
+		// A callback may arrive between committing a creation and starting its
+		// worker. Only the initial registration needs this bounded wait.
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for w == nil {
+			select {
+			case <-ctx.Done():
+				return q.ErrUnavailable
+			case <-tick.C:
+				w = rt.worker(p.TaskID)
+			}
+		}
+	}
+	if w.route.ID != p.RouteID || w.route.Bucket != p.Bucket || w.route.Binding.Mode != q.Callback {
+		return task.ErrCallback
+	}
+	select {
+	case <-ctx.Done():
+		return q.ErrUnavailable
+	case <-w.ctx.Done():
+		return q.ErrUnavailable
+	case <-w.ready:
+	}
+	client, _ := w.snapshot()
+	if client == nil {
+		return q.ErrUnavailable
+	}
+	err := client.Publish(ctx, q.Envelope{RouteID: p.RouteID, CallbackID: p.CallbackID, Bucket: p.Bucket, Keys: p.Keys})
+	if err != nil {
+		w.problem("retrying")
+	}
+	return err
+}
+
+func (s *Server) acceptCallback(target task.CallbackTarget, events []task.Notification) error {
+	receipt, id, err := s.tasks.repo.EnqueueSourceCallback(target, events)
+	var publish *task.Publication
+	if errors.As(err, &publish) {
+		return s.queues.publish(publish)
+	}
+	if err == nil && id > 0 && receipt.Accepted > 0 {
+		s.tasks.signalEvents(id)
+	}
+	return err
+}

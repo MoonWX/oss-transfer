@@ -20,6 +20,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/objectfilter"
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
 	"github.com/MoonWX/oss-transfer/internal/task"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
@@ -197,6 +198,20 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 		if err := rowDecoder.Decode(&rows[i]); err != nil {
 			fail(w, 400, fmt.Sprintf(localize(w, "Invalid task %d: %s"), i+1, err.Error()))
 			return nil, false
+		}
+		if rows[i].Sync != nil && rows[i].Sync.Queue != nil {
+			if len(rows) != 1 || r.URL.Path == "/api/master/import" {
+				fail(w, 400, "An external queue requires a single continuous sync task")
+				return nil, false
+			}
+			if err := rows[i].Sync.Queue.Validate(); err != nil {
+				queueFailure(w, err)
+				return nil, false
+			}
+			if rows[i].Sync.Queue.Mode == q.Callback && rows[i].CallbackDraftID == "" {
+				fail(w, 400, "Generate the callback URL before creating the task")
+				return nil, false
+			}
 		}
 		if rows[i].CallbackDraftID != "" && (len(rows) != 1 || rows[i].Sync == nil || r.URL.Path == "/api/master/import") {
 			fail(w, 400, "A callback requires a single continuous sync task")
@@ -948,6 +963,9 @@ func (s *Server) validateTaskHTTP(w http.ResponseWriter, r *http.Request) {
 			// Creation's checks that write nothing, so that a passed preflight
 			// is not refused by creating the task.
 			_, err = s.checkTaskDefinition(r.Context(), spec)
+			if err == nil {
+				err = s.tasks.repo.CheckQueue(spec, row.CallbackDraftID)
+			}
 			if err == nil && row.CallbackDraftID != "" {
 				err = s.tasks.repo.CheckCallbackDraft(row.CallbackDraftID, spec)
 			}

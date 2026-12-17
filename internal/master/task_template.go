@@ -24,7 +24,7 @@ func taskTemplate(p task.Parent) (string, map[string]any, error) {
 		row["filters"] = s.Filters
 	}
 	if s.Sync != nil {
-		row["sync"] = s.Sync
+		row["sync"] = &task.SyncOptions{ReconcileMinutes: s.Sync.ReconcileMinutes}
 	}
 	if s.ModifiedFrom != nil {
 		row["dateAfter"] = s.ModifiedFrom.Format(time.RFC3339Nano)

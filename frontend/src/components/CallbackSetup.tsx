@@ -30,12 +30,14 @@ import {
 import SelectField from "./SelectField";
 
 export function ProviderField({
+  label,
   value,
   onChange,
   optional,
   disabled,
   readOnly,
 }: {
+  label?: string;
   value: Provider | "";
   onChange: (provider: Provider | "") => void;
   optional?: boolean;
@@ -47,7 +49,7 @@ export function ProviderField({
     <SelectField
       fullWidth
       size="small"
-      label={tr("事件来源")}
+      label={label ?? tr("事件来源")}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value as Provider | "")}
@@ -120,6 +122,7 @@ export function CallbackStatus({
 }
 
 export function CallbackGuide({
+  direct,
   provider,
   bucket,
   prefix,
@@ -128,12 +131,19 @@ export function CallbackGuide({
   provider: Provider;
   bucket: string;
   prefix?: string;
+  direct?: boolean;
   rule?: string;
 }) {
   const p = callbackSources()[provider];
   return (
     <Stack spacing={1} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
-      <Typography variant="body2">{p.hint}</Typography>
+      <Typography variant="body2">
+        {direct
+          ? tr("从专用队列读取{provider}原始事件，只允许可信来源写入。", {
+              provider: p.label,
+            })
+          : p.hint}
+      </Typography>
       <Box>
         {[
           [tr("源存储桶"), bucket],
@@ -142,7 +152,7 @@ export function CallbackGuide({
           [provider === "webhook" ? tr("请求体") : tr("事件类型"), p.event],
           [
             tr("请求头"),
-            p.auth === "header"
+            !direct && p.auth === "header"
               ? provider === "minio" || provider === "seaweedfs"
                 ? "Authorization: Bearer " + tr("密钥")
                 : callbackHeader + ": " + tr("密钥")

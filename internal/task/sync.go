@@ -11,6 +11,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 	"github.com/MoonWX/oss-transfer/internal/objectfilter"
+	"github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -27,9 +28,11 @@ var ErrInvalidEvent = errors.New("invalid change notification")
 
 // An absent SyncOptions keeps the one-shot lifecycle of existing tasks.
 type SyncOptions struct {
-	ReconcileMinutes int `json:"reconcileMinutes"`
+	Queue            *queueconfig.Binding `json:"queue,omitempty"`
+	ReconcileMinutes int                  `json:"reconcileMinutes"`
 }
 type SyncState struct {
+	QueueID         string        `json:"queueId,omitempty"`
 	ExtraHeadChecks int64         `json:"extraHeadChecks,omitempty"`
 	ExtraHeadWins   int64         `json:"extraHeadWins,omitempty"`
 	Callback        *CallbackInfo `json:"jdcloudCallback,omitempty"`
@@ -68,6 +71,11 @@ type SyncState struct {
 func validateSync(spec Spec) error {
 	if spec.Sync == nil {
 		return nil
+	}
+	if spec.Sync.Queue != nil {
+		if err := spec.Sync.Queue.Validate(); err != nil {
+			return err
+		}
 	}
 	if spec.Direction != "OSS_TO_OSS" && spec.Direction != "OSS_TO_LOCAL" || spec.InventoryID != "" || spec.StartKey != "" || spec.EndKey != "" || spec.Marker != "" {
 		return errors.New("continuous sync requires an object storage source without inventory or key ranges")
@@ -142,11 +150,11 @@ func (b *CallbackInfo) record(receipt EventReceipt, now time.Time) {
 }
 
 func (r *Repository) EnqueueChanges(id int64, events []Notification) (EventReceipt, error) {
-	receipt, _, err := r.enqueueChanges(id, nil, events)
+	receipt, _, err := r.enqueueChanges(id, nil, events, "", "")
 	return receipt, err
 }
 
-func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []Notification) (EventReceipt, int64, error) {
+func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []Notification, routeID, callbackID string) (EventReceipt, int64, error) {
 	if len(events) < 1 || len(events) > objectevent.MaxRecords {
 		return EventReceipt{}, 0, ErrInvalidEvent
 	}
@@ -175,6 +183,18 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 		if !callbackAllowed(p) {
 			return ErrState
 		}
+		var outbound *Publication
+		if target != nil && p.external() {
+			outbound, err = p.publication()
+			if err != nil {
+				return err
+			}
+		}
+		if routeID != "" {
+			if err := requireDelivery(p, routeID, callbackID); err != nil {
+				return err
+			}
+		}
 		scope := p.Spec.ChangeScope()
 		m, err := objectfilter.Compile(scope.Filters)
 		if err != nil {
@@ -187,6 +207,11 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 			}
 			if !accepted {
 				receipt.Ignored++
+				continue
+			}
+			// Never disclose keys outside the task scope to the broker.
+			if outbound != nil {
+				outbound.Keys = append(outbound.Keys, event.Key)
 				continue
 			}
 			var e queuedChange
@@ -226,12 +251,16 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 			}
 			receipt.Accepted++
 		}
+		if outbound != nil && len(outbound.Keys) != 0 {
+			return outbound
+		}
 		receipt.Pending = p.Sync.Pending
-		if target != nil {
+		recordCallback := target != nil || callbackID != "" && p.Sync.Callback != nil && p.Sync.Callback.ID == callbackID
+		if recordCallback {
 			p.Sync.Callback.record(receipt, now)
 		}
 		if receipt.Accepted == 0 {
-			if target != nil {
+			if recordCallback {
 				return r.save(tx, p)
 			}
 			return nil

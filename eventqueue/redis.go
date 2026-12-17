@@ -49,6 +49,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return redis.NewClient(opts)
 	}
 	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true,
+		probe: func(ctx context.Context) error { c := client(); defer c.Close(); return c.Ping(ctx).Err() },
 		publish: func(ctx context.Context) (*sender, error) {
 			c := client()
 			// Fail before XADD on a server without AOF or WAITAOF support.

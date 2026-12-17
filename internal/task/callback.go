@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
+	"github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -92,7 +93,7 @@ func (r *Repository) ReplaceProviderCallback(id int64, expected, provider, rule,
 		if err != nil {
 			return err
 		}
-		if !callbackAllowed(p) {
+		if !callbackAllowed(p) || p.external() && p.Spec.Sync.Queue.Mode == queueconfig.Direct {
 			return ErrState
 		}
 		current := p.Sync.Callback
@@ -230,5 +231,5 @@ func (r *Repository) EnqueueSourceCallback(target CallbackTarget, events []Notif
 	if !target.valid() || target.Provider == objectevent.JDCloud && target.RuleID == "" {
 		return EventReceipt{}, 0, ErrCallback
 	}
-	return r.enqueueChanges(0, &target, events)
+	return r.enqueueChanges(0, &target, events, "", "")
 }

@@ -54,6 +54,13 @@ func amqpDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return session, closeConn, nil
 	}
 	return driver{identity: u.Host + "/" + o.Queue,
+		probe: func(ctx context.Context) error {
+			_, done, err := dial(ctx)
+			if err == nil {
+				done()
+			}
+			return err
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			session, done, err := dial(ctx)
 			if err != nil {

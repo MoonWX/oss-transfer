@@ -56,9 +56,12 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		}
 		args = amqp.Table{"x-queue-type": o.QueueType}
 	}
-	dial := func() (*amqp.Channel, func(), error) {
-		c, err := amqp.DialConfig(u.String(), amqp.Config{SASL: []amqp.Authentication{&amqp.PlainAuth{Username: o.Username, Password: password}},
+	connect := func() (*amqp.Connection, error) {
+		return amqp.DialConfig(u.String(), amqp.Config{SASL: []amqp.Authentication{&amqp.PlainAuth{Username: o.Username, Password: password}},
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}, Dial: amqp.DefaultDial(5 * time.Second), Heartbeat: 10 * time.Second})
+	}
+	dial := func() (*amqp.Channel, func(), error) {
+		c, err := connect()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -75,6 +78,13 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return ch, closeConn, nil
 	}
 	return driver{identity: u.Host + u.Path + "/" + o.Queue,
+		probe: func(ctx context.Context) error {
+			c, err := connect()
+			if err != nil {
+				return err
+			}
+			return c.CloseDeadline(time.Now().Add(2 * time.Second))
+		},
 		publish: func(ctx context.Context) (*sender, error) {
 			ch, done, err := dial()
 			if err != nil {

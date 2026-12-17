@@ -281,6 +281,9 @@ func (r *Repository) CreateConfigured(spec Spec, requestKey string, opts CreateO
 					return err
 				}
 			}
+			if err := bindQueue(tx, &p); err != nil {
+				return err
+			}
 		}
 		seedShares(&p)
 		if err := bumpBudget(&p); err != nil {
@@ -300,7 +303,7 @@ func (r *Repository) CreateConfigured(spec Spec, requestKey string, opts CreateO
 		created = true
 		return nil
 	})
-	if err != nil && opts.CallbackDraftID != "" {
+	if err != nil && (opts.CallbackDraftID != "" || spec.Sync != nil && spec.Sync.Queue != nil) {
 		return Parent{}, false, err
 	}
 	return
@@ -699,6 +702,9 @@ func (r *Repository) Recycle(id int64, deleted bool) (p Parent, err error) {
 			if err := clearCallback(tx, &p); err != nil {
 				return err
 			}
+		}
+		if err := routeChanged(tx, p, deleted); err != nil {
+			return err
 		}
 		p.Deleted = deleted
 		return r.save(tx, p)

@@ -68,6 +68,7 @@ type Server struct {
 	maintenanceMu    sync.Mutex
 	agents           *agentControl
 	tasks            *taskRuntime
+	queues           *queueRuntime
 	store            *state.Store
 	options          Options
 	mux              *http.ServeMux
@@ -130,6 +131,7 @@ func New(store *state.Store, options Options) (*Server, string, error) {
 	}
 	installStorageRoutes(s)
 	s.tasks = newTaskRuntime(s)
+	installQueueRoutes(s)
 	if err := installTaskRoutes(s); err != nil {
 		_ = s.agents.broker.Close()
 		return nil, "", err

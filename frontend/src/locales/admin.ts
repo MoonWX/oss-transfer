@@ -1175,6 +1175,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Nodes",
     ja: "ノード一覧",
   },
+  "{count}/{total} 个节点可达": {
+    en: "{count}/{total} reachable",
+    ja: "{count}/{total} ノードが応答",
+  },
   "{value1} / {value2} 个节点正常响应": {
     en: "{value1} / {value2} nodes responding",
     ja: "{value1} / {value2} ノードが応答",
@@ -1186,6 +1190,12 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
   节点连接正常: {
     en: "Nodes connected",
     ja: "ノード接続正常",
+  },
+  限速记录: { en: "History", ja: "制限履歴" },
+  软件更新: { en: "Updates", ja: "更新" },
+  部分节点未响应: {
+    en: "Some nodes did not respond",
+    ja: "一部のノードが応答なし",
   },
   部分节点不可达: {
     en: "Some nodes unreachable",

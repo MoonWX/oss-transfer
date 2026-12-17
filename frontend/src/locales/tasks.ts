@@ -3766,6 +3766,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "{count} more nodes",
     ja: "ほか {count} 台のノード",
   },
+  比对: { en: "Compare", ja: "比較" },
   比对源和目标: {
     en: "Compare source and target",
     ja: "転送元と転送先を比較",

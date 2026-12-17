@@ -30,6 +30,8 @@ import {
   Tabs,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import {
   HistoryRounded,
@@ -90,7 +92,8 @@ const queues = [
   { key: "fallback", label: "降级记录" },
 ];
 export default function NodesPage() {
-  useI18n();
+  const { locale } = useI18n();
+  const compact = useMediaQuery(useTheme().breakpoints.down("sm"));
   const { refreshMs } = useRefreshPreference();
   const workers = useWorkerStatus();
   const nodeLabel = useNodeLabels();
@@ -432,10 +435,15 @@ export default function NodesPage() {
       >
         <Typography variant="body2" color="text.secondary">
           {workers.data
-            ? t("{value1} / {value2} 个节点正常响应", {
-                value1: reachable,
-                value2: entries.length,
-              })
+            ? compact && locale === "en-US"
+              ? t("{count}/{total} 个节点可达", {
+                  count: reachable,
+                  total: entries.length,
+                })
+              : t("{value1} / {value2} 个节点正常响应", {
+                  value1: reachable,
+                  value2: entries.length,
+                })
             : t("正在读取节点状态")}
         </Typography>
         {workers.data &&
@@ -443,12 +451,18 @@ export default function NodesPage() {
             <Chip
               size="small"
               sx={{
-                flexShrink: 1,
-                maxWidth: "55%",
+                flexShrink: { xs: 0, sm: 1 },
+                maxWidth: { xs: "60%", sm: "55%" },
                 height: "auto",
                 "& .MuiChip-label": { whiteSpace: "normal", py: 0.25 },
               }}
-              label={entries.length ? t("部分节点不可达") : t("尚未配置节点")}
+              label={
+                entries.length
+                  ? compact && locale === "ja-JP"
+                    ? t("部分节点未响应")
+                    : t("部分节点不可达")
+                  : t("尚未配置节点")
+              }
               color="warning"
               variant="outlined"
             />
@@ -458,24 +472,32 @@ export default function NodesPage() {
         value={tab}
         onChange={(_, value) => setTab(value)}
         aria-label={t("节点视图")}
-        variant="scrollable"
-        scrollButtons="auto"
-        sx={{ borderBottom: 1, borderColor: "divider" }}
+        variant={compact ? "fullWidth" : "scrollable"}
+        scrollButtons={compact ? false : "auto"}
+        sx={{
+          borderBottom: 1,
+          borderColor: "divider",
+          ...(compact && { "& .MuiTab-root": { minWidth: 0, px: 0.5 } }),
+        }}
       >
         <Tab
-          icon={<SpeedRounded fontSize="small" />}
+          icon={compact ? undefined : <SpeedRounded fontSize="small" />}
           iconPosition="start"
           label={t("实时状态")}
         />
         <Tab
-          icon={<HistoryRounded fontSize="small" />}
+          icon={compact ? undefined : <HistoryRounded fontSize="small" />}
           iconPosition="start"
-          label={t("限速历史")}
+          aria-label={t("限速历史")}
+          label={compact && locale !== "zh-CN" ? t("限速记录") : t("限速历史")}
         />
         <Tab
-          icon={<SystemUpdateAltRounded fontSize="small" />}
+          icon={
+            compact ? undefined : <SystemUpdateAltRounded fontSize="small" />
+          }
           iconPosition="start"
-          label={t("版本更新")}
+          aria-label={t("版本更新")}
+          label={compact && locale !== "zh-CN" ? t("软件更新") : t("版本更新")}
         />
       </Tabs>
       {tab === 2 && <SoftwareUpdates agentsOnly />}

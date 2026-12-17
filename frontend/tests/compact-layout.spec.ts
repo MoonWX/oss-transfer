@@ -1,6 +1,56 @@
 import { test, expect } from "@playwright/test";
 import { mockApi } from "./fixtures";
 
+for (const [locale, labels, warning] of [
+  ["en-US", ["Live status", "History", "Updates"], "Some nodes unreachable"],
+  ["ja-JP", ["現在の状態", "制限履歴", "更新"], "一部のノードが応答なし"],
+] as const) {
+  test(`${locale} narrow navigation keeps the title, all node tabs and the warning readable`, async ({
+    page,
+  }) => {
+    await mockApi(page);
+    await page.addInitScript(
+      (value) => localStorage.setItem("oss-transfer-language", value),
+      locale,
+    );
+    await page.setViewportSize({ width: 320, height: 860 });
+    await page.goto("/nodes");
+    const brand = page
+      .getByRole("banner")
+      .getByText("OSS Transfer", { exact: true });
+    await expect(brand).toBeVisible();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    expect(
+      await brand.evaluate(
+        (el) => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth,
+      ),
+    ).toBe(true);
+    const tabs = page.getByRole("main").getByRole("tab");
+    await expect(tabs).toHaveText([...labels]);
+    for (const tab of await tabs.all()) {
+      await expect(tab).toBeInViewport({ ratio: 1 });
+      expect(
+        await tab.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+    }
+    const alert = page.getByText(warning, { exact: true });
+    await expect(alert).toBeVisible();
+    expect(
+      await alert.evaluate(
+        (el) =>
+          el.scrollHeight <= parseFloat(getComputedStyle(el).lineHeight) + 6,
+      ),
+    ).toBe(true);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(brand).toBeHidden();
+    await expect(tabs.nth(1)).toHaveText(
+      locale === "en-US" ? "Limit history" : "制限の変更履歴",
+    );
+  });
+}
+
 test("single-page tasks keep page size but have no unused page jump", async ({
   page,
 }) => {

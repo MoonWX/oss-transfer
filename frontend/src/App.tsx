@@ -833,8 +833,9 @@ function Workspace({
           <Toolbar
             sx={{
               minHeight: "76px !important",
-              gap: 1,
-              px: { xs: 2, md: 4 },
+              gap: { xs: 0.25, sm: 1 },
+              px: { xs: 1, sm: 2, md: 4 },
+              "@media (max-width: 339px)": { gap: 0, px: 0.5 },
             }}
           >
             <IconButton
@@ -859,7 +860,23 @@ function Workspace({
                   /
                 </Box>
               </Box>
-              <Box component="span" sx={{ color: "text.primary" }}>
+              <Box
+                component="span"
+                sx={{
+                  display: { xs: "inline", sm: "none" },
+                  color: "text.primary",
+                  fontWeight: 600,
+                }}
+              >
+                OSS Transfer
+              </Box>
+              <Box
+                component="span"
+                sx={{
+                  display: { xs: "none", sm: "inline" },
+                  color: "text.primary",
+                }}
+              >
                 {pageTitle}
               </Box>
             </Typography>
@@ -902,7 +919,15 @@ function Workspace({
                 <HelpOutlineRounded />
               </IconButton>
             </Tooltip>
-            <Divider orientation="vertical" flexItem sx={{ my: 2.5, mx: 1 }} />
+            <Divider
+              orientation="vertical"
+              flexItem
+              sx={{
+                my: 2.5,
+                mx: { xs: 0.5, sm: 1 },
+                "@media (max-width: 339px)": { display: "none" },
+              }}
+            />
             <Tooltip title={t("账号设置")}>
               <IconButton
                 aria-label={t("账号设置")}

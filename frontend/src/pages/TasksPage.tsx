@@ -48,6 +48,8 @@ import {
   ToggleButton,
   ToggleButtonGroup,
   TableRow,
+  useMediaQuery,
+  useTheme,
   TextField,
   Tooltip,
   Typography,
@@ -568,7 +570,8 @@ function TaskDetail({
   loadPartial: boolean;
   onClose: () => void;
 }) {
-  useI18n();
+  const { locale } = useI18n();
+  const compact = useMediaQuery(useTheme().breakpoints.down("sm"));
   const nodeLabel = useNodeLabels();
   const notify = useNotify();
   const [exporting, setExporting] = useState(false);
@@ -1522,9 +1525,12 @@ function TaskDetail({
                 component={RouterLink}
                 to={comparisonLink}
                 onClick={onClose}
+                aria-label={tr("比对源和目标")}
                 sx={{ ml: "auto" }}
               >
-                {tr("比对源和目标")}
+                {compact && locale !== "zh-CN"
+                  ? tr("比对")
+                  : tr("比对源和目标")}
               </Button>
             )}
           </Stack>

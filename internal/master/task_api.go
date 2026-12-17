@@ -179,7 +179,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 					return nil, false
 				}
 			}
-			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis") {
+			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory") {
 				delete(fields, name)
 			}
 			for _, name := range []string{"inventoryManifestId", "localFileEntries", "localPath", "nodeBindings", "listQpsLimit", "headQpsLimit", "putQpsLimit", "bandwidthBitsPerSecond"} {
@@ -1294,6 +1294,9 @@ func (s *Server) taskDetailHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := s.taskView(p)
+	if points := s.tasks.transferHistory(p); len(points) > 0 {
+		row["transferHistory"] = points
+	}
 	s.addTaskAttention(r.Context(), row, p)
 	if p.Spec.Source.Kind == "URL" {
 		items, err := transferstore.ParseURLManifest(p.Spec.Source.URLManifest)

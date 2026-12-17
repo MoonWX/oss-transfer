@@ -112,6 +112,7 @@ import RunningFailureRetry, {
   canRetryRunningFailures,
 } from "../components/RunningFailureRetry";
 import TransferStatistics from "../components/TransferStatistics";
+import TransferHistory from "../components/TransferHistory";
 import ScanProgress from "../components/ScanProgress";
 import { scanListTips } from "../lib/scanActivity";
 import {
@@ -536,6 +537,7 @@ function Metrics({ data }: { data: any }) {
 }
 function TaskDetail({
   task,
+  detail,
   taskId,
   loading,
   busy,
@@ -551,6 +553,7 @@ function TaskDetail({
   onClose,
 }: {
   task: Task | undefined;
+  detail: Task | undefined;
   taskId: number | undefined;
   loading: boolean;
   busy: boolean;
@@ -735,23 +738,14 @@ function TaskDetail({
       : null,
     refreshMs,
   );
-  // Only the task detail carries the task-level cause: why its objects
-  // failed, or that its nodes are offline. List rows do not.
-  const attentionWanted =
-    !!task &&
-    taskId != null &&
-    (task.direction === "URL_TO_OSS" ||
-      Number(task.failedObjectCount) > 0 ||
-      ["RUNNING", "LIST_DONE", "RESUMING", "STOPPING", "PENDING"].includes(
-        task.status,
-      ));
-  const attentionDetail = useApi<{ data: Task }>(
-    attentionWanted ? `/api/master/tasks/${taskId}` : null,
-    refreshMs,
-  );
+  // Never show samples or errors from a previous run of this task.
   const attentionTask =
-    attentionWanted && attentionDetail.data?.data?.taskIndex === taskId
-      ? attentionDetail.data.data
+    detail &&
+    detail.taskIndex === taskId &&
+    (detail.generation == null ||
+      task?.generation == null ||
+      detail.generation === task.generation)
+      ? detail
       : undefined;
   const attention = attentionTask?.attention as
     { code: string; severity?: string; message?: string } | undefined;
@@ -1524,6 +1518,10 @@ function TaskDetail({
             )}
           </Stack>
           <TransferStatistics task={current} />
+          <TransferHistory
+            key={`${current.taskIndex}:${current.generation}`}
+            points={attentionTask?.transferHistory}
+          />
           <ScanProgress activity={current.scanActivity} />
           {showSkipNote && <SkippedNotCompared comparison={comparisonLink} />}
           {(current.failedObjectCount > 0 ||
@@ -2011,19 +2009,25 @@ export default function TasksPage({
     Number.isSafeInteger(requestedId) && requestedId > 0
       ? (linkedTask?.taskIndex ?? requestedId)
       : undefined;
-  const detailFallback = useApi<{ data: Task }>(
-    detailId !== undefined && !linkedTask
-      ? `/api/master/tasks/${detailId}`
-      : null,
-    refreshMs,
+  // One detail request supplies the trend, diagnostics and URL list even
+  // when this task also appears in the overview. A finished task only needs
+  // its last sample window once.
+  const detailFinished =
+    linkedTask &&
+    ["COMPLETED", "FAILED", "STOPPED", "PARTIAL_FAILED"].includes(
+      linkedTask.status,
+    );
+  const detailSnapshot = useApi<{ data: Task }>(
+    detailId !== undefined ? `/api/master/tasks/${detailId}` : null,
+    detailFinished && !linkedTask.failedObjectCount ? 0 : refreshMs,
   );
   useEffect(() => {
-    const task = detailFallback.data?.data;
-    if (task)
+    const task = detailSnapshot.data?.data;
+    if (task && !linkedTask)
       setHistoryTasks((previous) =>
         previous === null ? null : mergeTasks(previous, [task]),
       );
-  }, [detailFallback.data]);
+  }, [detailSnapshot.data, linkedTask]);
   useEffect(() => {
     if (detailId === undefined || detailId === requestedId) return;
     setSearchParams(
@@ -2091,7 +2095,7 @@ export default function TasksPage({
       a[1].localeCompare(b[1], locale),
     );
   }, [registry.data, tasks, worker, locale, nodeLabel]);
-  const detailTask = linkedTask || detailFallback.data?.data;
+  const detailTask = linkedTask || detailSnapshot.data?.data;
   const actionCandidates = detailTask ? mergeTasks(tasks, [detailTask]) : tasks;
   const filtered = useMemo(
     () =>
@@ -2356,7 +2360,7 @@ export default function TasksPage({
       }
       const refreshed = Promise.allSettled([
         refresh(),
-        detailFallback.refresh(),
+        detailSnapshot.refresh(),
       ]);
       setActionIssues(issues);
       const pending = result.progress.uncertain + result.progress.unsubmitted;
@@ -3247,21 +3251,22 @@ export default function TasksPage({
       </Stack>
       <TaskDetail
         task={detailTask}
+        detail={detailSnapshot.data?.data}
         taskId={detailId}
         childId={childId}
         childNode={childNode}
         onSelectChild={setChildId}
-        loadError={linkedTask ? error : detailFallback.error}
+        loadError={linkedTask ? error : detailSnapshot.error}
         loadPartial={
-          !!data?.partial && !data?.truncated && !detailFallback.data
+          !!data?.partial && !data?.truncated && !detailSnapshot.data
         }
-        loading={linkedTask ? loading : detailFallback.loading}
+        loading={linkedTask ? loading : detailSnapshot.loading}
         busy={busy}
         stopSubmitting={
           detailId !== undefined && stopSubmittingIds.includes(detailId)
         }
         onRefresh={() =>
-          void Promise.all([refresh(), detailFallback.refresh()])
+          void Promise.all([refresh(), detailSnapshot.refresh()])
         }
         operationError={actionFailed ? actionResult : ""}
         onAction={(task, next) => openOperation(next, [task.taskIndex])}

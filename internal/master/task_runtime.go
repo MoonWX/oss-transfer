@@ -38,6 +38,7 @@ type taskRuntime struct {
 	closed       bool
 	sharedProofs map[int64]string
 	rates        map[int64]taskRateCache
+	history      map[int64]*transferSeries
 	// The latest scan_start reply per task, and tasks whose scan checkpoint
 	// waits for a member that speaks its scan protocol (see scan_activity.go).
 	scans        map[int64]scanSample

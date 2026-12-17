@@ -202,6 +202,7 @@ func (t *taskRuntime) sampleRates(ctx context.Context, p task.Parent) {
 	t.mu.Lock()
 	if current := t.rates[p.ID]; current.generation == entry.generation && current.attempted.Equal(entry.attempted) {
 		t.rates[p.ID] = entry
+		t.recordTransfer(p, entry)
 	}
 	t.mu.Unlock()
 }

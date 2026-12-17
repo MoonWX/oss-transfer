@@ -536,7 +536,14 @@ class Workflows(cluster.Harness):
         for task_id, _, generation in failures:
             current = self.task(task_id)
             require(current["generation"] == generation + 1, "Retry race incremented a task generation more than once")
-            self.cli("task", "retry", task_id, expected=1)
+            # A running retry with no other failed child is an idempotent
+            # no-op. A completed task may already reject the command.
+            repeat = data(self.cli("task", "retry", task_id, expected=(0, 1)))
+            require(repeat.get("accepted", 0) == 0 and
+                    (repeat.get("ignored") == 1 or repeat.get("success") is False),
+                    "Repeated retry must be ignored or rejected")
+            require(self.task(task_id)["generation"] == generation + 1,
+                    "Repeated retry unexpectedly changed the generation")
             self.cli("task", "bandwidth", task_id, "unlimited")
         for task_id, target, _ in failures:
             self.validate_counts(task_id, payloads)

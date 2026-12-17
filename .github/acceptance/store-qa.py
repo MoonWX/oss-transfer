@@ -111,7 +111,7 @@ def main():
                        OSS_TRANSFER_STORE_QA_REPORT=str(evidence / "store-results.json"),
                        OSS_TRANSFER_STORE_QA_FIXTURE=str(evidence / "fixture"))
             env.setdefault("GOCACHE", "/tmp/oss-transfer-build")
-            result = subprocess.run(["go", "test", "-count=1", "-timeout=12m", "-v", "./internal/transferstore", "./internal/agentservice", "-run", "^(TestRealS3StoreAcceptance|TestRealS3CrashRecovery)$"],
+            result = subprocess.run(["go", "test", "-count=1", "-timeout=12m", "-v", "./internal/transferstore", "./internal/agentservice", "-run", "^(TestRealS3StoreAcceptance|TestRealS3CrashRecovery|TestRealS3RangedLocalDownload)$"],
                                     cwd=ROOT, env=env, text=True, capture_output=True, timeout=750)
             text = result.stdout + result.stderr
             for value in (access, secret):

@@ -61,6 +61,14 @@ func TestMPUCrashHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	factory := &storageconfig.Factory{Source: storageconfig.NewAgent(db), PartSize: recoveryPartSize, PartConcurrency: 4, SpoolDirectory: os.Getenv("OSS_TRANSFER_MPU_SPOOL")}
+	if os.Getenv("OSS_TRANSFER_MPU_BUFFER") == "small" {
+		// A 9 MiB part fits the default budget after reducing concurrency.
+		// A node with only 8 MiB must still register a durable disk spool.
+		factory.UploadMemory, err = transferstore.NewUploadMemoryBudget(8 << 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	registry, err := NewS3RecoveryRegistry(db, factory, temporary)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +98,11 @@ func TestRealS3CrashRecovery(t *testing.T) {
 	if !recoveryAcceptanceEndpointAllowed(endpoint, os.Getenv("OSS_TRANSFER_STORE_QA_HOST_FIXTURE") == "1") {
 		t.Fatal("recovery acceptance requires a loopback endpoint or the explicitly enabled VM host fixture")
 	}
+	t.Run("buffered", func(t *testing.T) { testRealS3Crash(t, endpoint, false) })
+	t.Run("spooled", func(t *testing.T) { testRealS3Crash(t, endpoint, true) })
+}
+
+func testRealS3Crash(t *testing.T, endpoint string, spooled bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	pathStyle, v2 := true, false
@@ -132,6 +145,9 @@ func TestRealS3CrashRecovery(t *testing.T) {
 	}
 	root := t.TempDir()
 	dbPath, spool := filepath.Join(root, "agent.db"), filepath.Join(root, "spool")
+	if err := os.Mkdir(spool, 0700); err != nil {
+		t.Fatal(err)
+	}
 	db, err := state.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +159,11 @@ func TestRealS3CrashRecovery(t *testing.T) {
 	db.Close()
 	command := exec.Command(os.Args[0], "-test.run=^TestMPUCrashHelper$", "-test.v")
 	command.Env = append(os.Environ(), "OSS_TRANSFER_MPU_HELPER=1", "OSS_TRANSFER_MPU_DB="+dbPath, "OSS_TRANSFER_MPU_SPOOL="+spool, "OSS_TRANSFER_MPU_BUCKET="+bucket)
+	budget := "default"
+	if spooled {
+		budget = "small"
+	}
+	command.Env = append(command.Env, "OSS_TRANSFER_MPU_BUFFER="+budget)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -167,14 +188,13 @@ func TestRealS3CrashRecovery(t *testing.T) {
 	select {
 	case ok := <-ready:
 		if !ok {
-			t.Fatal("helper exited before writing incomplete spool")
+			t.Fatal("helper exited before reading the second part")
 		}
 	case <-ctx.Done():
 		t.Fatal("helper did not reach crash point")
 	}
 	var uploadID string
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		list, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket)})
 		if err != nil {
 			t.Fatal(err)
@@ -201,11 +221,12 @@ func TestRealS3CrashRecovery(t *testing.T) {
 	if records := uploadRecords(t, db); len(records) != 1 || records[0].UploadID != uploadID {
 		t.Fatal("uploaded part has no durable upload record")
 	}
-	if records := tempRecords(t, db); len(records) == 0 {
-		t.Fatal("incomplete spool has no durable ownership record")
+	recordCount := len(tempRecords(t, db))
+	if (recordCount > 0) != spooled {
+		t.Fatalf("spooled=%t, unexpected number of durable spool records: %d", spooled, recordCount)
 	}
 	local, err := temporary.Recover(ctx)
-	if err != nil || local.Removed < 1 || len(local.Retained) != 0 {
+	if err != nil || (local.Removed > 0) != spooled || len(local.Retained) != 0 {
 		t.Fatalf("spool recovery failed: %+v %v", local, err)
 	}
 	factory := &storageconfig.Factory{Source: storageconfig.NewAgent(db)}

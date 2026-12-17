@@ -103,9 +103,13 @@ class Acceptance:
         require(not data.get("partial") and not data.get("failedCount"), "Incomplete API result: " + path)
         return data
 
-    def online(self):
+    def online(self, after=None):
         nodes = self.api("/api/master/nodes")["nodes"]
-        return nodes[0] if len(nodes) == 1 and nodes[0].get("online") else None
+        if len(nodes) != 1 or not nodes[0].get("online"):
+            return None
+        if after is not None and nodes[0].get("lastSeen") in (None, after):
+            return None
+        return nodes[0]
 
     def serve_manifest(self, manifest, version):
         owner = self
@@ -152,6 +156,28 @@ class Acceptance:
         require((result.returncode == 0) == expect_success,
                 role + " installer returned unexpected status " + str(result.returncode) + "; see sanitized log")
         return result
+
+    def uninstall(self, role, action):
+        directory = self.work / (role + "-install")
+        data = self.work / (role + "-data")
+        command = ["bash", str(self.args.installer.resolve()), "--uninstall", "--yes", "--role", role,
+                   "--method", "compose", "--service-name", self.projects[role],
+                   "--install-dir", str(directory), "--data-dir", str(data)]
+        command.extend({"preview": ["--dry-run"], "keep": ["--keep-data"], "purge": []}[action])
+        before = len(self.manifest_requests)
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.log(f"{role}-uninstall-{action}.log", result.stdout + result.stderr)
+        require(result.returncode == 0 and self.projects[role] in result.stdout, "Compose uninstall failed: " + role)
+        require(len(self.manifest_requests) == before, "Compose uninstall fetched a manifest")
+        if action == "preview":
+            return
+        require(not directory.exists(), "Uninstall left the Compose project directory")
+        label = "label=com.docker.compose.project=" + self.projects[role]
+        require(not self.docker("ps", "-aq", "--filter", label) and
+                not self.docker("network", "ls", "-q", "--filter", label), "Compose project resources remain")
+        require((data / (role + ".db")).is_file() == (action == "keep"), "Incorrect database cleanup")
+        if action == "purge":
+            require(not (data / (role + ".db.key")).exists(), "Uninstall left a database key")
 
     def run(self):
         require(sys.platform.startswith("linux") and os.geteuid() == 0, "Run this acceptance with sudo on Linux")
@@ -245,6 +271,30 @@ class Acceptance:
         require(len(self.manifest_requests) >= 2 and set(self.manifest_requests) == {"/v" + identities["version"] + "/manifest.tsv"},
                 "Installer did not fetch the fixed-version manifest")
         self.record("Master credentials and one Agent identity survive real container restarts")
+
+        self.uninstall("agent", "preview")
+        require(self.compose("agent", "ps", "-q", "agent") == agent and
+                self.compose("master", "ps", "-q", "master") == master, "Preview disturbed a service")
+        self.uninstall("agent", "keep")
+        # The Master can still show the old container as online. Require a
+        # new contact from this identity after the old container is gone.
+        last_seen = self.api("/api/master/nodes")["nodes"][0]["lastSeen"]
+        self.install("agent", ["--files-dir", files], log_name="agent-reinstall.log")
+        replacement = self.compose("agent", "ps", "-q", "agent")
+        require(replacement and replacement != agent, "Expected a new Agent container")
+        require(eventually(lambda: self.online(after=last_seen), "retained Agent reconnect")["id"] == member["id"],
+                "Reinstall changed the enrolled node identity")
+        self.record("Compose uninstall preview preserves both services and kept data allows reinstall without a token")
+
+        sentinel = files / "migration-target"
+        sentinel.write_bytes(b"preserve")
+        self.uninstall("agent", "purge")
+        require(self.compose("master", "ps", "-q", "master") == master, "Agent removal disturbed Master")
+        self.uninstall("master", "purge")
+        require(sentinel.read_bytes() == b"preserve" and
+                json.loads(self.docker("image", "inspect", self.args.image))[0]["Id"] == image["Id"],
+                "Uninstall disturbed the local transfer path or shared image")
+        self.record("Compose purge removes both projects and service state, preserving the transfer path and image")
 
     def close(self):
         errors = []

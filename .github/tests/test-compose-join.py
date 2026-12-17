@@ -68,14 +68,17 @@ class ComposeJoin(unittest.TestCase):
         self.service = self.root / "service"
         self.data = self.root / "data"
 
-    def join(self, enroll="ok", up="ok", args=(), **env):
+    def join(self, enroll="ok", up="ok", args=(), invitation=True, **env):
         environment = dict(self.base.env, TMPDIR=str(self.root), DOCKER_LOG=str(self.log), DOCKER_STATE=str(self.state),
                            EXPECTED_COMMIT=DOWNLOAD.COMMIT, ENROLL=enroll, UP=up, AGENT_DATA=str(self.data), **env)
+        enrollment = ["--master-url", "http://10.0.0.1:1685", "--token-stdin"] if invitation else []
+        environment.pop("TRANSFER_JOIN_TOKEN", None)
+        environment.pop("OSS_TRANSFER_JOIN_TOKEN", None)
         return subprocess.run(
             ["bash", str(ROOT / "install.sh"), "--role", "agent", "--method", "compose", "--source", "github",
-             "--version", DOWNLOAD.TAG, "--yes", "--no-deps", "--master-url", "http://10.0.0.1:1685", "--token-stdin",
+             "--version", DOWNLOAD.TAG, "--yes", "--no-deps", *enrollment,
              "--install-dir", str(self.service), "--data-dir", str(self.data), *args],
-            input="join-token\n", env=environment, text=True, capture_output=True,
+            input="join-token\n" if invitation else "", env=environment, text=True, capture_output=True,
         )
 
     def calls(self):
@@ -166,6 +169,20 @@ class ComposeJoin(unittest.TestCase):
         self.assertIn("Removed the containers, network and files created by this attempt", result.stderr)
         self.assertFalse(self.data.exists())
         self.assertFalse(self.service.exists())
+
+    def test_retained_agent_starts_without_enrolling_but_new_agent_still_needs_an_invitation(self):
+        result = self.join(invitation=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.service.exists())
+        self.data.mkdir()
+        (self.data / "agent.db").write_bytes(b"existing identity")
+        (self.data / "agent.db.key").write_bytes(b"existing key")
+        result = self.join(invitation=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--enroll-only", self.calls())
+        self.assertIn(" up -d", self.calls())
+        self.assertEqual((self.data / "agent.db").read_bytes(), b"existing identity")
+        self.assertEqual((self.data / "agent.db.key").read_bytes(), b"existing key")
 
     def test_kept_data_is_reused_and_never_offered_for_deletion(self):
         # What --uninstall --keep-data or docker compose down leaves behind.

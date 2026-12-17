@@ -2825,6 +2825,9 @@ uninstall_compose() {
     fi
     rm -f -- "$file"
     rmdir -- "$directory" 2>/dev/null || say "Kept (contains other files): $directory" "已保留（目录中还有其他文件）：$directory"
+    if [[ "$selected" == agent && "$keep_data" == 1 && -f "$data/agent.db" ]]; then
+      say "To reuse this Agent, reinstall with the same data directory and no invitation." "沿用节点身份时，重装请指定原数据目录，无需加入凭证。"
+    fi
     removed=1
   done
   if ((dry_run && found)); then
@@ -3491,13 +3494,22 @@ for path in "$install_dir" "$data_dir"; do
   fail "$(say "$path is not empty. Review its contents or choose an empty directory. Preview removal of a recorded Compose installation with" "$path 不是空目录。请检查已有文件或选择空目录。已有 Compose 安装可先预览卸载范围。")
   bash install.sh --uninstall --method compose --role $role --install-dir $(printf '%q' "$install_dir") --dry-run"
 done
-enrollment_input
-if [[ "$role" == agent ]]; then
+reuse_agent=0
+if [[ "$role" == agent && "$reuse_data" == 1 && "$token_stdin" == 0 &&
+      -z "$master_url$join_url${TRANSFER_JOIN_TOKEN:-}" ]]; then
+  # A kept database already contains the Master address and identity.
+  # An explicit invitation still takes the normal rejoin path.
+  transfer_state_owned "$data_dir" agent || fail "Unsafe Agent data directory: $data_dir"
+  reuse_agent=1
+else
+  enrollment_input
+fi
+if [[ "$role" == agent && "$reuse_agent" == 0 ]]; then
   valid_master_origin "$master_url" || fail 'Copy an Agent join command from Nodes > Add node'
   if ((token_stdin)); then IFS= read -r TRANSFER_JOIN_TOKEN || [[ -n "${TRANSFER_JOIN_TOKEN:-}" ]]; fi
   [[ -n "${TRANSFER_JOIN_TOKEN:-}" ]] || fail 'Copy an Agent join command from Nodes > Add node'
-  [[ -z "$files_dir" || -d "$files_dir" ]] || fail 'Create the local-files directory and grant container UID 65532 access first'
 fi
+[[ -z "$files_dir" || -d "$files_dir" ]] || fail 'Create the local-files directory and grant container UID 65532 access first'
 image=${image:-moonwx/osstransfer:$version}
 [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail 'Invalid Docker image'
 if ! { command -v docker >/dev/null && docker compose version >/dev/null 2>&1; }; then
@@ -3563,7 +3575,7 @@ EOF
 if [[ "$role" == master ]]; then printf "    ports: ['%s:1685']\n" "$port" >> "$compose_file"; fi
 compose=(docker compose --project-name "$service_name" --file "$compose_file")
 "${compose[@]}" config --quiet
-if [[ "$role" == agent ]]; then
+if [[ "$role" == agent && "$reuse_agent" == 0 ]]; then
   OSS_TRANSFER_JOIN_TOKEN=$TRANSFER_JOIN_TOKEN; export OSS_TRANSFER_JOIN_TOKEN
   if ! "${compose[@]}" run --rm -e OSS_TRANSFER_JOIN_TOKEN agent oss-transfer-agent --data-dir /data --master-url "$master_url" --enroll-only 2> "$stage/enroll.log"; then
     unset OSS_TRANSFER_JOIN_TOKEN TRANSFER_JOIN_TOKEN
@@ -3589,7 +3601,9 @@ if [[ "$role" == agent ]]; then
   fi
   unset OSS_TRANSFER_JOIN_TOKEN TRANSFER_JOIN_TOKEN
   cat "$stage/enroll.log" >&2
-  # The invitation is used now; keep the enrolled identity if starting fails.
+fi
+if [[ "$role" == agent ]]; then
+  # Keep the Compose file for both a new enrollment and a restored identity.
   compose_rollback=0
 fi
 if ! "${compose[@]}" up -d; then

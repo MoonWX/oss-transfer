@@ -28,6 +28,8 @@ func (c *Controller) WaitLocalBytes(ctx context.Context, n int) error {
 		return ctx.Err()
 	}
 	const kind = "localBandwidth"
+	var arrived time.Time
+	var lastRate float64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -45,13 +47,25 @@ func (c *Controller) WaitLocalBytes(ctx context.Context, n int) error {
 			return nil
 		}
 		credit := min(max(bytesPerSecond*localCreditDuration.Seconds(), localCreditMin), localCreditMax)
-		earliest := now.Add(-time.Duration(credit / bytesPerSecond * float64(time.Second)))
+		// Charge the current read/write, not just the preceding caller.
+		// A chunk larger than the available burst must earn the excess.
+		// Anchor its credit at arrival so the wake-up never moves the
+		// deadline forward, without reserving anything while it sleeps.
+		if lastRate != bytesPerSecond {
+			arrived, lastRate = now, bytesPerSecond
+		}
+		base := now
+		if float64(n) > credit {
+			base = arrived
+		}
+		earliest := base.Add(-time.Duration(credit / bytesPerSecond * float64(time.Second)))
 		next := c.next[kind]
 		if next.Before(earliest) {
 			next = earliest
 		}
+		next = next.Add(time.Duration(float64(n) / bytesPerSecond * float64(time.Second)))
 		if !next.After(now) {
-			c.next[kind] = next.Add(time.Duration(float64(n) / bytesPerSecond * float64(time.Second)))
+			c.next[kind] = next
 			c.addSample(kindIndex(kind), int64(n))
 			c.mu.Unlock()
 			return nil

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
@@ -65,6 +67,10 @@ func TestLocalLimitsAreSavedWhereOlderAgentsIgnoreThem(t *testing.T) {
 // A caller over the local budget waits, without holding a reservation, until
 // the limit allows it; lifting the limit releases it at once.
 func TestLocalLimitsHoldCallersUntilTheBudgetAllows(t *testing.T) {
+	synctest.Test(t, checkLocalBudget)
+}
+
+func checkLocalBudget(t *testing.T) {
 	f := newFixture(t, Options{UseZeroDefaults: true})
 	ctx := context.Background()
 	if err := f.controller.SetRate(ctx, "localBandwidth", 8); err != nil { // 1 byte per second
@@ -83,6 +89,7 @@ func TestLocalLimitsHoldCallersUntilTheBudgetAllows(t *testing.T) {
 	released := make(chan error, 2)
 	go func() { released <- f.controller.WaitLocalBytes(ctx, 1) }()
 	go func() { released <- f.controller.WaitLocalOperation(ctx) }()
+	synctest.Wait()
 	select {
 	case err := <-released:
 		t.Fatalf("a caller over the local budget was admitted: %v", err)
@@ -99,9 +106,42 @@ func TestLocalLimitsHoldCallersUntilTheBudgetAllows(t *testing.T) {
 	if err := f.controller.SetRate(ctx, "localOps", 0); err != nil {
 		t.Fatal(err)
 	}
+	synctest.Wait()
+	if len(released) != 2 {
+		t.Fatal("lifting the limits did not wake both callers")
+	}
 	for range 2 {
 		if err := <-released; err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestLocalBytesChargeBeforeAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newFixture(t, Options{UseZeroDefaults: true, LocalBandwidthBitsPerSecond: 8}).controller
+		ctx := context.Background()
+		// Advancing the bubble clock leaves real time out of the test.
+		start := time.Now()
+		if err := c.WaitLocalBytes(ctx, localCreditMin+2); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
+			t.Fatalf("large caller used %s of virtual time", elapsed)
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		waiting := make(chan error, 1)
+		go func() { waiting <- c.WaitLocalBytes(cancelled, 16) }()
+		synctest.Wait()
+		cancel()
+		if err := <-waiting; err != context.Canceled {
+			t.Fatalf("cancelled waiter: %v", err)
+		}
+		if err := c.WaitLocalBytes(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != 3*time.Second {
+			t.Fatalf("cancelled caller left a debt, virtual time %s", elapsed)
+		}
+	})
 }

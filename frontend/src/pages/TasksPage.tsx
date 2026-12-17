@@ -155,7 +155,7 @@ const reportAvailable = (task: Task) =>
   !groupIncomplete(task) &&
   ["STOPPED", "COMPLETED", "FAILED", "PARTIAL_FAILED"].includes(task.status);
 // SKIP decides by name alone, so a finished task with skipped objects says
-// so and points to object comparison when both ends are buckets.
+// so and links to the task’s comparison scope when available.
 function SkippedNotCompared({ comparison }: { comparison: string }) {
   return (
     <Alert
@@ -865,10 +865,9 @@ function TaskDetail({
         : undefined);
   // Opens object comparison for this task's source and target, paired the
   // way the task names target keys.
-  const comparisonLink =
-    current && !local
-      ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
-      : "";
+  const comparisonLink = current
+    ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
+    : "";
   const reportHint =
     !current || reportAvailable(current)
       ? ""

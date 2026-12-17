@@ -453,12 +453,24 @@ const cliObjectHelp = `对象比对
 用法：oss-transfer-cli object <子命令> [参数]
 
 子命令
+  compare --task-id 主任务ID [--mode metadata|size-only|content]
+                                  沿用任务的源、目标、命名规则和筛选条件
   compare --source-bucket 连接/桶 --dest-bucket 连接/桶 [--scope prefix]
-          [--source-prefix 前缀] [--dest-prefix 前缀] [--mode metadata|content]
+          [--source-prefix 前缀] [--dest-prefix 前缀] [--mode metadata|size-only|content]
                                   比对两个前缀；不填前缀时比对整个桶
   compare --source-bucket 连接/桶 --source-key Key --dest-bucket 连接/桶 --dest-key Key
-          [--scope object] [--mode metadata|content]
+          [--scope object] [--mode metadata|size-only|content]
                                   比对单个对象
+  compare --source-local 目录 --dest-bucket 连接/桶 --node 节点 [--size-only]
+  compare --url-list 清单 --dest-local 目录 --node 节点 [--download]
+  --source-local、--dest-local 使用所选节点上的绝对目录。两端可选同一节点的不同目录。
+  --url-list 仅用于源端。每行填写公开 HTTP(S) URL 和 Key，用制表符分隔。
+  --size-only 仅比较大小，内容变化可能漏检。--download 流式读取并计算 SHA-256。
+  --one-way 忽略目标端多出的对象。--checkers 1-64 设置并发数。
+  --date-after 和 --date-before 按源端修改时间筛选，包含起点，不含终点。
+  --include、--exclude、--include-regex、--exclude-regex、--include-prefix 和 --exclude-prefix 可重复使用。
+  --task-id 沿用任务的筛选条件。本地或 URL 任务请加 --size-only 或 --download。
+
   list                            列出各节点上的比对及其状态
   status <ID> [--after 编号] [--limit 1–1000] [--status 结果[,结果...]]
                                   查看统计和一页差异，默认每页 50 条
@@ -482,7 +494,7 @@ const cliObjectHelp = `对象比对
   oss-transfer-cli object resume <比对ID>
 
 说明
-  --scope 可省略：指定 --source-key/--dest-key 时为 object，否则为 prefix；--mode 默认 metadata。
+  --scope 可省略：指定 --source-key/--dest-key 时为 object，否则为 prefix。手动选择本地或 URL 端时默认仅比较大小，桶间默认 metadata。
   compare 在后台启动比对并显示比对 ID。单对象比对最多等待 15 秒，结束时直接按 status 的格式显示结果。
   prefix 范围不填前缀时比对整个桶；两端按去掉前缀后的 Key 对应。
   metadata 检查大小、Content-Type、Content-Encoding、Content-Disposition、Cache-Control 和自定义元数据，不读取内容。

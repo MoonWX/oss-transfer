@@ -447,7 +447,11 @@ func (s *Server) acquirePasswordSlot(w http.ResponseWriter, r *http.Request) boo
 func (s *Server) releasePasswordSlot() { <-s.passwordSlots }
 
 func readJSON(w http.ResponseWriter, r *http.Request, into any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	return readLimitedJSON(w, r, into, 16*1024)
+}
+
+func readLimitedJSON(w http.ResponseWriter, r *http.Request, into any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	defer r.Body.Close()
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()

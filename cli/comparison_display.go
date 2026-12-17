@@ -81,6 +81,7 @@ func renderComparisonResult(out io.Writer, args []string, result map[string]inte
 			return true
 		}
 		fmt.Fprintf(out, cliText(out, "比对已开始，ID：%s\n"), safeCLIText(id))
+		comparisonCaveats(out, data)
 		renderLegacyComparisonNote(out, data)
 		fmt.Fprintf(out, cliText(out, "查看进度：%s\n"), safeCLIText(comparisonCommand("status", id, "--watch", "5")))
 	case "resume", "cancel", "delete":
@@ -142,6 +143,8 @@ func comparisonStatusList(out io.Writer, statuses []string) string {
 
 func comparisonModeLabel(out io.Writer, mode string) string {
 	switch mode {
+	case "size-only":
+		return cliText(out, "仅比较大小")
 	case "metadata":
 		return cliText(out, "元数据")
 	case "content":
@@ -164,6 +167,19 @@ func comparisonScopeLabel(out io.Writer, scope string) string {
 // single-object comparison.
 func comparisonLocation(data map[string]interface{}, endpointKey, prefixKey string) string {
 	endpoint, _ := data[endpointKey].(map[string]interface{})
+	switch getString(endpoint, "kind") {
+	case "LOCAL":
+		root := getString(endpoint, "root")
+		if root == "" {
+			return "LOCAL"
+		}
+		if k := getString(data, prefixKey); k != "" {
+			return strings.TrimRight(root, "/\\") + "/" + k
+		}
+		return root
+	case "URL":
+		return fmt.Sprintf("URL (%d) %s", getInt(data, "sourceUrlCount"), getString(data, prefixKey))
+	}
 	location := ""
 	for _, part := range []string{getString(endpoint, "ref"), getString(endpoint, "bucket")} {
 		if part != "" {
@@ -331,16 +347,30 @@ func renderComparisonList(out io.Writer, data map[string]interface{}) {
 	}
 }
 
+func comparisonCaveats(out io.Writer, data map[string]interface{}) {
+	if getString(data, "mode") == "size-only" {
+		fmt.Fprintln(out, cliText(out, "大小相同的文件，内容也可能不同。"))
+	}
+	if data["oneWay"] == true {
+		fmt.Fprintln(out, cliText(out, "已忽略目标端多出的对象。"))
+	}
+}
+
 func renderComparisonStatus(out io.Writer, options comparisonPageOptions, data map[string]interface{}) {
+	comparisonCaveats(out, data)
 	id := getString(data, "id")
 	if id == "" {
 		id = options.id
+	}
+	scope := comparisonScopeLabel(out, getString(data, "scope"))
+	if selection, ok := data["selection"].(map[string]interface{}); ok && getInt(selection, "taskId") > 0 {
+		scope = fmt.Sprintf(cliText(out, "任务 #%d"), getInt(selection, "taskId")) + " · " + scope
 	}
 	fields := [][2]string{
 		{"ID", id},
 		{cliText(out, "状态"), comparisonStatusLabel(out, getString(data, "status"))},
 		{cliText(out, "方式"), comparisonModeLabel(out, getString(data, "mode"))},
-		{cliText(out, "范围"), comparisonScopeLabel(out, getString(data, "scope"))},
+		{cliText(out, "范围"), scope},
 		{cliText(out, "源"), comparisonLocation(data, "source", "sourcePrefix")},
 		{cliText(out, "目标"), comparisonLocation(data, "destination", "destinationPrefix")},
 		{cliText(out, "已检查"), cliTaskCount(data, "compared")},
@@ -354,6 +384,9 @@ func renderComparisonStatus(out io.Writer, options comparisonPageOptions, data m
 		{cliText(out, "两端均不存在"), cliTaskCount(data, "bothMissing")},
 		{cliText(out, "已保存差异"), cliTaskCount(data, "rows")},
 		{cliText(out, "已用时间"), comparisonElapsed(data)},
+	}
+	if n := getInt(data, "checkers"); n > 0 {
+		fields = append(fields, [2]string{cliText(out, "比对并发数"), strconv.Itoa(n)})
 	}
 	single := getString(data, "scope") == "object"
 	content := getString(data, "mode") == "content"
@@ -440,6 +473,8 @@ func comparisonConclusion(out io.Writer, data map[string]interface{}) string {
 		return cliTextf(out, "发现 %d 条差异，但没有保存明细", differences)
 	case status != "COMPLETED":
 		return ""
+	case compared == 0 && (data["selection"] != nil || data["oneWay"] == true || getString(data, "mode") == "size-only"):
+		return cliText(out, "没有符合比对条件的对象。")
 	case compared == 0 && getString(data, "scope") != "object":
 		return cliText(out, "没有找到任何对象，请检查两端的存储桶和前缀（Key 区分大小写，通常不以 / 开头）")
 	case compared > 0 && differences == 0:

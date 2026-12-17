@@ -312,7 +312,18 @@ func importableKey(key string) bool {
 	return len(key) <= 1024 && utf8.ValidString(key) && !strings.ContainsAny(key, "\x00\r\n") && strings.TrimSpace(key) != ""
 }
 
+// Preserve the legacy S3 JSON shape for tools that consume the ZIP.
+func comparisonExportKind(kind string) string {
+	if kind == "S3" {
+		return ""
+	}
+	return kind
+}
+
 type comparisonExportEndpoint struct {
+	Kind       string `json:"kind,omitempty"`
+	Root       string `json:"root,omitempty"`
+	URLCount   int    `json:"urlCount,omitempty"`
 	Connection string `json:"connection"`
 	Bucket     string `json:"bucket"`
 	Prefix     string `json:"prefix"`
@@ -339,6 +350,8 @@ type comparisonExportNode struct {
 // complete result: NO_OBJECTS_FOUND is a prefix comparison that found no
 // object on either side, so it compared nothing.
 type comparisonExportSummary struct {
+	OneWay             bool                      `json:"oneWay,omitempty"`
+	Checkers           int                       `json:"checkers,omitempty"`
 	Selection          *comparison.TaskSelection `json:"selection,omitempty"`
 	ComparisonID       string                    `json:"comparisonId"`
 	Node               comparisonExportNode      `json:"node"`
@@ -448,10 +461,12 @@ func (c *comparisonAPI) writeComparisonZIP(ctx context.Context, output io.Writer
 		Node:         comparisonExportNode{ID: member.ID, Name: c.server.nodeDisplaySnapshot().lookup(member.ID, member.Address).DisplayLabel},
 		Status:       p.Status,
 		Mode:         p.Mode,
+		OneWay:       p.OneWay,
+		Checkers:     p.Checkers,
 		Scope:        p.PublicScope(),
 		Selection:    p.Selection,
-		Source:       comparisonExportEndpoint{Connection: p.Source.Ref, Bucket: p.Source.Bucket, Prefix: p.SourcePrefix},
-		Destination:  comparisonExportEndpoint{Connection: p.Destination.Ref, Bucket: p.Destination.Bucket, Prefix: p.DestinationPrefix},
+		Source:       comparisonExportEndpoint{Kind: comparisonExportKind(p.Source.Kind), Root: p.Source.Root, URLCount: p.Summary().SourceURLCount, Connection: p.Source.Ref, Bucket: p.Source.Bucket, Prefix: p.SourcePrefix},
+		Destination:  comparisonExportEndpoint{Kind: comparisonExportKind(p.Destination.Kind), Root: p.Destination.Root, Connection: p.Destination.Ref, Bucket: p.Destination.Bucket, Prefix: p.DestinationPrefix},
 		Counts: comparisonExportCounts{
 			Compared: p.Compared, Matched: p.Matched, Different: p.Different, ETagMismatch: p.ETagMismatch,
 			Missing: p.Missing, Extra: p.Extra, Changed: p.Changed, Errors: p.Errors, BothMissing: p.BothMissing,
@@ -466,7 +481,7 @@ func (c *comparisonAPI) writeComparisonZIP(ctx context.Context, output io.Writer
 		RetryStatuses:      append([]string{}, comparison.RetryStatuses...),
 		RetryKeys:          retryKeys,
 		RetryKeysOmitted:   omitted,
-		RetryPrefixesMatch: p.SourcePrefix == p.DestinationPrefix,
+		RetryPrefixesMatch: p.Source.Kind == "S3" && p.Destination.Kind == "S3" && p.SourcePrefix == p.DestinationPrefix,
 		CSVEscaping:        comparisonCSVEscaping,
 		StartedAt:          p.StartedAt.UTC(),
 		GeneratedAt:        generated.UTC(),

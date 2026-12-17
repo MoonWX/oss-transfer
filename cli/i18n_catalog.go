@@ -2,6 +2,11 @@ package main
 
 // Catalog keys are controlled source messages. User and server strings are never matched against this map.
 var cliMessages = map[string][2]string{
+	"服务器未确认任务 #%d 的比对范围":                {"The server did not confirm the comparison scope for task #%d", "タスク #%d の比較範囲をサーバーで確認できませんでした"},
+	"URL 清单需要 1 至 128 行，每行填写 URL 和 Key": {"Provide 1–128 lines, each with a URL and a key", "URL とキーの一覧を 1～128 行で指定してください"},
+	"URL 清单不能超过 64 KiB":                 {"URL list exceeds 64 KiB", "URL リストは 64 KiB 以下にしてください"},
+	"URL 清单第 %d 行格式错误或 Key 重复":          {"Invalid URL list entry or duplicate key on line %d", "URL リストの %d 行目が不正か、キーが重複しています"},
+
 	"原因说明": {"Cause", "原因の説明"},
 	"执行节点 %s 暂时没有空位接收更多未完成的子任务（已停止任务的子任务在删除前也计入），有空位后继续下发":                                                              {"Agent %s has no room for more unfinished child tasks for now (stopped tasks count until deleted); more work is sent as room frees", "Agent %s には、未完了のサブタスクを受け入れる空きが今はありません（停止したタスクのサブタスクも削除するまで数えます）。空きができると続きを配布します"},
 	"无法解析主机名 %s。如果它是“存储桶名.Endpoint 主机名”，自建 S3 请运行 storage update <连接名> --path-style true；否则请检查 Endpoint 和执行节点的 DNS 设置。": {"The host name %s cannot be resolved. If it is \"bucket.endpoint host\", run storage update <alias> --path-style true for self-hosted S3; otherwise check the endpoint and the DNS settings of the execution node.", "ホスト名 %s を解決できません。「バケット名.エンドポイントのホスト名」の形式であれば、セルフホストの S3 では storage update <接続名> --path-style true を実行してください。それ以外の場合は、エンドポイントと実行ノードの DNS 設定を確認してください。"},

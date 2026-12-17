@@ -18,6 +18,15 @@ const Protocol = 2
 // Results still use protocol 2's file format.
 const FilteredProtocol = 3
 
+// EndpointProtocol adds local and URL sources, size-only comparisons,
+// one-way checks, explicit concurrency and independent path filters.
+const EndpointProtocol = 4
+
+const (
+	SizeOnly    = "size-only"
+	MaxCheckers = 64
+)
+
 // LegacyStoredDifferences is the fixed row limit of Agents before Protocol 2.
 const LegacyStoredDifferences = 10000
 
@@ -96,6 +105,9 @@ var (
 )
 
 type Request struct {
+	OneWay            bool               `json:"oneWay,omitempty"`
+	Checkers          int                `json:"checkers,omitempty"`
+	SourceURLCount    int                `json:"sourceUrlCount,omitempty"`
 	Selection         *TaskSelection     `json:"selection,omitempty"`
 	ID                string             `json:"id"`
 	StorageRevision   uint64             `json:"storageRevision"`

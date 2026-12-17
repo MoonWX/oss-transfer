@@ -1,4 +1,86 @@
 export const comparisonMessages: Record<string, { en: string; ja: string }> = {
+  "SHA-256 会读取两端内容，可能产生流量费用。": {
+    en: "SHA-256 reads data on both sides. Transfer fees may apply.",
+    ja: "SHA-256 は両側のデータを読み取るため、通信料金が発生する場合があります。",
+  },
+  "URL 和对应 Key": { en: "URLs and keys", ja: "URL と対応するキー" },
+  "URL 清单（{count} 条）": {
+    en: "URL list ({count})",
+    ja: "URL リスト（{count} 件）",
+  },
+  "{count} 条筛选条件": {
+    en: "Filters ({count})",
+    ja: "フィルター {count} 件",
+  },
+  仅比较大小: { en: "Size only", ja: "サイズのみ" },
+  存储桶: { en: "Bucket", ja: "バケット" },
+  "大小一致，未校验内容。": {
+    en: "Sizes match. Content was not checked.",
+    ja: "サイズは一致しています。内容は未検証です。",
+  },
+  "仅限公开地址，请勿填写凭据或签名链接。": {
+    en: "Use public URLs without credentials or signatures.",
+    ja: "認証情報や署名を含まない公開 URL を指定してください。",
+  },
+  "元数据一致不代表内容一致。": {
+    en: "Matching metadata does not guarantee identical content.",
+    ja: "メタデータが同じでも内容が異なる場合があります。",
+  },
+  单向比对说明: { en: "About one-way comparison", ja: "一方向比較について" },
+  "只检查源端对象，不报告仅存在于目标端的对象。": {
+    en: "Only check objects from the source. Omit destination-only objects from the results.",
+    ja: "転送元にあるオブジェクトだけを比較し、転送先にのみあるオブジェクトは報告しません。",
+  },
+  "大小相同的文件，内容也可能不同。": {
+    en: "Files of the same size can have different content.",
+    ja: "サイズが同じでも、内容が異なる場合があります。",
+  },
+  "并发 {count}": { en: "Concurrency {count}", ja: "並列数 {count}" },
+  "并发数、对象筛选": {
+    en: "Concurrency and filters",
+    ja: "並列数とフィルター",
+  },
+  "并发数须为 1 至 64 的整数。": {
+    en: "Enter a whole number from 1 to 64.",
+    ja: "並列数は 1～64 の整数で指定してください。",
+  },
+  忽略目标端多出的对象: {
+    en: "Ignore extra destination objects",
+    ja: "転送先だけにあるオブジェクトを無視",
+  },
+  执行节点上的绝对路径: {
+    en: "Absolute path on the Agent",
+    ja: "実行ノード上の絶対パス",
+  },
+  "按相对路径和字节数比对。需要确认内容时请选择 SHA-256。": {
+    en: "Compares relative paths and byte counts. Choose SHA-256 to verify the content.",
+    ja: "相対パスとバイト数を比較します。内容の確認には SHA-256 を選択してください。",
+  },
+  "暂无在线执行节点。": {
+    en: "No Agents are online.",
+    ja: "オンラインの実行ノードがありません。",
+  },
+  更多选项: { en: "More options", ja: "その他の設定" },
+  比对并发数: { en: "Concurrent checks", ja: "比較の並列数" },
+  比对说明: { en: "About this method", ja: "比較方式について" },
+  "没有符合比对条件的对象。": {
+    en: "No objects matched the comparison criteria.",
+    ja: "比較条件に一致するオブジェクトはありません。",
+  },
+  源相对路径: { en: "Source relative path", ja: "転送元の相対パス" },
+  源端: { en: "Source", ja: "転送元" },
+  "目录 / 前缀": {
+    en: "Directory / prefix",
+    ja: "ディレクトリ / プレフィックス",
+  },
+  目标目录: { en: "Destination directory", ja: "転送先ディレクトリ" },
+  目标端: { en: "Destination", ja: "転送先" },
+  "请选择在线的执行节点。": {
+    en: "Choose an online Agent.",
+    ja: "オンラインの実行ノードを選択してください。",
+  },
+  "连接名称/存储桶": { en: "connection/bucket", ja: "接続名/バケット" },
+
   "没有符合任务筛选条件的对象。": {
     en: "No objects matched the task filters.",
     ja: "タスクの条件に一致するオブジェクトはありません。",

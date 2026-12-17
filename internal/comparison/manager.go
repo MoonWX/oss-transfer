@@ -179,6 +179,7 @@ func (m *Manager) Close() {
 // Start begins r, or returns the existing comparison when r was already
 // started with the same request.
 func (m *Manager) Start(r Request, factories ...execution.StoreFactory) (Progress, error) {
+	r.ProtectScope()
 	if err := Validate(r); err != nil {
 		return Progress{}, err
 	}

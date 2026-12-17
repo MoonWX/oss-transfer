@@ -957,12 +957,24 @@ truncatedWorkers が返された場合、詳細には ZIP レポートを使用�
 Usage: oss-transfer-cli object <subcommand> [arguments]
 
 Subcommands
+  compare --task-id TASK_ID [--mode metadata|size-only|content]
+                                  Use the task's source, destination, key mapping and filters
   compare --source-bucket ALIAS/BUCKET --dest-bucket ALIAS/BUCKET [--scope prefix]
-          [--source-prefix PREFIX] [--dest-prefix PREFIX] [--mode metadata|content]
+          [--source-prefix PREFIX] [--dest-prefix PREFIX] [--mode metadata|size-only|content]
                                   Compare two prefixes; without prefixes, whole buckets
   compare --source-bucket ALIAS/BUCKET --source-key KEY --dest-bucket ALIAS/BUCKET --dest-key KEY
-          [--scope object] [--mode metadata|content]
+          [--scope object] [--mode metadata|size-only|content]
                                   Compare one object
+  compare --source-local DIR --dest-bucket ALIAS/BUCKET --node NODE [--size-only]
+  compare --url-list FILE --dest-local DIR --node NODE [--download]
+  --source-local and --dest-local use absolute paths on the same selected Agent.
+  --url-list is source-only. Enter a public HTTP(S) URL and a key per line, separated by a tab.
+  --size-only compares lengths and can miss content changes. --download streams both sides for SHA-256.
+  --one-way ignores extra targets. --checkers 1-64 sets concurrent checks.
+  --date-after and --date-before filter source modification times, including the start and excluding the end.
+  Repeat --include, --exclude, --include-regex, --exclude-regex, --include-prefix or --exclude-prefix to filter keys.
+  --task-id inherits filters. For a local or URL task, add --size-only or --download.
+
   list                            List comparisons on every node with their status
   status <ID> [--after NUMBER] [--limit 1–1000] [--status RESULT[,RESULT...]]
                                   Show counts and a page of differences; 50 per page by default
@@ -986,7 +998,7 @@ Examples
   oss-transfer-cli object resume <comparison-id>
 
 Notes
-  --scope is optional: object when --source-key/--dest-key are given, otherwise prefix. --mode defaults to metadata.
+  --scope is optional: object when --source-key/--dest-key are given, otherwise prefix. Manual local and URL comparisons default to size-only, bucket pairs to metadata.
   compare starts the comparison in the background and prints its ID. For a single object it waits up to 15 seconds
   and, when the comparison has finished, prints the result as status does.
   Empty prefixes compare whole buckets. Keys are matched after removing each prefix.
@@ -1008,12 +1020,24 @@ Notes
 使い方: oss-transfer-cli object <サブコマンド> [引数]
 
 サブコマンド
+  compare --task-id 親タスクID [--mode metadata|size-only|content]
+                                  タスクの転送元、転送先、キー変換とフィルターを使用
   compare --source-bucket 接続名/バケット --dest-bucket 接続名/バケット [--scope prefix]
-          [--source-prefix プレフィックス] [--dest-prefix プレフィックス] [--mode metadata|content]
+          [--source-prefix プレフィックス] [--dest-prefix プレフィックス] [--mode metadata|size-only|content]
                                   2 つのプレフィックスを比較。プレフィックスがなければバケット全体
   compare --source-bucket 接続名/バケット --source-key Key --dest-bucket 接続名/バケット --dest-key Key
-          [--scope object] [--mode metadata|content]
+          [--scope object] [--mode metadata|size-only|content]
                                   1 つのオブジェクトを比較
+  compare --source-local DIR --dest-bucket 接続名/バケット --node ノード [--size-only]
+  compare --url-list FILE --dest-local DIR --node ノード [--download]
+  --source-local、--dest-local には同じ実行ノード上の絶対パスを指定します。
+  --url-list は転送元専用です。公開 HTTP(S) URL とキーをタブで区切り、1 行に 1 件ずつ記入します。
+  --size-only は同じサイズの内容変更を検出できません。--download は両側を読み取り SHA-256 を計算します。
+  --one-way は転送先にのみ存在するオブジェクトを無視します。--checkers 1-64 で並列数を指定します。
+  --date-after と --date-before は転送元の更新日時を絞り込みます。開始日時を含み、終了日時は含みません。
+  --include、--exclude、--include-regex、--exclude-regex、--include-prefix、--exclude-prefix は複数指定できます。
+  --task-id はフィルターを継承します。ローカルまたは URL タスクには --size-only か --download を追加してください。
+
   list                            各ノードの比較と状態を一覧表示
   status <ID> [--after 番号] [--limit 1–1000] [--status 結果[,結果...]]
                                   集計と差分の 1 ページを表示。既定は 1 ページ 50 件
@@ -1037,7 +1061,7 @@ Notes
   oss-transfer-cli object resume <比較 ID>
 
 説明
-  --scope は省略できます。--source-key/--dest-key を指定すると object、それ以外は prefix です。--mode の既定は metadata です。
+  --scope は省略できます。--source-key/--dest-key を指定すると object、それ以外は prefix です。手動指定のローカルまたは URL では size-only、バケット間では metadata が既定です。
   compare は比較をバックグラウンドで開始し、比較 ID を表示します。単一オブジェクトの場合は最大 15 秒待ち、
   終了していれば status と同じ形式で結果を表示します。
   プレフィックスが空の場合はバケット全体を比較します。それぞれのプレフィックスを除いた Key で対応付けます。

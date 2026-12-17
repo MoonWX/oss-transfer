@@ -35,6 +35,7 @@ type comparisonPage struct {
 // comparisonListing lists one side ahead of the merge and checks that the
 // keys it hands out are inside the prefix and strictly ascending.
 type comparisonListing struct {
+	manifest   string
 	side       string // "source" or "target"
 	store      transferstore.Store
 	prefix     string
@@ -80,6 +81,30 @@ func comparisonListStartAfter(key string) string {
 // at most the one page after the page being merged.
 func (l *comparisonListing) run(ctx context.Context) {
 	defer close(l.pages)
+	if l.manifest != "" {
+		items, err := transferstore.ParseURLManifest(l.manifest)
+		result := comparisonPage{final: true, err: err}
+		for _, item := range items {
+			if strings.HasPrefix(item.Key, l.prefix) && item.Key > l.skipThrough {
+				result.objects = append(result.objects, transferstore.Object{Key: item.Key})
+			}
+		}
+		l.send(ctx, result)
+		return
+	}
+	if local, ok := l.store.(interface {
+		WalkComparison(context.Context, transferstore.ListOptions, func([]transferstore.Object) error) error
+	}); ok {
+		options := transferstore.ListOptions{Prefix: l.prefix, StartAfter: l.skipThrough, Limit: comparisonListPageSize}
+		err := local.WalkComparison(ctx, options, func(objects []transferstore.Object) error {
+			return l.send(ctx, comparisonPage{objects: objects})
+		})
+		if err != nil {
+			err = &comparisonSideError{side: l.side, operation: "LIST", err: err}
+		}
+		l.send(ctx, comparisonPage{final: true, err: err})
+		return
+	}
 	cursor := ""
 	for {
 		page, err := listComparisonPage(ctx, l.store, transferstore.ListOptions{Prefix: l.prefix, StartAfter: l.startAfter, Cursor: cursor, Limit: comparisonListPageSize})
@@ -95,15 +120,19 @@ func (l *comparisonListing) run(ctx context.Context) {
 		if err != nil {
 			result.objects = nil
 		}
-		select {
-		case l.pages <- result:
-		case <-ctx.Done():
-			return
-		}
-		if err != nil || result.final {
+		if l.send(ctx, result) != nil || err != nil || result.final {
 			return
 		}
 		cursor = page.NextCursor
+	}
+}
+
+func (l *comparisonListing) send(ctx context.Context, p comparisonPage) error {
+	select {
+	case l.pages <- p:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

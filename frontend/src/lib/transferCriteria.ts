@@ -93,6 +93,28 @@ export function criteriaPayload(rows: Criterion[]) {
   };
 }
 
+// Give immediate feedback for local names and obvious non-public literals.
+// The Agent checks the complete address policy again after DNS resolution.
+function localHost(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, "");
+  if (host.startsWith("[")) {
+    return !/^\[[23][0-9a-f]{3}:/i.test(host);
+  }
+  if (!host.includes(".") || /\.(local|localhost)$/.test(host)) return true;
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  const [a, b] = host.split(".").map(Number);
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    a >= 224 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
+}
+
 export function publicURL(value: unknown): value is string {
   if (
     typeof value !== "string" ||
@@ -108,7 +130,7 @@ export function publicURL(value: unknown): value is string {
       !parsed.password &&
       !parsed.port &&
       !!parsed.hostname &&
-      parsed.hostname !== "localhost" &&
+      !localHost(parsed.hostname) &&
       !value.split("/")[2].includes("@")
     );
   } catch {

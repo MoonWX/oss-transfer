@@ -3,6 +3,7 @@ package comparison
 import (
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/changes"
@@ -24,28 +25,78 @@ type TaskSelection struct {
 	EndKey   string `json:"endKey,omitempty"`
 }
 
-func (r Request) isPrefix() bool { return r.Scope == "prefix" || r.Scope == TaskPrefix }
+func (r Request) isPrefix() bool { return r.PublicScope() == "prefix" }
+
+// Encode new semantics in the scope as well as the capability check.
+// Older executors (including on resume after a downgrade) must reject
+// these requests even if they ignore unknown JSON fields.
+func (r *Request) ProtectScope() {
+	if r.RequiredProtocol() >= EndpointProtocol && !strings.HasPrefix(r.Scope, "v4-") {
+		r.Scope = "v4-" + r.Scope
+	}
+}
+
+func (r Request) RequiredProtocol() int {
+	if strings.HasPrefix(r.Scope, "v4-") || r.Mode == SizeOnly || r.Checkers != 0 ||
+		r.OneWay || r.Source.Kind != "S3" || r.Destination.Kind != "S3" ||
+		r.Selection != nil && r.Selection.TaskID == 0 {
+		return EndpointProtocol
+	}
+	if r.Selection != nil {
+		return FilteredProtocol
+	}
+	return 0
+}
+
+// NeedsStorage reports whether this run needs a synchronized S3 snapshot.
+// Local and public URL reads can start before any bucket has been configured.
+func (r Request) NeedsStorage() bool {
+	return r.Source.Kind == "S3" || r.Destination.Kind == "S3"
+}
+
+// Summary contains enough information to identify a run without copying
+// URLs into history, Master assignments or API results. Only the Agent
+// needs the original manifest to resume.
+func (r Request) Summary() Request {
+	if r.Source.Kind == "URL" && r.Source.URLManifest != "" {
+		r.SourceURLCount = 1 + strings.Count(r.Source.URLManifest, "\n")
+	}
+	r.Source.URLManifest, r.Destination.URLManifest = "", ""
+	return r
+}
 
 // PublicScope retains the existing HTTP API's two scope values.
 func (r Request) PublicScope() string {
-	switch r.Scope {
+	scope := strings.TrimPrefix(r.Scope, "v4-")
+	switch scope {
 	case TaskObject:
 		return "object"
 	case TaskPrefix:
 		return "prefix"
 	}
-	return r.Scope
+	return scope
 }
 
 func (r Request) matcher() (*objectfilter.Matcher, error) {
 	s := r.Selection
-	if s == nil && (r.Scope == "prefix" || r.Scope == "object") {
-		return nil, nil
+	scope := strings.TrimPrefix(r.Scope, "v4-")
+	switch scope {
+	case "prefix", "object":
+		if s == nil {
+			return nil, nil
+		}
+		if s.TaskID != 0 || len(s.Filters) == 0 && s.ModifiedFrom == nil && s.ModifiedUntil == nil || s.StartKey != "" || s.EndKey != "" {
+			return nil, errors.New("invalid comparison filters")
+		}
+	case TaskPrefix, TaskObject:
+		if s == nil || s.TaskID < 1 {
+			return nil, errors.New("invalid comparison selection")
+		}
+	default:
+		return nil, errors.New("invalid comparison scope")
 	}
-	if s == nil || s.TaskID < 1 ||
-		(r.Scope != TaskPrefix && r.Scope != TaskObject) ||
-		(r.Scope == TaskPrefix && (s.ObjectKey != "" || s.Prefix != r.SourcePrefix)) ||
-		(r.Scope == TaskObject && (s.Prefix != "" || s.ObjectKey != r.SourcePrefix || s.StartKey != "" || s.EndKey != "")) ||
+	if (r.isPrefix() && (s.ObjectKey != "" || s.Prefix != r.SourcePrefix)) ||
+		(!r.isPrefix() && (s.Prefix != "" || s.ObjectKey != r.SourcePrefix || s.StartKey != "" || s.EndKey != "")) ||
 		(s.EndKey != "" && s.StartKey >= s.EndKey) ||
 		(s.ModifiedFrom != nil && s.ModifiedUntil != nil && !s.ModifiedFrom.Before(*s.ModifiedUntil)) {
 		return nil, errors.New("invalid comparison selection")

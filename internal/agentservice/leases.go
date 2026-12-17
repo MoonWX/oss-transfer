@@ -472,7 +472,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 		capabilities["maxConcurrentObjects"] = s.maxObjects
 	}
 	if s.Comparisons != nil {
-		capabilities["comparisonProtocol"] = comparison.FilteredProtocol
+		capabilities["comparisonProtocol"] = comparison.EndpointProtocol
 	}
 	return capabilities
 }

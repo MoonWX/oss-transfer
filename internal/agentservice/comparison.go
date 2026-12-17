@@ -47,6 +47,9 @@ func (f revisionFactory) StorageRevision() uint64 { return f.revision }
 func comparisonOptions(options comparison.Options, configs *storageconfig.Agent, factory *storageconfig.Factory) comparison.Options {
 	if options.ResumeFactory == nil {
 		options.ResumeFactory = func(r comparison.Request) (execution.StoreFactory, error) {
+			if !r.NeedsStorage() {
+				return comparisonFactory(factory, storageconfig.Snapshot{}), nil
+			}
 			snapshot, err := configs.Snapshot()
 			if err != nil {
 				return nil, err
@@ -80,6 +83,7 @@ func fitComparisonList(items []comparison.Progress) comparison.List {
 	// Full rule sets can exceed the list budget even without result rows.
 	// A detail request reads the authoritative selection from the run record.
 	for i := range items {
+		items[i].Request = items[i].Request.Summary()
 		items[i].Selection = nil
 	}
 	list := comparison.List{Items: items}
@@ -89,6 +93,7 @@ func fitComparisonList(items []comparison.Progress) comparison.List {
 	trimmed := make([]comparison.Progress, len(items))
 	for i, p := range items {
 		p.Checkpoint, p.LastStoredKey, p.ErrorDetail = "", "", ""
+		p.Source.Root, p.Destination.Root = "", ""
 		trimmed[i] = p
 	}
 	return comparison.List{Items: trimmed}
@@ -157,6 +162,11 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 		if err := comparison.Validate(request); err != nil {
 			return invalid(err)
 		}
+		if !request.NeedsStorage() {
+			p, err := s.Comparisons.Start(request, comparisonFactory(s.Factory, storageconfig.Snapshot{}))
+			p.Request = p.Request.Summary()
+			return reply(p, err)
+		}
 		snapshot, err := s.Configs.Snapshot()
 		if err != nil {
 			return reply(nil, err)
@@ -165,6 +175,7 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 			return reply(nil, storageconfig.ErrStaleRevision)
 		}
 		p, err := s.Comparisons.Start(request, comparisonFactory(s.Factory, snapshot))
+		p.Request = p.Request.Summary()
 		return reply(p, err)
 	case "comparison_resume":
 		var request comparison.ResumeRequest
@@ -174,6 +185,18 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 		if request.ID == "" {
 			return invalid(errors.New("comparison ID is required"))
 		}
+		if request.StorageRevision == 0 {
+			page, err := s.Comparisons.Get(request.ID, 0, 1)
+			if err != nil {
+				return reply(nil, err)
+			}
+			if page.NeedsStorage() {
+				return reply(nil, storageconfig.ErrStaleRevision)
+			}
+			p, err := s.Comparisons.Resume(request.ID, comparisonFactory(s.Factory, storageconfig.Snapshot{}))
+			p.Request = p.Request.Summary()
+			return reply(p, err)
+		}
 		snapshot, err := s.Configs.Snapshot()
 		if err != nil {
 			return reply(nil, err)
@@ -182,6 +205,7 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 			return reply(nil, storageconfig.ErrStaleRevision)
 		}
 		p, err := s.Comparisons.Resume(request.ID, comparisonFactory(s.Factory, snapshot))
+		p.Request = p.Request.Summary()
 		return reply(p, err)
 	case "comparison_rows":
 		var query comparison.RowsQuery
@@ -189,6 +213,7 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 			return invalid(err)
 		}
 		page, err := s.Comparisons.Rows(query)
+		page.Request = page.Request.Summary()
 		return reply(page, err)
 	case "comparison_list":
 		if len(c.Payload) > 0 {
@@ -207,10 +232,12 @@ func (s *Service) comparisonCommand(ctx context.Context, c agenttransport.Comman
 	switch c.Operation {
 	case "comparison_cancel":
 		p, err := s.Comparisons.Cancel(request.ID)
+		p.Request = p.Request.Summary()
 		return reply(p, err)
 	case "comparison_delete":
 		return reply(map[string]bool{"success": true}, s.Comparisons.Delete(request.ID))
 	}
 	page, err := s.Comparisons.Get(request.ID, request.After, request.Limit)
+	page.Request = page.Request.Summary()
 	return reply(page, err)
 }

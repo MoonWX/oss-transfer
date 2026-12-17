@@ -4,7 +4,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type FormEvent,
   type RefObject,
 } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -24,7 +23,6 @@ import {
   Link,
   List,
   ListItemButton,
-  MenuItem,
   Paper,
   Stack,
   Table,
@@ -33,7 +31,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from "@mui/material";
 import {
@@ -45,7 +42,7 @@ import {
   RefreshRounded,
   StopCircleOutlined,
 } from "@mui/icons-material";
-import { api, ApiError, useNotify, useApi } from "../lib/api";
+import { api, ApiError, useNotify } from "../lib/api";
 import RuntimeMessageLine from "./RuntimeMessageLine";
 import { ticketDownload } from "../lib/download";
 import {
@@ -56,16 +53,18 @@ import {
   useI18n,
 } from "../lib/i18n";
 import { formatBytes, formatNumber, HelpDetails } from "./Common";
-import { RuleSummary } from "./TransferCriteria";
-import type { ObjectRule } from "../lib/transferCriteria";
+import {
+  ComparisonForm,
+  ComparisonSelection,
+  type Selection,
+  type Endpoint,
+} from "./ComparisonForm";
 import ListPagination, {
   listPageSizes,
   rememberPageSize,
   savedPageSize,
 } from "./ListPagination";
-import SelectField from "./SelectField";
 
-type Endpoint = { kind?: string; ref?: string; bucket?: string };
 type Row = {
   number: number;
   key: string;
@@ -84,23 +83,10 @@ type Row = {
   reasons?: string[];
   errorDetail?: string;
 };
-type Selection = {
-  taskId: number;
-  filters?: ObjectRule[];
-  modifiedFrom?: string;
-  modifiedUntil?: string;
-  startKey?: string;
-  endKey?: string;
-};
-type TaskScope = {
-  sourceBucket: string;
-  destBucket: string;
-  sourcePrefix: string;
-  destPrefix: string;
-  scope: "prefix" | "object";
-  selection: Selection;
-};
 type Progress = {
+  oneWay?: boolean;
+  checkers?: number;
+  sourceUrlCount?: number;
   selection?: Selection;
   id: string;
   status: string;
@@ -207,11 +193,16 @@ function useFittingTable(minimum: number) {
   const [box, width] = useElementWidth<HTMLDivElement>();
   const table = useRef<HTMLDivElement>(null);
   const [needed, setNeeded] = useState({ locale, width: minimum });
-  const fits = width >= (needed.locale === locale ? needed.width : minimum);
+  const threshold = needed.locale === locale ? needed.width : minimum;
+  const fits = width >= threshold;
   useLayoutEffect(() => {
     const element = table.current;
-    if (fits && element && element.scrollWidth > element.clientWidth + 1)
-      setNeeded({ locale, width: element.scrollWidth });
+    if (!fits || !element) return;
+    // A history refresh can precede the resize notification. Until it
+    // arrives, do not keep scheduling updates for the same table width.
+    const required = element.scrollWidth;
+    if (required > threshold && required > element.clientWidth + 1)
+      setNeeded({ locale, width: required });
   });
   return { box, table, fits };
 }
@@ -369,15 +360,29 @@ const filters: {
   },
 ];
 
-const location = (endpoint?: Endpoint, prefix?: string) =>
-  `${[endpoint?.ref, endpoint?.bucket].filter(Boolean).join("/")}/${prefix || ""}`;
+function location(endpoint?: Endpoint, prefix?: string, count?: number) {
+  if (endpoint?.kind === "LOCAL") {
+    const root = endpoint.root || t("本地目录");
+    return prefix ? root.replace(/[\\/]+$/, "") + "/" + prefix : root;
+  }
+  if (endpoint?.kind === "URL")
+    return (
+      (count ? t("URL 清单（{count} 条）", { count }) : t("URL 清单")) +
+      (prefix ? " · " + prefix : "")
+    );
+  return `${[endpoint?.ref, endpoint?.bucket].filter(Boolean).join("/")}/${prefix || ""}`;
+}
 const routeText = (progress: Progress) =>
-  `${location(progress.source, progress.sourcePrefix)} → ${location(
+  `${location(progress.source, progress.sourcePrefix, progress.sourceUrlCount)} → ${location(
     progress.destination,
     progress.destinationPrefix,
   )}`;
 const modeLabel = (mode?: string) =>
-  mode === "content" ? "SHA-256" : t("元数据");
+  mode === "content"
+    ? "SHA-256"
+    : mode === "size-only"
+      ? t("仅比较大小")
+      : t("元数据");
 const differences = (progress: Progress) =>
   Math.max(0, (progress.compared ?? 0) - (progress.matched ?? 0));
 
@@ -645,227 +650,6 @@ export default function ObjectComparison() {
         />
       )}
     </Stack>
-  );
-}
-
-function ComparisonSelection({ value }: { value: Selection }) {
-  const label = t("任务 #{id} · 对象筛选", { id: value.taskId });
-  const rules = value.filters ?? [];
-  const content = (
-    <Stack gap={1} sx={{ overflowWrap: "anywhere" }}>
-      {rules.length > 0 && <RuleSummary rules={rules} />}
-      {value.startKey && (
-        <Typography variant="body2" component="code">
-          Key &gt; {value.startKey}
-        </Typography>
-      )}
-      {value.endKey && (
-        <Typography variant="body2" component="code">
-          Key ≤ {value.endKey}
-        </Typography>
-      )}
-      {value.modifiedFrom && (
-        <Typography variant="body2">
-          {t("修改时间不早于")} {value.modifiedFrom}
-        </Typography>
-      )}
-      {value.modifiedUntil && (
-        <Typography variant="body2">
-          {t("修改时间早于")} {value.modifiedUntil}
-        </Typography>
-      )}
-    </Stack>
-  );
-  if (rules.length > 3)
-    return <HelpDetails summary={label}>{content}</HelpDetails>;
-  return (
-    <Stack gap={1}>
-      <Typography variant="subtitle2">{label}</Typography>
-      {content}
-    </Stack>
-  );
-}
-
-function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
-  useI18n();
-  const [params] = useSearchParams();
-  const taskParam = params.get("comparisonTask");
-  const taskId = Number(taskParam);
-  const bound = taskParam !== null;
-  const scope = useApi<{ data: TaskScope }>(
-    bound && Number.isSafeInteger(taskId) && taskId > 0
-      ? "/api/master/tasks/" + taskId + "/comparison-scope"
-      : null,
-  );
-  const [manual, setForm] = useState(() => ({
-    sourceBucket: params.get("sourceBucket") || "",
-    destBucket: params.get("destBucket") || "",
-    sourcePrefix: params.get("sourceKey") || params.get("sourcePrefix") || "",
-    destPrefix: params.get("destKey") || params.get("destPrefix") || "",
-    scope: params.has("sourceKey") ? "object" : "prefix",
-    mode: "metadata",
-  }));
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const inherited = scope.data?.data;
-  if (bound) {
-    if (scope.loading && !inherited) return <LinearProgress />;
-    if (
-      scope.error ||
-      !inherited ||
-      inherited.selection?.taskId !== taskId ||
-      !inherited.sourceBucket ||
-      !inherited.destBucket ||
-      !["prefix", "object"].includes(inherited.scope)
-    )
-      return (
-        <Alert severity="error">{scope.error || t("无法读取任务配置。")}</Alert>
-      );
-  }
-  const form = inherited ? { ...inherited, mode: manual.mode } : manual;
-  async function start(event: FormEvent) {
-    event.preventDefault();
-    if (submitting) return;
-    setSubmitting(true);
-    setError("");
-    try {
-      const result = await api<Progress>("/api/master/comparisons", {
-        method: "POST",
-        body: bound
-          ? { taskId, mode: form.mode }
-          : {
-              ...form,
-              sourceBucket: form.sourceBucket.trim(),
-              destBucket: form.destBucket.trim(),
-            },
-      });
-      onStarted(result.id);
-    } catch (e) {
-      // An uncertain reply still names the comparison the Master recorded.
-      if (e instanceof ApiError && typeof e.response?.id === "string")
-        onStarted(e.response.id);
-      setError(errorMessage(e));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-  // Keys are compared exactly: a stray space or a leading slash usually
-  // matches no object, and the comparison then checks nothing.
-  const keyHint = (value: string) =>
-    value !== value.trim()
-      ? t("首尾有空白字符。Key 按原样匹配，空白也会参与匹配。")
-      : value.startsWith("/")
-        ? t("以 / 开头。对象 Key 通常不以 / 开头。")
-        : undefined;
-  const field = (
-    key: "sourceBucket" | "destBucket" | "sourcePrefix" | "destPrefix",
-    label: string,
-    required = false,
-  ) => (
-    <TextField
-      fullWidth
-      label={label}
-      value={form[key]}
-      required={required}
-      disabled={submitting}
-      slotProps={{
-        htmlInput: { readOnly: bound },
-        formHelperText: { sx: { color: "warning.main" } },
-      }}
-      helperText={
-        key === "sourcePrefix" || key === "destPrefix"
-          ? keyHint(form[key])
-          : undefined
-      }
-      onChange={(e) =>
-        setForm((previous) => ({ ...previous, [key]: e.target.value }))
-      }
-    />
-  );
-  return (
-    <Paper
-      variant="outlined"
-      component="form"
-      onSubmit={start}
-      sx={{ p: { xs: 2, md: 3 } }}
-    >
-      <Stack spacing={2.5}>
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-          <SelectField
-            label={t("比对范围")}
-            value={form.scope}
-            disabled={submitting || bound}
-            onChange={(e) =>
-              setForm((previous) => ({ ...previous, scope: e.target.value }))
-            }
-            sx={{ minWidth: 180 }}
-          >
-            <MenuItem value="prefix">{t("存储桶 / 前缀")}</MenuItem>
-            <MenuItem value="object">{t("单个对象")}</MenuItem>
-          </SelectField>
-          <SelectField
-            label={t("比对方式")}
-            value={form.mode}
-            disabled={submitting}
-            onChange={(e) =>
-              setForm((previous) => ({ ...previous, mode: e.target.value }))
-            }
-            sx={{ minWidth: 240 }}
-          >
-            <MenuItem value="metadata">{t("元数据（不读取内容）")}</MenuItem>
-            <MenuItem value="content">{t("内容 SHA-256（流式）")}</MenuItem>
-          </SelectField>
-        </Stack>
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" },
-            gap: 3,
-          }}
-        >
-          <Stack spacing={2}>
-            {field("sourceBucket", t("源存储桶"), true)}
-            {field(
-              "sourcePrefix",
-              form.scope === "object" ? t("源对象 Key") : t("源前缀"),
-              form.scope === "object",
-            )}
-          </Stack>
-          <Stack spacing={2}>
-            {field("destBucket", t("目标存储桶"), true)}
-            {field(
-              "destPrefix",
-              form.scope === "object" ? t("目标对象 Key") : t("目标前缀"),
-              form.scope === "object",
-            )}
-          </Stack>
-        </Box>
-        {inherited ? (
-          <ComparisonSelection value={inherited.selection} />
-        ) : (
-          <Typography variant="body2" color="text.secondary">
-            {t(
-              "存储桶填写为“连接名称/存储桶”，如 production/photos。前缀留空比对整个存储桶，两端按去掉前缀后的 Key 对应。",
-            )}
-          </Typography>
-        )}
-        <Alert severity="info">
-          {form.mode === "metadata"
-            ? t(
-                "比较大小、Content-Type、Content-Encoding、Content-Disposition、Cache-Control 和自定义元数据，不读取对象内容。元数据一致不代表内容一致：两端 ETag 都是普通 MD5 形式且不同时，结果标为“ETag 不同”。需要确认内容时使用内容 SHA-256 模式。",
-              )
-            : t(
-                "完整读取两端对象流并计算 SHA-256，不保存对象文件到本地磁盘。会产生读取流量；大对象需要更多时间。",
-              )}
-        </Alert>
-        {error && <Alert severity="error">{error}</Alert>}
-        <Stack direction="row" justifyContent="flex-end">
-          <Button type="submit" variant="contained" disabled={submitting}>
-            {t("开始比对")}
-          </Button>
-        </Stack>
-      </Stack>
-    </Paper>
   );
 }
 
@@ -1437,14 +1221,14 @@ function ComparisonResult({
       aria-label={t("比对结果")}
       sx={{
         p: { xs: 2, md: 3 },
-        scrollMarginTop: 16,
+        scrollMarginTop: { xs: 76, md: 16 },
         "&:focus": { outline: "none" },
       }}
     >
       <Stack spacing={2}>
         {summary && (
           <Stack
-            direction="row"
+            direction={{ xs: "column", md: "row" }}
             justifyContent="space-between"
             alignItems="flex-start"
             gap={1.5}
@@ -1460,7 +1244,28 @@ function ComparisonResult({
                 {routeText(summary)}
               </Typography>
             </Box>
-            <Chip size="small" label={modeLabel(summary.mode)} />
+            <Stack
+              direction="row"
+              flexWrap="wrap"
+              gap={0.75}
+              sx={{ flexShrink: 0, maxWidth: { xs: "100%", md: "55%" } }}
+            >
+              <Chip size="small" label={modeLabel(summary.mode)} />
+              {summary.oneWay && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={t("忽略目标端多出的对象")}
+                />
+              )}
+              {!!summary.checkers && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={t("并发 {count}", { count: summary.checkers })}
+                />
+              )}
+            </Stack>
           </Stack>
         )}
         {summary?.selection && (
@@ -1701,7 +1506,7 @@ function ComparisonResult({
             <Box
               ref={rowsRef}
               aria-busy={!current || searching}
-              sx={{ scrollMarginTop: 16 }}
+              sx={{ scrollMarginTop: { xs: 76, md: 16 } }}
             >
               {(searching || (!current && !stalledHere)) && (
                 <LinearProgress aria-label={t("加载中…")} sx={{ mb: 1.5 }} />
@@ -1739,11 +1544,17 @@ function ComparisonResult({
                 !stalledHere &&
                 (!filter && !active && foundNothing(progress) ? (
                   <Alert severity="warning" data-testid="comparison-empty">
-                    {progress.selection
+                    {progress.selection?.taskId
                       ? t("没有符合任务筛选条件的对象。")
-                      : t(
-                          "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
-                        )}
+                      : progress.selection ||
+                          progress.oneWay ||
+                          progress.source?.kind === "URL" ||
+                          progress.source?.kind === "LOCAL" ||
+                          progress.destination?.kind === "LOCAL"
+                        ? t("没有符合比对条件的对象。")
+                        : t(
+                            "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
+                          )}
                   </Alert>
                 ) : (
                   <Typography variant="body2" color="text.secondary">
@@ -1761,7 +1572,9 @@ function ComparisonResult({
                         : active
                           ? t("暂未发现差异。")
                           : progress.status === "COMPLETED"
-                            ? t("未发现差异。")
+                            ? progress.mode === "size-only"
+                              ? t("大小一致，未校验内容。")
+                              : t("未发现差异。")
                             : progress.compared
                               ? t(
                                   "比对未完成：已检查的 {count} 个对象中暂未发现差异。",

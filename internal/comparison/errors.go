@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"regexp"
@@ -137,6 +138,10 @@ func describeStorageError(err error) string {
 
 // describeLocalError names an error that carries no storage error response.
 func describeLocalError(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return detailToken(pe.Op, 64, false) + ": " + describeStorageError(pe.Err)
+	}
 	for _, sentinel := range []error{transferstore.ErrNotFound, transferstore.ErrSourceChanged, transferstore.ErrSizeMismatch, transferstore.ErrInvalidKey, transferstore.ErrInvalidCursor, transferstore.ErrUnsupported} {
 		if errors.Is(err, sentinel) {
 			return sentinel.Error()

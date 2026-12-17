@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -28,13 +29,60 @@ func Validate(r Request) error {
 
 func validateRequest(r Request) (*objectfilter.Matcher, error) {
 	if r.ID == "" || len(r.ID) > 128 || strings.ContainsAny(r.ID, "/\x00") ||
-		(r.Mode != "metadata" && r.Mode != "content") ||
+		(r.Mode != "metadata" && r.Mode != "content" && r.Mode != SizeOnly) ||
+		r.Checkers < 0 || r.Checkers > MaxCheckers ||
 		len(r.SourcePrefix) > 1024 || len(r.DestinationPrefix) > 1024 || strings.ContainsRune(r.SourcePrefix+r.DestinationPrefix, '\x00') ||
-		r.Source.Kind != "S3" || r.Destination.Kind != "S3" ||
 		(r.PublicScope() == "object" && (r.SourcePrefix == "" || r.DestinationPrefix == "")) {
 		return nil, errors.New("invalid comparison request")
 	}
+	if r.Mode == "metadata" && (r.Source.Kind != "S3" || r.Destination.Kind != "S3") {
+		return nil, errors.New("Metadata comparison requires two storage buckets")
+	}
+	if !validEndpoint(r.Source, r.SourcePrefix, r.isPrefix(), true) || !validEndpoint(r.Destination, r.DestinationPrefix, r.isPrefix(), false) {
+		return nil, errors.New("invalid comparison endpoint")
+	}
 	return r.matcher()
+}
+
+func validEndpoint(e execution.Endpoint, key string, prefix, source bool) bool {
+	switch e.Kind {
+	case "S3":
+		return e.Root == "" && e.URLManifest == ""
+	case "LOCAL":
+		// The Agent's store factory checks absoluteness for its own OS.
+		if e.Root == "" || len(e.Root) > 4096 || strings.ContainsRune(e.Root, 0) || e.URLManifest != "" || e.Ref != "" || e.Bucket != "" {
+			return false
+		}
+		if prefix && key == "" {
+			return true
+		}
+		if prefix {
+			key = strings.TrimSuffix(key, "/")
+		}
+		for _, part := range strings.Split(key, "/") {
+			if part == "" || part == "." || part == ".." || strings.Contains(part, "\\") {
+				return false
+			}
+		}
+		return true
+	case "URL":
+		if !source || e.Root != "" || e.Ref != "" || e.Bucket != "" {
+			return false
+		}
+		items, err := transferstore.ParseURLManifest(e.URLManifest)
+		if err != nil {
+			return false
+		}
+		if prefix {
+			return true
+		}
+		for _, item := range items {
+			if item.Key == key {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // RunOptions tunes Run. The zero value compares from the first key.
@@ -112,6 +160,9 @@ type comparisonResult struct {
 
 func (c *comparer) prefix(parent context.Context, options RunOptions, emit func(Row) error) error {
 	workers := options.Workers
+	if c.request.Checkers > 0 {
+		workers = c.request.Checkers
+	}
 	if workers <= 0 {
 		workers = DefaultWorkers
 		if c.request.Mode == "content" {
@@ -131,11 +182,21 @@ func (c *comparer) prefix(parent context.Context, options RunOptions, emit func(
 	}
 
 	source := newComparisonListing("source", c.source, c.request.SourcePrefix, options.StartAfter)
+	if c.request.Source.Kind == "URL" {
+		source.manifest = c.request.Source.URLManifest
+	}
 	target := newComparisonListing("target", c.target, c.request.DestinationPrefix, options.StartAfter)
 	var listers sync.WaitGroup
-	listers.Add(2)
+	listers.Add(1)
 	go func() { defer listers.Done(); source.run(ctx) }()
-	go func() { defer listers.Done(); target.run(ctx) }()
+	// URL manifests are small and finite. In one-way mode, probe just
+	// those mapped keys instead of listing an unrelated destination tree.
+	if c.request.OneWay && c.request.Source.Kind == "URL" {
+		target.finished = true
+	} else {
+		listers.Add(1)
+		go func() { defer listers.Done(); target.run(ctx) }()
+	}
 
 	// slots bounds keys dispatched but not yet emitted.
 	slots := make(chan struct{}, window)
@@ -188,10 +249,13 @@ func (c *comparer) prefix(parent context.Context, options RunOptions, emit func(
 			}
 			row := pending[index]
 			pending[index], ready[index] = Row{}, false
-			if err := emit(row); err != nil {
-				emitErr = err
-				fail(err)
-				break
+			// URL timestamps are known only after the worker's HEAD.
+			if row.Status != "" {
+				if err := emit(row); err != nil {
+					emitErr = err
+					fail(err)
+					break
+				}
 			}
 			next++
 			<-slots
@@ -230,7 +294,11 @@ func (c *comparer) merge(ctx context.Context, source, target *comparisonListing,
 		}
 		// Filter after pairing so a rejected source cannot become an extra
 		// destination. Only selected keys get a sequence, HEAD or content GET.
-		if c.request.Selection != nil && (!c.includeKey(c.request.SourcePrefix+item.key) || !c.includeTime(item.source)) {
+		if c.request.OneWay && item.source == nil {
+			continue
+		}
+		if c.request.Selection != nil && (!c.includeKey(c.request.SourcePrefix+item.key) ||
+			(item.source == nil || c.request.Source.Kind != "URL") && !c.includeTime(item.source)) {
 			continue
 		}
 		item.seq = count
@@ -283,6 +351,25 @@ func (c *comparer) nextItem(ctx context.Context, source, target *comparisonListi
 }
 
 func (c *comparer) compareItem(ctx context.Context, item comparisonItem) Row {
+	if c.request.Source.Kind == "URL" && item.source != nil {
+		// Resolve only selected URLs and bound concurrent HTTP requests by
+		// the comparison workers. One broken link must not abort the list.
+		obj, err := c.stat(ctx, c.source, item.source.Key)
+		if err != nil || c.requiresURLTime(obj) {
+			row := Row{Key: item.key, SourceKey: item.source.Key, DestinationKey: c.request.DestinationPrefix + item.key, SourceSizeUnknown: err != nil, SourceSize: obj.Size, DestinationSizeUnknown: item.target == nil}
+			if item.target != nil {
+				row.DestinationSize = item.target.Size
+			}
+			if err == nil {
+				err = errors.New("Last-Modified is required for a URL time filter")
+			}
+			return comparisonErrorRow(row, "Cannot read source metadata", comparisonSideDetail("HEAD", err, nil))
+		}
+		if !c.includeTime(&obj) {
+			return Row{}
+		}
+		item.source = &obj
+	}
 	switch {
 	case item.source != nil && item.target != nil:
 		return c.compare(ctx, *item.source, *item.target, item.key)
@@ -291,6 +378,11 @@ func (c *comparer) compareItem(ctx context.Context, item comparisonItem) Row {
 	default:
 		return c.extraTarget(ctx, *item.target, item.key)
 	}
+}
+
+func (c *comparer) requiresURLTime(obj transferstore.Object) bool {
+	s := c.request.Selection
+	return obj.ModifiedAt.IsZero() && s != nil && (s.ModifiedFrom != nil || s.ModifiedUntil != nil)
 }
 
 // missingTarget handles a key listed only on the source side. HEAD confirms
@@ -348,6 +440,16 @@ func (c *comparer) object(ctx context.Context) Row {
 	r := c.request
 	row := Row{Key: r.SourcePrefix, SourceKey: r.SourcePrefix, DestinationKey: r.DestinationPrefix}
 	a, ae := c.stat(ctx, c.source, r.SourcePrefix)
+	if r.Source.Kind == "URL" && ae == nil && c.requiresURLTime(a) {
+		ae = errors.New("Last-Modified is required for a URL time filter")
+	}
+	if r.Source.Kind == "URL" && ae != nil {
+		row.SourceSizeUnknown, row.DestinationSizeUnknown = true, true
+		return comparisonErrorRow(row, "Cannot read source metadata", comparisonSideDetail("HEAD", ae, nil))
+	}
+	if r.OneWay && objectNotFound(ae) {
+		return Row{}
+	}
 	if ae == nil && !c.includeTime(&a) || objectNotFound(ae) && !c.includeTime(nil) {
 		return Row{}
 	}
@@ -373,9 +475,18 @@ func (c *comparer) object(ctx context.Context) Row {
 }
 
 // compare checks a key present on both sides. The listed objects come from
-// LIST or HEAD; both sides are read again with HEAD before comparing.
+// LIST or HEAD. Size-only accepts the two observed sizes directly; other
+// modes confirm both object versions before comparing.
 func (c *comparer) compare(ctx context.Context, listedA, listedB transferstore.Object, key string) Row {
 	row := Row{Key: key, SourceKey: listedA.Key, DestinationKey: listedB.Key, SourceSize: listedA.Size, DestinationSize: listedB.Size}
+	if c.request.Mode == SizeOnly {
+		if listedA.Size != listedB.Size {
+			row.Status, row.Reasons = StatusDifferent, []string{ReasonSize}
+		} else {
+			row.Status = StatusMatch
+		}
+		return row
+	}
 	a, ae, b, be := c.statBoth(ctx, listedA.Key, listedB.Key)
 	if ae != nil || be != nil {
 		if objectNotFound(ae) || objectNotFound(be) {

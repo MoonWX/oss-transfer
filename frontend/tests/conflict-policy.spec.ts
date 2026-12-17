@@ -116,7 +116,11 @@ const note = "同名对象未比较大小或内容，目标端可能仍是旧版
 test("a finished SKIP task with skipped objects explains them and links to a prefilled comparison", async ({
   page,
 }) => {
-  const panel = await openTask(page, { ...finished, conflictPolicy: "SKIP" });
+  const panel = await openTask(page, {
+    ...finished,
+    ossTaskGroup: true,
+    conflictPolicy: "SKIP",
+  });
   await expect(
     panel.getByText("跳过同名对象或文件", { exact: true }),
   ).toBeVisible();
@@ -177,7 +181,7 @@ for (const [name, task, label] of [
   });
 }
 
-test("a local SKIP task explains skipped objects without a comparison link", async ({
+test("a local SKIP task links to the original node and directory by task ID", async ({
   page,
 }) => {
   const panel = await openTask(page, {
@@ -190,10 +194,9 @@ test("a local SKIP task explains skipped objects without a comparison link", asy
   });
   await expect(panel.getByText(note, { exact: true })).toBeVisible();
   await panel.getByText("跳过规则", { exact: true }).click();
-  await expect(panel).not.toContainText("对象比对");
   await expect(
     panel.getByRole("link", { name: "对象比对", exact: true }),
-  ).toHaveCount(0);
+  ).toHaveAttribute("href", "/tools?comparisonTask=2100");
 });
 
 test.describe("English", () => {

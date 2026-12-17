@@ -289,48 +289,30 @@ func comparisonFinished(status string) bool {
 	return false
 }
 
-// comparisonCompare starts an asynchronous comparison: of one object when
-// keys are given, otherwise of two prefixes (empty prefixes compare whole
-// buckets). The mode defaults to metadata.
+// A task comparison sends only the ID and comparison options. Reject an
+// older server's response if it did not acknowledge the original selection.
 func comparisonCompare(client *ApiClient, args []string) (map[string]interface{}, error) {
-	o, err := adminOptions(args, []string{"source-bucket", "source-key", "dest-bucket", "dest-key", "source-prefix", "dest-prefix", "scope", "mode"}, nil, 0)
+	row, err := comparisonInput(args)
 	if err != nil {
 		return nil, asUsageError(err)
 	}
-	scope, mode := o.Value("scope"), o.Value("mode")
-	if scope == "" {
-		scope = "prefix"
-		if o.Has("source-key") || o.Has("dest-key") {
-			scope = "object"
-		}
-	}
-	if mode == "" {
-		mode = "metadata"
-	}
-	if scope != "prefix" && scope != "object" || mode != "metadata" && mode != "content" {
-		return nil, asUsageError(cliErrorf("比对范围须为 prefix 或 object，模式须为 metadata 或 content"))
-	}
-	if scope == "prefix" && (o.Has("source-key") || o.Has("dest-key")) || scope == "object" && (o.Has("source-prefix") || o.Has("dest-prefix")) {
-		return nil, asUsageError(cliErrorf("范围比对使用 --source-prefix/--dest-prefix，单对象使用 --source-key/--dest-key"))
-	}
-	source, dest := o.Value("source-prefix"), o.Value("dest-prefix")
-	if scope == "object" {
-		source, dest = o.Value("source-key"), o.Value("dest-key")
-		if source == "" || dest == "" {
-			return nil, asUsageError(cliErrorf("单对象比对须同时指定源和目标 Key"))
-		}
-	}
-	for _, flag := range []string{"source-bucket", "dest-bucket"} {
-		parts := strings.Split(o.Value(flag), "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return nil, asUsageError(cliErrorf("--%s 必须使用 连接名称/Bucket 格式", flag))
-		}
-	}
-	started, err := client.Post("/comparisons", map[string]interface{}{"sourceBucket": o.Value("source-bucket"), "destBucket": o.Value("dest-bucket"), "sourcePrefix": source, "destPrefix": dest, "mode": mode, "scope": scope})
-	if err != nil || scope != "object" {
+	started, err := client.Post("/comparisons", row)
+	if err != nil {
 		return started, err
 	}
-	return comparisonAwaitObject(client, started), nil
+	data := responseData(started)
+	scope, _ := row["scope"].(string)
+	if id, ok := row["taskId"].(int); ok {
+		sel, _ := data["selection"].(map[string]interface{})
+		if getInt(sel, "taskId") != id {
+			return started, cliErrorf("服务器未确认任务 #%d 的比对范围", id)
+		}
+		scope = getString(data, "scope")
+	}
+	if scope == "object" {
+		return comparisonAwaitObject(client, started), nil
+	}
+	return started, nil
 }
 
 // comparisonAwaitObject returns the status page of a started single-object

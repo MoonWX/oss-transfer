@@ -46,8 +46,15 @@ test("metadata comparison submits exact prefixes, explains the ETag limit and re
   await page.getByRole("textbox", { name: "源前缀" }).fill("2026/ + ");
   await page.getByRole("textbox", { name: "目标前缀" }).fill("backup/");
   await expect(
-    page.getByText(/不读取对象内容。元数据一致不代表内容一致/),
+    page.getByText("元数据一致不代表内容一致。", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText(/不读取对象内容。元数据一致不代表内容一致/),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "比对说明", exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "不读取对象内容。元数据一致不代表内容一致",
+  );
   await expect(
     page.getByText(/两端 ETag 都是普通 MD5 形式且不同时，结果标为“ETag 不同”/),
   ).toBeVisible();
@@ -130,7 +137,18 @@ test("content mode starts a streaming SHA-256 comparison and cancellation keeps 
   );
   await page.getByRole("combobox", { name: "比对方式" }).click();
   await page.getByRole("option", { name: "内容 SHA-256（流式）" }).click();
-  await expect(page.getByText(/不保存对象文件到本地磁盘/)).toBeVisible();
+  await expect(page.getByText(/可能产生流量费用/)).toBeVisible();
+  // MUI shows the focus tooltip for keyboard navigation.
+  await page.getByRole("button", { name: "更多选项" }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(
+    page.getByRole("button", { name: "比对说明", exact: true }),
+  ).toBeFocused();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "不保存对象文件到本地磁盘",
+  );
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.getByRole("button", { name: "开始比对" }).click();
   await expect(page.getByRole("heading", { name: "正在比对" })).toBeVisible();
   expect(submitted.mode).toBe("content");

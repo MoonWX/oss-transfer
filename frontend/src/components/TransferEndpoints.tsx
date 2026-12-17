@@ -89,76 +89,106 @@ export function EndpointCard({
       <Typography variant="h6" sx={{ mb: 2 }}>
         {title}
       </Typography>
-      <Box
-        role="group"
-        aria-label={title}
-        sx={{
-          display: "grid",
-          gridTemplateColumns: "repeat(" + choices.length + ",minmax(0,1fr))",
-          gap: 0.5,
-          p: 0.5,
-          borderRadius: radii.control,
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.055),
-          mb: 2.5,
-        }}
-      >
-        {choices.map(({ name, icon, next, selected, disabled }) => (
-          <Button
-            key={name}
-            aria-pressed={selected}
-            aria-label={
-              (next === "OSS_TO_OSS" && source && selected) ||
-              (selected && next !== "OSS_TO_OSS" && !local && !url)
-                ? name
-                : name + " · " + directionTitle(next)
-            }
-            disabled={disabled}
-            onClick={() => {
-              if (!selected) onChange(next);
-            }}
-            sx={{
-              textTransform: "none",
-              color: selected ? "primary.main" : "text.primary",
-              minWidth: 0,
-              px: { xs: 0.4, sm: 1 },
-              py: 1,
-              gap: 0.85,
-              lineHeight: 1.25,
-              borderRadius: "12px",
-              fontWeight: selected ? 650 : 450,
-              fontSize: { xs: 12, sm: 14 },
-              bgcolor: (theme) =>
-                selected
-                  ? alpha(
-                      theme.palette.primary.main,
-                      theme.palette.mode === "dark" ? 0.22 : 0.13,
-                    )
-                  : "transparent",
-              "&:hover": {
-                bgcolor: (theme) =>
-                  alpha(theme.palette.primary.main, selected ? 0.18 : 0.07),
-              },
-              "& svg": {
-                fontSize: 20,
-                display: { xs: "none", sm: "block" },
-                color: selected ? "primary.main" : "text.secondary",
-              },
-            }}
-          >
-            {icon}
-            {name}
-          </Button>
-        ))}
-      </Box>
+      <EndpointChoices
+        title={title}
+        choices={choices.map((choice) => ({
+          ...choice,
+          ariaLabel:
+            (choice.next === "OSS_TO_OSS" && source && choice.selected) ||
+            (choice.selected && choice.next !== "OSS_TO_OSS" && !local && !url)
+              ? choice.name
+              : choice.name + " · " + directionTitle(choice.next),
+        }))}
+        onChange={onChange}
+      />
       <Stack spacing={2.25}>{children}</Stack>
     </Paper>
   );
 }
 
+export function EndpointChoices<T extends string>({
+  title,
+  choices,
+  onChange,
+}: {
+  title: string;
+  choices: {
+    name: string;
+    icon: ReactNode;
+    next: T;
+    selected: boolean;
+    disabled?: boolean;
+    ariaLabel?: string;
+  }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <Box
+      role="group"
+      aria-label={title}
+      sx={{
+        display: "grid",
+        gridTemplateColumns: "repeat(" + choices.length + ",minmax(0,1fr))",
+        gap: 0.5,
+        p: 0.5,
+        borderRadius: radii.control,
+        bgcolor: (theme) => alpha(theme.palette.primary.main, 0.055),
+        mb: 2.5,
+      }}
+    >
+      {choices.map(({ name, icon, next, selected, disabled, ariaLabel }) => (
+        <Button
+          key={name}
+          aria-pressed={selected}
+          aria-label={ariaLabel || name}
+          disabled={disabled}
+          onClick={() => {
+            if (!selected) onChange(next);
+          }}
+          sx={{
+            textTransform: "none",
+            color: selected ? "primary.main" : "text.primary",
+            minWidth: 0,
+            px: { xs: 0.4, sm: 1 },
+            py: 1,
+            wordBreak: "normal",
+            gap: 0.85,
+            lineHeight: 1.25,
+            borderRadius: "12px",
+            fontWeight: selected ? 650 : 450,
+            fontSize: { xs: 12, sm: 14 },
+            bgcolor: (theme) =>
+              selected
+                ? alpha(
+                    theme.palette.primary.main,
+                    theme.palette.mode === "dark" ? 0.22 : 0.13,
+                  )
+                : "transparent",
+            "&:hover": {
+              bgcolor: (theme) =>
+                alpha(theme.palette.primary.main, selected ? 0.18 : 0.07),
+            },
+            "& svg": {
+              fontSize: 20,
+              display: { xs: "none", sm: "block" },
+              color: selected ? "primary.main" : "text.secondary",
+            },
+          }}
+        >
+          {icon}
+          {name}
+        </Button>
+      ))}
+    </Box>
+  );
+}
+
 export function URLFields({
+  comparison = false,
   value,
   onChange,
 }: {
+  comparison?: boolean;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -170,7 +200,7 @@ export function URLFields({
         multiline
         minRows={4}
         maxRows={12}
-        label={tr("URL 和目标 Key")}
+        label={comparison ? tr("URL 和对应 Key") : tr("URL 和目标 Key")}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={
@@ -195,7 +225,9 @@ export function URLFields({
         )}
       </HelpDetails>
       <Typography variant="caption" color="warning.main">
-        {tr("地址将随任务保存。请勿填写凭据或签名链接。")}
+        {comparison
+          ? tr("仅限公开地址，请勿填写凭据或签名链接。")
+          : tr("地址将随任务保存。请勿填写凭据或签名链接。")}
       </Typography>
     </>
   );

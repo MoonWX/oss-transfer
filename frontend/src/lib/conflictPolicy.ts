@@ -64,20 +64,21 @@ export function conflictPolicyHelp(
   }
 }
 
-/**
- * Object comparison prefilled with an OSS-to-OSS task's buckets and scope:
- * a single object compares its mapped key, otherwise the source prefix
- * (empty for the whole bucket) against the prefix it maps to. Local
- * transfers cannot be compared there and get null.
- */
+/** Resolve task filters, URL lists and per-node directories at the Master.
+ * Keep direct links for unfiltered bucket pairs. */
 export function taskComparisonLink(
   task: Record<string, any>,
   sourceObjectKey?: string,
   sourcePrefix?: string,
 ): string | null {
-  if (task.direction && task.direction !== "OSS_TO_OSS") return null;
-  if (!task.sourceBucket || !task.destBucket) return null;
+  if (task.legacy || task.inventoryId) return null;
+  const bound = ["LOCAL_TO_OSS", "OSS_TO_LOCAL", "URL_TO_OSS"].includes(
+    task.direction,
+  );
+  if (!bound && task.direction && task.direction !== "OSS_TO_OSS") return null;
+  if (!bound && (!task.sourceBucket || !task.destBucket)) return null;
   if (
+    bound ||
     task.filters?.length ||
     task.dateAfter ||
     task.dateBefore ||

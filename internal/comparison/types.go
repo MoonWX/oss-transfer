@@ -14,6 +14,10 @@ import (
 // comparison and accept only comparison_start/get/cancel/delete.
 const Protocol = 2
 
+// FilteredProtocol adds immutable task selection to both comparison modes.
+// Results still use protocol 2's file format.
+const FilteredProtocol = 3
+
 // LegacyStoredDifferences is the fixed row limit of Agents before Protocol 2.
 const LegacyStoredDifferences = 10000
 
@@ -92,6 +96,7 @@ var (
 )
 
 type Request struct {
+	Selection         *TaskSelection     `json:"selection,omitempty"`
 	ID                string             `json:"id"`
 	StorageRevision   uint64             `json:"storageRevision"`
 	Source            execution.Endpoint `json:"source"`

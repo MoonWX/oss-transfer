@@ -337,14 +337,24 @@ test("local transfers require an absolute binding path and a passing preflight",
   await expect(footer(page)).toHaveText("预检通过后才能继续");
   await preflight.click();
   await expect(box.getByText("预检未通过", { exact: true })).toBeVisible();
-  await expect(box.getByText("共享目录标记不一致").first()).toBeVisible();
+  await expect(path).toHaveAccessibleDescription("共享目录标记不一致");
   await expect(next).toBeDisabled();
+  await path.fill("/mnt/corrected");
+  await expect(path).toHaveAccessibleDescription(
+    "与任务其他节点指向同一共享目录",
+  );
+  await expect(path).toHaveAttribute("aria-invalid", "false");
+  await expect(box.getByText("共享目录标记不一致")).toHaveCount(0);
   preflightValid = true;
   await preflight.click();
-  await expect(box.getByText("预检通过").first()).toBeVisible();
+  await expect(path).toHaveAccessibleDescription("预检通过");
   await expect(next).toBeEnabled();
   // Changing the path invalidates the earlier result.
   await path.fill("/mnt/share2");
+  await expect(path).toHaveAccessibleDescription(
+    "与任务其他节点指向同一共享目录",
+  );
+  await expect(box.getByTestId("task-nodes-preflight")).toHaveCount(0);
   await expect(next).toBeDisabled();
   await preflight.click();
   await expect(next).toBeEnabled();
@@ -978,7 +988,7 @@ test("the scan state replaces the scanner tag once the scan has finished", async
   );
   phase = "COMPLETE";
   await advanceUntilVisible(page, box.getByText("扫描已完成", { exact: true }));
-  await expect(scan).toHaveText("扫描已完成，不再需要扫描节点");
+  await expect(scan).toHaveCount(0);
   await expect(box.getByText("扫描节点", { exact: true })).toHaveCount(0);
   await expect(box.getByTestId("task-node-10.0.1.13")).not.toContainText(
     "执行租约到期",

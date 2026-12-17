@@ -19,8 +19,10 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
 	"github.com/MoonWX/oss-transfer/internal/task"
+	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
 
 type taskBinding struct {
@@ -28,14 +30,16 @@ type taskBinding struct {
 	LocalPath       string `json:"localPath"`
 }
 type taskEndpoint struct {
-	Type                string        `json:"type"`
-	S3Alias             string        `json:"s3Alias,omitempty"`
-	Bucket              string        `json:"bucket,omitempty"`
-	Prefix              string        `json:"prefix,omitempty"`
-	PrefixFilterEnabled bool          `json:"prefixFilterEnabled,omitempty"`
-	ObjectKey           string        `json:"objectKey,omitempty"`
-	LocalPath           string        `json:"localPath,omitempty"`
-	NodeBindings        []taskBinding `json:"nodeBindings,omitempty"`
+	URLs                []transferstore.URLItem `json:"urls,omitempty"`
+	URLCount            int                     `json:"urlCount,omitempty"`
+	Type                string                  `json:"type"`
+	S3Alias             string                  `json:"s3Alias,omitempty"`
+	Bucket              string                  `json:"bucket,omitempty"`
+	Prefix              string                  `json:"prefix,omitempty"`
+	PrefixFilterEnabled bool                    `json:"prefixFilterEnabled,omitempty"`
+	ObjectKey           string                  `json:"objectKey,omitempty"`
+	LocalPath           string                  `json:"localPath,omitempty"`
+	NodeBindings        []taskBinding           `json:"nodeBindings,omitempty"`
 }
 type taskMapping struct {
 	Mode         string `json:"mode"`
@@ -44,6 +48,9 @@ type taskMapping struct {
 	TargetKey    string `json:"targetKey,omitempty"`
 }
 type taskCreateRequest struct {
+	CallbackDraftID        string                   `json:"callbackDraftId,omitempty"`
+	Sync                   *task.SyncOptions        `json:"sync,omitempty"`
+	Filters                []objectfilter.Rule      `json:"filters,omitempty"`
 	RequestLimits          *execution.RequestLimits `json:"requestLimits,omitempty"`
 	Direction              string                   `json:"direction"`
 	SourceS3Alias          string                   `json:"sourceS3Alias"`
@@ -99,6 +106,16 @@ type bindingCheck struct {
 func installTaskRoutes(s *Server) error {
 	installInventoryRoutes(s)
 	installTaskMembershipRoutes(s)
+	s.mux.HandleFunc("POST /api/master/tasks/{id}/events", s.adminOnly(s.taskEventsHTTP))
+	s.mux.HandleFunc("POST /api/master/tasks/{id}/reconcile", s.adminOnly(s.taskReconcileHTTP))
+	s.mux.HandleFunc("GET /api/master/tasks/{id}/callback", s.adminOnly(s.callbackAdminHTTP))
+	s.mux.HandleFunc("POST /api/master/tasks/{id}/callback", s.adminOnly(s.callbackAdminHTTP))
+	s.mux.HandleFunc("POST /api/master/callback-drafts", s.adminOnly(s.callbackDraftHTTP))
+	s.mux.HandleFunc("GET /api/master/callback-drafts/{id}", s.adminOnly(s.callbackDraftHTTP))
+	s.mux.HandleFunc("POST /api/master/callback-drafts/{id}/rotate", s.adminOnly(s.callbackDraftHTTP))
+	s.mux.HandleFunc("DELETE /api/master/callback-drafts/{id}", s.adminOnly(s.callbackDraftHTTP))
+	s.mux.HandleFunc("POST /api/hooks/{provider}/{id}/{token}", s.callbackHTTP)
+	s.mux.HandleFunc("POST /api/hooks/{provider}/{id}", s.callbackHTTP)
 	if err := s.tasks.repo.EnsureListingIndex(); err != nil {
 		return err
 	}
@@ -108,6 +125,7 @@ func installTaskRoutes(s *Server) error {
 	s.mux.HandleFunc("POST /api/master/local-transfers/validate", s.adminOnly(s.validateTaskHTTP))
 	s.mux.HandleFunc("GET /api/master/status", s.adminOnly(s.taskStatusHTTP))
 	s.mux.HandleFunc("GET /api/master/tasks/{id}", s.adminOnly(s.taskDetailHTTP))
+	s.mux.HandleFunc("GET /api/master/tasks/{id}/template", s.adminOnly(s.taskTemplateHTTP))
 	s.mux.HandleFunc("GET /api/master/tasks/{id}/progress", s.adminOnly(s.taskProgressHTTP))
 	s.mux.HandleFunc("GET /api/master/local-transfers", s.adminOnly(s.taskStatusHTTP))
 	s.mux.HandleFunc("GET /api/master/tasks/{id}/children", s.adminOnly(s.taskChildrenHTTP))
@@ -160,7 +178,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 					return nil, false
 				}
 			}
-			for _, name := range strings.Fields("taskIndex status listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis") {
+			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis") {
 				delete(fields, name)
 			}
 			for _, name := range []string{"inventoryManifestId", "localFileEntries", "localPath", "nodeBindings", "listQpsLimit", "headQpsLimit", "putQpsLimit", "bandwidthBitsPerSecond"} {
@@ -178,6 +196,10 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 		rowDecoder.DisallowUnknownFields()
 		if err := rowDecoder.Decode(&rows[i]); err != nil {
 			fail(w, 400, fmt.Sprintf(localize(w, "Invalid task %d: %s"), i+1, err.Error()))
+			return nil, false
+		}
+		if rows[i].CallbackDraftID != "" && (len(rows) != 1 || rows[i].Sync == nil || r.URL.Path == "/api/master/import") {
+			fail(w, 400, "A callback requires a single continuous sync task")
 			return nil, false
 		}
 	}
@@ -306,10 +328,25 @@ func ossEndpoint(alias, bucket string) (execution.Endpoint, error) {
 // normalizeTaskRequest has no side effects. Object keys and prefixes are never
 // trimmed, cleaned, path.Join'ed or otherwise rewritten by this adapter.
 func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []taskBinding, []string, error) {
-	spec := task.Spec{Direction: row.Direction, ConflictPolicy: "SKIP", DistributionMode: strings.ToUpper(row.DistributionMode), Prefix: row.Prefix, ObjectKey: row.ObjectKey, StartKey: row.StartKey, EndKey: row.EndKey, Marker: row.Marker, MappingMode: "PRESERVE"}
+	spec := task.Spec{Filters: row.Filters, Direction: row.Direction, ConflictPolicy: "SKIP", DistributionMode: strings.ToUpper(row.DistributionMode), Prefix: row.Prefix, ObjectKey: row.ObjectKey, StartKey: row.StartKey, EndKey: row.EndKey, Marker: row.Marker, MappingMode: "PRESERVE"}
+	if _, err := objectfilter.Compile(spec.Filters); err != nil {
+		return spec, nil, nil, err
+	}
+
 	if spec.Direction == "" {
 		spec.Direction = "OSS_TO_OSS"
 	}
+	if row.Sync != nil {
+		opts := *row.Sync
+		if opts.ReconcileMinutes == 0 {
+			opts.ReconcileMinutes = task.DefaultReconcileMinutes
+		}
+		spec.Sync = &opts
+		if row.ConflictPolicy == "" && row.Overwrite == nil {
+			spec.ConflictPolicy = execution.ConflictOverwriteChanged
+		}
+	}
+
 	if spec.DistributionMode == "" {
 		spec.DistributionMode = "BALANCED"
 	}
@@ -380,7 +417,10 @@ func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []task
 		}
 		nodes = []string{worker}
 	}
-	if spec.Direction == "OSS_TO_OSS" {
+	if row.SourceEndpoint != nil && len(row.SourceEndpoint.URLs) > 0 && spec.Direction != "URL_TO_OSS" || row.DestinationEndpoint != nil && len(row.DestinationEndpoint.URLs) > 0 {
+		return spec, nil, nil, errors.New("URL lists are allowed only on URL sources")
+	}
+	if spec.Direction == "OSS_TO_OSS" || spec.Direction == "URL_TO_OSS" {
 		if kind == "local-transfers" {
 			return spec, nil, nil, errors.New("local-transfers requires a local endpoint")
 		}
@@ -388,7 +428,17 @@ func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []task
 			return spec, nil, nil, errors.New("skipSharedCheck only applies to local transfers")
 		}
 		srcAlias, srcBucket, dstAlias, dstBucket := row.SourceS3Alias, row.SourceBucket, row.DestS3Alias, row.DestBucket
-		if ep := row.SourceEndpoint; ep != nil {
+		if spec.Direction == "URL_TO_OSS" {
+			ep := row.SourceEndpoint
+			if ep == nil || ep.Type != "URL" || ep.S3Alias != "" || ep.Bucket != "" || ep.LocalPath != "" || len(ep.NodeBindings) != 0 || ep.Prefix != "" || ep.ObjectKey != "" || srcAlias != "" || srcBucket != "" || spec.Prefix != "" || spec.ObjectKey != "" || spec.StartKey != "" || spec.EndKey != "" || spec.Marker != "" {
+				return spec, nil, nil, errors.New("URL transfers require a URL source without other source settings")
+			}
+			manifest, err := transferstore.URLManifest(ep.URLs)
+			if err != nil {
+				return spec, nil, nil, err
+			}
+			spec.Source = execution.Endpoint{Kind: "URL", URLManifest: manifest}
+		} else if ep := row.SourceEndpoint; ep != nil {
 			if ep.Type != "" && ep.Type != "OSS" {
 				return spec, nil, nil, errors.New("source endpoint must be OSS")
 			}
@@ -425,9 +475,11 @@ func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []task
 				return spec, nil, nil, err
 			}
 		}
-		spec.Source, err = ossEndpoint(srcAlias, srcBucket)
-		if err != nil {
-			return spec, nil, nil, err
+		if spec.Direction == "OSS_TO_OSS" {
+			spec.Source, err = ossEndpoint(srcAlias, srcBucket)
+			if err != nil {
+				return spec, nil, nil, err
+			}
 		}
 		spec.Destination, err = ossEndpoint(dstAlias, dstBucket)
 		if err != nil {
@@ -644,15 +696,15 @@ func (s *Server) resolveTaskSpec(ctx context.Context, row taskCreateRequest, kin
 	}
 	spec, checks, err := s.resolveTaskNodes(ctx, row, kind, displays)
 	if err == nil {
-		err = s.checkConflictPolicySupport(ctx, spec, displays)
+		err = s.checkTaskOptionSupport(ctx, spec, displays)
 	}
 	return spec, checks, err
 }
 
-// checkConflictPolicySupport refuses a policy that one of the selected Agents
+// checkTaskOptionSupport refuses a policy that one of the selected Agents
 // predates: such an Agent would reject every child of the task.
-func (s *Server) checkConflictPolicySupport(ctx context.Context, spec task.Spec, displays nodeDisplaySet) error {
-	if spec.ConflictPolicy != execution.ConflictOverwriteChanged {
+func (s *Server) checkTaskOptionSupport(ctx context.Context, spec task.Spec, displays nodeDisplaySet) error {
+	if taskOptionsCapable(spec, memberCapabilities{}) {
 		return nil
 	}
 	for _, node := range spec.Nodes {
@@ -661,7 +713,19 @@ func (s *Server) checkConflictPolicySupport(ctx context.Context, spec task.Spec,
 		if err != nil {
 			return capabilitiesUnreadable(ctx, label, err)
 		}
+		if !syncCapable(spec, caps) {
+			return fmt.Errorf(localizeContext(ctx, "Agent %s does not support continuous sync. Upgrade it first."), label)
+		}
+		if spec.Source.Kind == "URL" && caps.URLSourceProtocol < 1 {
+			return fmt.Errorf(localizeContext(ctx, "Agent %s does not support URL sources. Upgrade it first."), label)
+		}
+		if len(spec.Filters) > 0 && caps.ObjectFilterProtocol < 1 {
+			return fmt.Errorf(localizeContext(ctx, "Agent %s does not support object filters. Upgrade it first."), label)
+		}
 		if !conflictPolicyCapable(spec.ConflictPolicy, caps) {
+			if spec.ConflictPolicy == execution.ConflictOverwriteSize {
+				return fmt.Errorf(localizeContext(ctx, "Agent %s does not support size-only overwrites. Upgrade it first."), label)
+			}
 			return fmt.Errorf(localizeContext(ctx, "Agent %s does not support overwriting changed objects; upgrade it first"), label)
 		}
 	}
@@ -839,7 +903,7 @@ func (s *Server) createTaskHTTP(kind string) http.HandlerFunc {
 				problems = append(problems, fmt.Sprintf("%d: %s", i+1, localize(w, err.Error())))
 				continue
 			}
-			created, isNew, err := s.createTransfer(r.Context(), spec, fmt.Sprintf("%s:%d", requestKey, i))
+			created, isNew, err := s.createTransfer(r.Context(), spec, fmt.Sprintf("%s:%d", requestKey, i), task.CreateOptions{CallbackDraftID: row.CallbackDraftID})
 			// A repeated Idempotency-Key returns the task created before; only
 			// its creation is logged.
 			if isNew && created.Spec.SharedCheckSkipped {
@@ -884,6 +948,9 @@ func (s *Server) validateTaskHTTP(w http.ResponseWriter, r *http.Request) {
 			// Creation's checks that write nothing, so that a passed preflight
 			// is not refused by creating the task.
 			_, err = s.checkTaskDefinition(r.Context(), spec)
+			if err == nil && row.CallbackDraftID != "" {
+				err = s.tasks.repo.CheckCallbackDraft(row.CallbackDraftID, spec)
+			}
 		}
 		checks = append(checks, items...)
 		if err != nil {
@@ -910,6 +977,10 @@ func taskDTO(p task.Parent) map[string]any {
 		}
 	}
 	endpoint := func(ep execution.Endpoint, source bool) taskEndpoint {
+		if ep.Kind == "URL" {
+			return taskEndpoint{Type: "URL", URLCount: strings.Count(ep.URLManifest, "\n") + 1}
+		}
+
 		if ep.Kind == "LOCAL" {
 			local := ep.Root
 			if source && spec.ObjectKey != "" {
@@ -952,6 +1023,14 @@ func taskDTO(p task.Parent) map[string]any {
 	if spec.MappingMode != "" {
 		row["keyMapping"] = taskMapping{spec.MappingMode, spec.ReplaceSourcePrefix, spec.TargetPrefix, spec.TargetKey}
 	}
+	if spec.Sync != nil && p.Sync != nil {
+		row["sync"] = spec.Sync
+		row["syncState"] = syncView(p)
+		row["failedObjectCount"], row["failedObjectSize"] = p.Sync.Unresolved, p.Sync.UnresolvedBytes
+	}
+	if len(spec.Filters) > 0 {
+		row["filters"] = spec.Filters
+	}
 	if spec.ModifiedFrom != nil {
 		row["dateAfter"] = spec.ModifiedFrom.Format(time.RFC3339)
 	}
@@ -969,7 +1048,7 @@ func taskDTO(p task.Parent) map[string]any {
 		delete(row, "averageSpeedBytesPerSecond")
 		row["durationIncomplete"] = true
 	}
-	if spec.Direction == "OSS_TO_OSS" {
+	if spec.Direction == "OSS_TO_OSS" || spec.Direction == "URL_TO_OSS" {
 		row["ossTaskGroup"] = true
 		if p.ScanComplete {
 			row["creationStatus"] = "COMPLETED"
@@ -1151,7 +1230,7 @@ func (s *Server) taskStatusHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		if r.URL.Path == "/api/master/local-transfers" && p.Spec.Direction == "OSS_TO_OSS" {
+		if r.URL.Path == "/api/master/local-transfers" && !task.LocalDirection(p.Spec.Direction) {
 			continue
 		}
 		row := s.taskView(p, displays)
@@ -1198,6 +1277,15 @@ func (s *Server) taskDetailHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	row := s.taskView(p)
 	s.addTaskAttention(r.Context(), row, p)
+	if p.Spec.Source.Kind == "URL" {
+		items, err := transferstore.ParseURLManifest(p.Spec.Source.URLManifest)
+		if err != nil {
+			fail(w, 500, "Cannot read URL list")
+			return
+		}
+		row["sourceEndpoint"] = taskEndpoint{Type: "URL", URLs: items, URLCount: len(items)}
+	}
+
 	writeJSON(w, 200, map[string]any{"success": true, "data": row})
 }
 func taskPathID(w http.ResponseWriter, r *http.Request) (int64, bool) {

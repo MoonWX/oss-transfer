@@ -33,8 +33,13 @@ test("OSS migration submits selected endpoints, scope and advanced options", asy
   await page.getByRole("button", { name: /迁移选项/ }).click();
   await select(page, "目标已存在时", "覆盖同名对象或文件");
   await select(page, "节点分发方式", "均衡分发");
-  await page.getByLabel("修改时间晚于（可选）").fill("2026-09-01T00:00");
-  await page.getByLabel("修改时间早于（可选）").fill("2026-09-22T12:30");
+  for (let n = 1; n <= 2; n++) {
+    await page.getByRole("button", { name: "添加条件" }).click();
+    await page.getByRole("combobox", { name: "条件 " + n + " · 范围" }).click();
+    await page.getByRole("option", { name: "修改时间", exact: true }).click();
+  }
+  await page.getByLabel("修改时间不早于").fill("2026-09-01T00:00");
+  await page.getByLabel("修改时间早于").fill("2026-09-22T12:30");
   await page.getByRole("button", { name: "创建迁移任务", exact: true }).click();
   await expect(
     page.getByText("迁移任务已提交", { exact: true }).first(),
@@ -609,6 +614,40 @@ test("mobile create and storage layouts fit the viewport including dialogs", asy
   await page.getByRole("button", { name: "添加连接", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await noOverflow();
+});
+
+test("a restored draft never sends a removed connection to preflight", async ({
+  page,
+}) => {
+  const requests = await mockApi(page);
+  await fillOssToLocal(page);
+  await page.route("**/api/master/s3-config", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        configs: storageConfigs.filter((c) => c.alias !== "production"),
+      },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByText(/已恢复当前标签页的草稿/)).toBeVisible();
+  const afterRestore = requests.length;
+  await page.getByRole("combobox", { name: "源存储桶" }).click();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  expect(
+    requests.slice(afterRestore).some((r) => r.path.endsWith("/buckets")),
+  ).toBe(false);
+  await page.getByRole("button", { name: "运行预检" }).click();
+  await expect(
+    page.getByText("请选择源存储连接并填写源存储桶。"),
+  ).toBeVisible();
+  expect(
+    requests.some((r) => r.path === "/api/master/local-transfers/validate"),
+  ).toBe(false);
+  await select(page, "源存储连接", "backup");
+  await expect(page.getByRole("combobox", { name: "源存储桶" })).toHaveValue(
+    "",
+  );
 });
 
 test("unsent migration and batch drafts survive adding a storage connection without restoring precheck", async ({

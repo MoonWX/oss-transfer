@@ -17,16 +17,18 @@ import (
 )
 
 type Config struct {
-	NodeControl          *NodeControlConfig `json:"nodeControl,omitempty"`
-	Comparison           *ComparisonConfig  `json:"comparison,omitempty"`
-	ServiceName          string             `json:"serviceName"`
-	DataDirectory        string             `json:"dataDirectory"`
-	Listen               string             `json:"listen,omitempty"`
-	ReadyFile            string             `json:"readyFile"`
-	LogFile              string             `json:"logFile"`
-	AgentArtifactBase    string             `json:"agentArtifactBase,omitempty"`
-	AgentArtifactVersion string             `json:"agentArtifactVersion,omitempty"`
-	AgentDockerImage     string             `json:"agentDockerImage,omitempty"`
+	JDCloudSigningCertificate string             `json:"jdCloudSigningCertificate,omitempty"`
+	DeferFreelistSync         bool               `json:"deferFreelistSync,omitempty"`
+	NodeControl               *NodeControlConfig `json:"nodeControl,omitempty"`
+	Comparison                *ComparisonConfig  `json:"comparison,omitempty"`
+	ServiceName               string             `json:"serviceName"`
+	DataDirectory             string             `json:"dataDirectory"`
+	Listen                    string             `json:"listen,omitempty"`
+	ReadyFile                 string             `json:"readyFile"`
+	LogFile                   string             `json:"logFile"`
+	AgentArtifactBase         string             `json:"agentArtifactBase,omitempty"`
+	AgentArtifactVersion      string             `json:"agentArtifactVersion,omitempty"`
+	AgentDockerImage          string             `json:"agentDockerImage,omitempty"`
 }
 
 // ComparisonConfig limits the object comparison results an Agent keeps under
@@ -103,6 +105,9 @@ func LoadConfig(path, role string) (Config, error) {
 	return config, nil
 }
 func (c Config) Validate(role string) error {
+	if c.JDCloudSigningCertificate != "" && (role != "master" || !absolute(c.JDCloudSigningCertificate)) {
+		return errors.New("jdCloudSigningCertificate requires an absolute file path on the Master")
+	}
 	if c.NodeControl != nil && role != "agent" {
 		return errors.New("nodeControl belongs to Agent configuration")
 	}

@@ -17,6 +17,7 @@ const (
 type stepTurn struct {
 	list    func(after int64) ([]task.Parent, error)
 	running func(id int64) bool
+	idle    func(task.Parent) bool
 	seen    func(id int64)
 	passed  func()
 }
@@ -44,7 +45,7 @@ func planStepTurns(turn stepTurn, cursor int64, free int) (start []task.Parent, 
 			if turn.seen != nil {
 				turn.seen(p.ID)
 			}
-			if turn.running(p.ID) {
+			if turn.running(p.ID) || (turn.idle != nil && turn.idle(p)) {
 				next = p.ID
 				continue
 			}

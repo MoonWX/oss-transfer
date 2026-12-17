@@ -431,6 +431,10 @@ const RangedDownloadProtocol = 1
 // Agents that advertise it; an older Agent rejects the job.
 const ConflictPolicyProtocol = 1
 
+// ConflictSizeProtocol also supports OVERWRITE_SIZE. Protocol 1 Agents
+// remain eligible for OVERWRITE_CHANGED.
+const ConflictSizeProtocol = 2
+
 // SourceRefreshProtocol is advertised by Agents that can read a changed
 // source again on a retry and report its current version as a refreshed
 // ResolvedSource. Such an Agent refreshes only for a Master that says it
@@ -459,7 +463,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 	if s.Leases == nil {
 		return nil
 	}
-	capabilities := map[string]any{"leaseProtocol": 2, "leaseBootId": s.Leases.bootID, "queuedHandoffProtocol": 1, "rangedDownloadProtocol": RangedDownloadProtocol, "retryFailedProtocol": RetryFailedProtocol, "conflictPolicyProtocol": ConflictPolicyProtocol, "sourceRefreshProtocol": SourceRefreshProtocol, "storageAddressingProtocol": StorageAddressingProtocol, "sharedProofProtocol": SharedProofProtocol,
+	capabilities := map[string]any{"leaseProtocol": 2, "leaseBootId": s.Leases.bootID, "queuedHandoffProtocol": 1, "rangedDownloadProtocol": RangedDownloadProtocol, "retryFailedProtocol": RetryFailedProtocol, "conflictPolicyProtocol": ConflictSizeProtocol, "objectFilterProtocol": 1, "urlSourceProtocol": 1, "syncProtocol": SyncCopyProtocol, "sourceRefreshProtocol": SourceRefreshProtocol, "storageAddressingProtocol": StorageAddressingProtocol, "sharedProofProtocol": SharedProofProtocol,
 		"scanProtocol": discovery.ScanProtocol}
 	capabilities["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
 	capabilities["objectConcurrencyProtocol"] = ObjectConcurrencyProtocol
@@ -468,7 +472,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 		capabilities["maxConcurrentObjects"] = s.maxObjects
 	}
 	if s.Comparisons != nil {
-		capabilities["comparisonProtocol"] = comparison.Protocol
+		capabilities["comparisonProtocol"] = comparison.FilteredProtocol
 	}
 	return capabilities
 }

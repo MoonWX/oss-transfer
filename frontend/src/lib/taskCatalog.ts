@@ -78,11 +78,13 @@ export async function loadTaskCatalog(
 }
 
 export function catalogEndpoint(task: TaskCatalogEntry, source: boolean) {
+  if (source && task.direction === "URL_TO_OSS") return t("URL 清单");
   const value = source ? task.sourceEndpoint : task.destinationEndpoint;
   if (
     value?.type === "LOCAL" ||
     (task.direction &&
-      task.direction !== "OSS_TO_OSS" &&
+      (task.direction === "OSS_TO_LOCAL" ||
+        task.direction === "LOCAL_TO_OSS") &&
       source === (task.direction === "LOCAL_TO_OSS"))
   )
     return (

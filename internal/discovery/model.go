@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
 
@@ -40,19 +41,20 @@ const (
 )
 
 type Spec struct {
-	OwnerEpoch       uint64             `json:"ownerEpoch,omitempty"`
-	Epoch            uint64             `json:"epoch,omitempty"`
-	InventoryID      string             `json:"inventoryId,omitempty"`
-	LegacyManifestID string             `json:"legacyManifestId,omitempty"`
-	ParentID         int64              `json:"parentId"`
-	Generation       uint64             `json:"generation"`
-	Source           execution.Endpoint `json:"source"`
-	Prefix           string             `json:"prefix,omitempty"`
-	SingleKey        string             `json:"singleKey,omitempty"`
-	StartKey         string             `json:"startKey,omitempty"` // Exclusive, UTF-8 byte order.
-	EndKey           string             `json:"endKey,omitempty"`   // Inclusive, UTF-8 byte order.
-	ModifiedFrom     time.Time          `json:"modifiedFrom,omitempty"`
-	ModifiedUntil    time.Time          `json:"modifiedUntil,omitempty"`
+	Filters          []objectfilter.Rule `json:"filters,omitempty"`
+	OwnerEpoch       uint64              `json:"ownerEpoch,omitempty"`
+	Epoch            uint64              `json:"epoch,omitempty"`
+	InventoryID      string              `json:"inventoryId,omitempty"`
+	LegacyManifestID string              `json:"legacyManifestId,omitempty"`
+	ParentID         int64               `json:"parentId"`
+	Generation       uint64              `json:"generation"`
+	Source           execution.Endpoint  `json:"source"`
+	Prefix           string              `json:"prefix,omitempty"`
+	SingleKey        string              `json:"singleKey,omitempty"`
+	StartKey         string              `json:"startKey,omitempty"` // Exclusive, UTF-8 byte order.
+	EndKey           string              `json:"endKey,omitempty"`   // Inclusive, UTF-8 byte order.
+	ModifiedFrom     time.Time           `json:"modifiedFrom,omitempty"`
+	ModifiedUntil    time.Time           `json:"modifiedUntil,omitempty"`
 }
 
 type State struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -14,14 +15,14 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
-	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
 
 type taskRun struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	eventsArrived bool
+	cancel        context.CancelFunc
+	done          chan struct{}
 }
 type taskRuntime struct {
 	repo         *task.Repository
@@ -108,6 +109,7 @@ func (t *taskRuntime) loop() {
 	var after int64
 	cycle := map[int64]bool{} // active task IDs seen in this pass over the list
 	turn := stepTurn{
+		idle: t.idleSync,
 		list: func(after int64) ([]task.Parent, error) { return t.repo.List(after, stepPage, true) },
 		running: func(id int64) bool {
 			t.mu.Lock()
@@ -156,7 +158,7 @@ func (t *taskRuntime) loop() {
 			go func() {
 				defer t.workers.Done()
 				defer cancel()
-				defer func() { t.mu.Lock(); delete(t.active, p.ID); close(run.done); t.mu.Unlock() }()
+				defer t.finishRun(p.ID, run)
 				_ = t.recordStep(ctx, p.ID, p.Generation)
 			}()
 		}
@@ -176,7 +178,7 @@ func (t *taskRuntime) exclusive(ctx context.Context, id int64, fn func() error) 
 			t.workers.Add(1)
 			t.mu.Unlock()
 			defer t.workers.Done()
-			defer func() { t.mu.Lock(); delete(t.active, id); close(run.done); t.mu.Unlock() }()
+			defer t.finishRun(id, run)
 			return fn()
 		}
 		old.cancel()
@@ -200,7 +202,7 @@ func agentStatus(err error, status int) bool {
 // same request key; created reports which. It holds topologyMu, so no selected
 // Agent can be removed or enrolled anew in between, and refuses an Agent that
 // is no longer online under the enrollment its preflight used.
-func (s *Server) createTransfer(ctx context.Context, spec task.Spec, requestKey string, checks ...func(*state.Tx) error) (p task.Parent, created bool, err error) {
+func (s *Server) createTransfer(ctx context.Context, spec task.Spec, requestKey string, options task.CreateOptions) (p task.Parent, created bool, err error) {
 	s.topologyMu.Lock()
 	defer s.topologyMu.Unlock()
 	online, err := s.onlineAgents()
@@ -222,14 +224,7 @@ func (s *Server) createTransfer(ctx context.Context, spec task.Spec, requestKey 
 	if spec, err = s.checkTaskDefinition(ctx, spec); err != nil {
 		return task.Parent{}, false, err
 	}
-	return s.tasks.repo.CreateChecked(spec, requestKey, func(tx *state.Tx) error {
-		for _, check := range checks {
-			if err := check(tx); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	return s.tasks.repo.CreateConfigured(spec, requestKey, options)
 }
 
 // checkTaskDefinition completes a resolved definition as creation stores it
@@ -249,6 +244,7 @@ func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.
 	if err != nil {
 		return spec, err
 	}
+	var sourceOrigin *url.URL
 	for _, endpoint := range []execution.Endpoint{spec.Source, spec.Destination} {
 		if endpoint.Kind == "S3" {
 			found := false
@@ -256,6 +252,18 @@ func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.
 				if config.Alias == endpoint.Ref {
 					if _, err := config.S3Config(endpoint.Bucket); err != nil {
 						return spec, err
+					}
+					if spec.Sync != nil && spec.Direction == "OSS_TO_OSS" && spec.Source.Bucket == spec.Destination.Bucket {
+						// Connection aliases can refer to the same host. Do not
+						// feed writes back into the source event stream.
+						origin, err := url.Parse(config.Endpoint)
+						if err != nil {
+							return spec, err
+						}
+						if sourceOrigin != nil && sameSyncOrigin(sourceOrigin, origin) {
+							return spec, errors.New(localizeContext(ctx, "Continuous sync cannot use the same bucket at both ends"))
+						}
+						sourceOrigin = origin
 					}
 					found = true
 					break
@@ -433,6 +441,9 @@ func (t *taskRuntime) stopMembers(ctx context.Context, p task.Parent) error {
 		defer workers.Done()
 		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
+		if p.Listening() {
+			return
+		}
 		stopped, err := t.nodeLeaseStopped(p, p.ScannerNode())
 		if err != nil {
 			results <- err
@@ -480,7 +491,7 @@ func (t *taskRuntime) stopMembers(ctx context.Context, p task.Parent) error {
 	return t.stopControlProblem(p, errors.Join(problems...))
 }
 func (t *taskRuntime) scanSpec(p task.Parent) discovery.Spec {
-	spec := discovery.Spec{OwnerEpoch: p.NodeEpoch(p.ScannerNode().ID), InventoryID: p.Spec.InventoryID, ParentID: p.ID, Generation: p.Generation, Epoch: p.ScannerEpoch(), Source: p.Spec.Source, Prefix: p.Spec.Prefix, SingleKey: p.Spec.ObjectKey, StartKey: p.Spec.StartKey, EndKey: p.Spec.EndKey}
+	spec := discovery.Spec{Filters: p.Spec.Filters, OwnerEpoch: p.NodeEpoch(p.ScannerNode().ID), InventoryID: p.Spec.InventoryID, ParentID: p.ID, Generation: p.Generation, Epoch: p.ScannerEpoch(), Source: p.Spec.Source, Prefix: p.Spec.Prefix, SingleKey: p.Spec.ObjectKey, StartKey: p.Spec.StartKey, EndKey: p.Spec.EndKey}
 	if p.Legacy != nil && p.Legacy.RecoveryStarted {
 		spec.LegacyManifestID = p.Legacy.MigrationID
 	}
@@ -525,6 +536,14 @@ func (t *taskRuntime) prepareMembers(ctx context.Context, p task.Parent, snapsho
 	return available, joinMemberProblems(p, problems)
 }
 
+// A listener may have no work for hours and then receive a burst while a
+// member reconnects. Skip the disconnected member for this turn only. Its
+// assignments still belong to it until the existing lease fence is satisfied.
+func (t *taskRuntime) syncDisconnected(p task.Parent, node task.Node) bool {
+	return p.Status == "RUNNING" && p.Listening() && t.server.agents != nil &&
+		t.server.agents.broker != nil && t.server.agents.broker.PollInterrupted(nodeSession(node))
+}
+
 func (t *taskRuntime) prepareMemberProblems(ctx context.Context, p task.Parent, snapshot storageconfig.Snapshot) (map[string]bool, map[string]memberProblem) {
 	available := map[string]bool{}
 	var mu sync.Mutex
@@ -540,6 +559,13 @@ func (t *taskRuntime) prepareMemberProblems(ctx context.Context, p task.Parent, 
 				t.notePolicyDelivery(p, node.ID, errors.New("Agent update is in progress"))
 				mu.Lock()
 				problems[node.ID] = memberProblem{err: fmt.Errorf("Agent %s is updating; its assigned work remains on that node", displays.lookup(node.ID, node.Address).DisplayLabel), updating: true}
+				mu.Unlock()
+				return
+			}
+			if t.syncDisconnected(p, node) {
+				t.notePolicyDelivery(p, node.ID, errAgentOffline)
+				mu.Lock()
+				problems[node.ID] = memberProblem{err: fmt.Errorf("Agent %s is unavailable; its assigned work remains on that node: %w", displays.lookup(node.ID, node.Address).DisplayLabel, errAgentOffline)}
 				mu.Unlock()
 				return
 			}
@@ -619,6 +645,11 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	if p.Deleted || task.Ended(p.Status) {
 		t.forgetStopObservation(p.ID)
 		t.forgetPolicyDeliveries(p.ID)
+		return nil
+	}
+	// A listening task does not poll storage or Agents. The ordinary lease
+	// loop continues fencing ownership. Node changes still run immediately.
+	if t.idleSync(p) {
 		return nil
 	}
 	if p.Status == "RESUMING" && (p.ActiveTime == nil || (p.ResumeAfter == nil && p.Scheduling == nil)) {
@@ -739,7 +770,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			return err
 		}
 	}
-	if !available[p.ScannerNode().ID] {
+	if !available[p.ScannerNode().ID] && !p.Listening() {
 		// A completed persisted manifest and confirmed child outcomes are
 		// sufficient to finish; the scanner need not reconnect just to repeat them.
 		finished, err := t.repo.FinishIfReady(p.ID, p.Generation)
@@ -799,12 +830,14 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 				return err
 			}
 		}
-		err := s.agentCall(ctx, scanner, "scan_resume", true, scanControl, nil)
-		if agentStatus(err, 404) {
-			err = s.agentCall(ctx, scanner, "scan_start", true, t.scanSpec(p), nil)
-		}
-		if err != nil {
-			return err
+		if !p.Listening() {
+			err := s.agentCall(ctx, scanner, "scan_resume", true, scanControl, nil)
+			if agentStatus(err, 404) {
+				err = s.agentCall(ctx, scanner, "scan_start", true, t.scanSpec(p), nil)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if err := t.repo.Resumed(p.ID, p.Generation); err != nil {
 			return err
@@ -813,6 +846,18 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 		if err := t.observeAvailable(ctx, p, observationsFor(t.observeWindows(p, available)), available); err != nil {
 			memberErr = errors.Join(memberErr, err)
 		}
+	}
+	if p.Listening() {
+		// Observing the previous page can release blocked destinations and
+		// free assignment slots. Use those fresh counters in this step.
+		p, err = t.repo.Get(id)
+		if err != nil {
+			return err
+		}
+		if p.Status != "RUNNING" || !p.SyncDue(t.now()) {
+			return nil
+		}
+		return t.probeChanges(ctx, p, available)
 	}
 	var reply agentservice.ScanReply
 	err = s.agentCall(ctx, scanner, "scan_start", true, t.scanSpec(p), &reply)
@@ -962,6 +1007,9 @@ func (t *taskRuntime) observeAvailable(ctx context.Context, p task.Parent, limit
 	t.mu.Lock()
 	after := t.observeAfter[p.ID]
 	t.mu.Unlock()
+	if p.Listening() && p.ChildCount-p.FinishedChildren <= limit {
+		after = 0
+	}
 	children, err := t.repo.Outstanding(p.ID, after, limit)
 	if err == nil && len(children) == 0 && after > 0 {
 		children, err = t.repo.Outstanding(p.ID, 0, limit)

@@ -83,11 +83,9 @@ import {
 import { useTaskChildren, type ChildView } from "../lib/useTaskChildren";
 import { downloadTaskReport } from "../lib/taskReport";
 import {
-  byteProgress,
   currentSpeedText,
   shownProgress,
   speedHint,
-  taskPercent,
   unreportedNodeNames,
 } from "../lib/taskProgress";
 import {
@@ -133,6 +131,7 @@ import {
   ErrorAlert,
   formatBytes,
   formatNumber,
+  HelpDetails,
   LoadingState,
   PageHeader,
   StatusChip,
@@ -140,9 +139,13 @@ import {
 } from "../components/Common";
 import SelectField from "../components/SelectField";
 
+import { ContentCopyRounded } from "@mui/icons-material";
+import { RuleSummary } from "../components/TransferCriteria";
+import { SyncChip, SyncSummary } from "../components/SyncSummary";
+import { isLocalDirection } from "../lib/transferDraft";
+
 type Task = Record<string, any> & { taskIndex: number; status: string };
-const isLocal = (task: Task) =>
-  !!task.direction && task.direction !== "OSS_TO_OSS";
+const isLocal = (task: Task) => isLocalDirection(task.direction);
 const isExploring = (task: Task) =>
   task.ossTaskGroup === true &&
   ["QUEUED", "RUNNING"].includes(task.creationStatus);
@@ -153,7 +156,7 @@ const reportAvailable = (task: Task) =>
   ["STOPPED", "COMPLETED", "FAILED", "PARTIAL_FAILED"].includes(task.status);
 // SKIP decides by name alone, so a finished task with skipped objects says
 // so and points to object comparison when both ends are buckets.
-function SkippedNotCompared({ comparison }: { comparison: string | null }) {
+function SkippedNotCompared({ comparison }: { comparison: string }) {
   return (
     <Alert
       severity="info"
@@ -171,21 +174,78 @@ function SkippedNotCompared({ comparison }: { comparison: string | null }) {
         ) : undefined
       }
     >
-      {tr(
-        "跳过的对象有两种：目标端已存在的对象只按名称判断，未比较大小或内容，源端修改过的对象在目标端可能仍是旧版本，可用对象比对核对，或使用“覆盖有变化的对象”重新创建任务；扫描后在源端被删除的对象也计为跳过，它们在任务报告中的原因为 SOURCE_DELETED。",
-      )}
+      <Typography variant="body2">
+        {tr("同名对象未比较大小或内容，目标端可能仍是旧版本。")}
+      </Typography>
+      <HelpDetails summary={tr("跳过规则")}>
+        {tr(
+          "如需更新，请用“覆盖有变化的对象”重新创建任务。扫描后在源端删除的对象也会跳过，报告中标记为 SOURCE_DELETED。",
+        )}
+      </HelpDetails>
     </Alert>
   );
 }
+
+function progressLabel(task: Record<string, any>) {
+  const shown = shownProgress(task);
+  const format = shown.byBytes ? formatBytes : formatNumber;
+  const ratio = `${format(shown.processed)} / ${format(shown.total)}`;
+  const breakdown =
+    shown.skipped > 0
+      ? tr("已迁移 {transferred} · 已跳过 {skipped}", {
+          transferred: format(shown.transferred),
+          skipped: format(shown.skipped),
+        })
+      : "";
+  return { ...shown, ratio, breakdown };
+}
+
+function SubtaskProgress({ task }: { task: Record<string, any> }) {
+  const shown = progressLabel(task);
+  const transferred = formatNumber(task.putObjectCount);
+  const failed = formatNumber(task.failedObjectCount);
+  return (
+    <>
+      <Typography variant="caption" color="text.secondary">
+        {task.skippedObjectCount > 0
+          ? tr("已迁移 {transferred} · 已跳过 {skipped} · 失败 {failed}", {
+              transferred,
+              skipped: formatNumber(task.skippedObjectCount),
+              failed,
+            })
+          : tr("已迁移 {transferred} · 失败 {failed}", { transferred, failed })}
+      </Typography>
+      {typeof task.progressPercent === "number" &&
+        shown.count <= shown.found && (
+          <Tooltip title={shown.byBytes ? shown.breakdown : ""}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              display="block"
+              data-testid={
+                shown.byBytes ? "child-byte-progress" : "child-count-progress"
+              }
+            >
+              {shown.ratio} · {Math.floor(shown.percent)}%
+            </Typography>
+          </Tooltip>
+        )}
+    </>
+  );
+}
 function TaskStatus({ task }: { task: Task }) {
+  if (task.syncState && task.status === "RUNNING")
+    return <SyncChip state={task.syncState} />;
   return <StatusChip status={task.status} />;
 }
 const directionLabel = (task: Task) =>
-  task.direction === "OSS_TO_LOCAL"
-    ? tr("OSS → 本地")
-    : task.direction === "LOCAL_TO_OSS"
-      ? tr("本地 → OSS")
-      : "OSS → OSS";
+  task.direction === "URL_TO_OSS"
+    ? "URL → OSS"
+    : task.direction === "OSS_TO_LOCAL"
+      ? tr("OSS → 本地")
+      : task.direction === "LOCAL_TO_OSS"
+        ? tr("本地 → OSS")
+        : "OSS → OSS";
 const taskWorkers = (task: Task): string[] =>
   (task.participatingWorkerNodes?.length
     ? task.participatingWorkerNodes
@@ -238,6 +298,10 @@ function TaskNodesCell({ task, resolve }: { task: Task; resolve: NodeLabels }) {
   );
 }
 function endpoint(task: Task, source: boolean) {
+  if (source && task.direction === "URL_TO_OSS")
+    return task.sourceEndpoint?.urlCount
+      ? tr("URL 清单（{n} 项）", { n: task.sourceEndpoint.urlCount })
+      : tr("URL 清单");
   const value = source ? task.sourceEndpoint : task.destinationEndpoint;
   if (
     value?.type === "LOCAL" ||
@@ -331,6 +395,7 @@ const recoveryVerb = (tasks: Task[]) => {
 const inFlightAtStop = (tasks: Task[]) => {
   let count = 0,
     bytes = 0;
+  let targetOnly = true;
   for (const task of tasks) {
     if (!["RUNNING", "STOPPING"].includes(task.status)) continue;
     if (
@@ -341,8 +406,15 @@ const inFlightAtStop = (tasks: Task[]) => {
       return undefined;
     count += task.inFlightObjectCount;
     bytes += task.inFlightObjectBytes;
+    // Older Agents may count source reads before any bytes are sent.
+    if (task.inFlightObjectCount > 0 && task.transferBasis !== "TARGET")
+      targetOnly = false;
   }
-  return { count, bytes };
+  if (!count) return undefined;
+  const values = { count: formatNumber(count), bytes: formatBytes(bytes) };
+  return targetOnly
+    ? tr("正在传输 {count} 个对象，已发送 {bytes}。", values)
+    : tr("正在传输 {count} 个对象，节点上报进度为 {bytes}。", values);
 };
 const recoveryDescription = (tasks: Task[]) => {
   const label = recoveryLabel(tasks);
@@ -668,7 +740,8 @@ function TaskDetail({
   const attentionWanted =
     !!task &&
     taskId != null &&
-    (Number(task.failedObjectCount) > 0 ||
+    (task.direction === "URL_TO_OSS" ||
+      Number(task.failedObjectCount) > 0 ||
       ["RUNNING", "LIST_DONE", "RESUMING", "STOPPING", "PENDING"].includes(
         task.status,
       ));
@@ -796,6 +869,17 @@ function TaskDetail({
     current && !local
       ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
       : "";
+  const reportHint =
+    !current || reportAvailable(current)
+      ? ""
+      : current.ossTaskGroup && current.partial
+        ? tr("节点状态恢复后可导出报告。")
+        : tr("停止或结束后可导出报告。");
+  const showSkipNote =
+    current &&
+    reportAvailable(current) &&
+    taskConflictPolicy(current) === "SKIP" &&
+    Number(current.skippedObjectCount) > 0;
   const shards = numberSubtasks(
     (view?.shards || []).filter(
       (shard) =>
@@ -1015,106 +1099,210 @@ function TaskDetail({
       )}
       {current && (
         <Box sx={{ display: childId ? "none" : "block" }}>
-          <Stack
-            direction="row"
-            alignItems="center"
-            justifyContent="space-between"
-            sx={{ mb: 3 }}
-          >
-            <Box>
-              <Typography variant="overline" color="text.secondary">
-                {tr("任务详情")}
-              </Typography>
-              <Typography variant="h5">
+          <Stack direction="row" alignItems="flex-start" gap={1} sx={{ mb: 2 }}>
+            <Stack
+              direction="row"
+              gap={1}
+              alignItems="center"
+              flexWrap="wrap"
+              sx={{ minHeight: 40, minWidth: 0 }}
+            >
+              <Typography
+                variant="h5"
+                sx={{ mr: 0.5, overflowWrap: "anywhere" }}
+              >
                 {tr("迁移任务 #")}
                 {current.taskIndex}
               </Typography>
-            </Box>
-            <IconButton onClick={onClose} aria-label={tr("关闭详情")}>
+
+              {(!current.syncState || current.status !== "RUNNING") && (
+                <TaskStatus task={current} />
+              )}
+              <Chip
+                variant="outlined"
+                size="small"
+                label={directionLabel(current)}
+              />
+            </Stack>
+            <IconButton
+              onClick={onClose}
+              aria-label={tr("关闭详情")}
+              sx={{ ml: "auto" }}
+            >
               <CloseRounded />
             </IconButton>
           </Stack>
-          <Stack direction="row" gap={1} sx={{ mb: 3 }}>
-            <TaskStatus task={current} />
-            <Chip
-              variant="outlined"
-              size="small"
-              label={directionLabel(current)}
-            />
-          </Stack>
-          {(canStopTask(current) ||
-            canResumeTask(current) ||
-            canDeleteTask(current)) && (
-            <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 3 }}>
-              {canStartTask(current) && (
-                <Button
-                  variant="contained"
-                  startIcon={<PlayArrowRounded />}
-                  disabled={busy || !!recoveryState}
-                  onClick={() => onAction(current, "启动")}
-                  loading={
-                    !!recoveryState && recoveryState.phase !== "completed"
-                  }
-                >
-                  {tr("启动任务")}
-                </Button>
-              )}
-              {canStopTask(current) && (
-                <Button
-                  variant="outlined"
-                  color="warning"
-                  startIcon={<PauseRounded />}
-                  disabled={busy}
-                  loading={stopSubmitting}
-                  onClick={() => onAction(current, "停止")}
-                >
-                  {tr("停止任务")}
-                </Button>
-              )}
-              {canRetryRunningFailures(current) &&
-                runningRetryAllowed(recoveryState, current) && (
-                  <RunningFailureRetry
-                    task={current}
-                    disabled={busy}
-                    onSubmitted={onRefresh}
-                  />
+          <TaskBandwidth
+            completed={current.status === "COMPLETED"}
+            live={liveTask}
+            key={current.taskIndex}
+            taskId={current.taskIndex}
+            active={!!taskId}
+            refreshMs={refreshMs}
+          >
+            {(limitControl) => (
+              <Stack
+                direction="row"
+                alignItems="center"
+                flexWrap="wrap"
+                gap={0.5}
+                data-testid="task-detail-actions"
+                sx={{
+                  "& > .MuiButton-root": { px: 1.75 },
+                  "& > span > .MuiButton-root": { px: 0.75, minHeight: 38 },
+                }}
+              >
+                {canStartTask(current) && (
+                  <Button
+                    variant="contained"
+                    startIcon={<PlayArrowRounded />}
+                    disabled={busy || !!recoveryState}
+                    onClick={() => onAction(current, "启动")}
+                    loading={
+                      !!recoveryState && recoveryState.phase !== "completed"
+                    }
+                  >
+                    {tr("启动任务")}
+                  </Button>
                 )}
-              {canResumeTask(current) && (
-                <Button
-                  variant="contained"
-                  startIcon={
-                    current.status === "STOPPED" ? (
-                      <PlayArrowRounded />
-                    ) : (
-                      <ReplayRounded />
-                    )
-                  }
-                  disabled={busy || !!recoveryState}
-                  onClick={() => onAction(current, "继续传输")}
+                {canStopTask(current) && (
+                  <Button
+                    variant="outlined"
+                    color="warning"
+                    startIcon={<PauseRounded />}
+                    disabled={busy}
+                    loading={stopSubmitting}
+                    onClick={() => onAction(current, "停止")}
+                  >
+                    {tr("停止任务")}
+                  </Button>
+                )}
+                {canRetryRunningFailures(current) &&
+                  runningRetryAllowed(recoveryState, current) && (
+                    <RunningFailureRetry
+                      task={current}
+                      disabled={busy}
+                      onSubmitted={onRefresh}
+                    />
+                  )}
+                {canResumeTask(current) && (
+                  <Button
+                    variant="contained"
+                    startIcon={
+                      current.status === "STOPPED" ? (
+                        <PlayArrowRounded />
+                      ) : (
+                        <ReplayRounded />
+                      )
+                    }
+                    disabled={busy || !!recoveryState}
+                    onClick={() => onAction(current, "继续传输")}
+                  >
+                    {recoveryState?.phase === "completed"
+                      ? tr("已完成")
+                      : recoveryState
+                        ? tr("处理中…")
+                        : tr(recoveryLabel([current]))}
+                  </Button>
+                )}
+
+                {limitControl}
+                <Stack
+                  direction="row"
+                  alignItems="center"
+                  gap={0.25}
+                  sx={{
+                    ml: "auto",
+                    "& .action-caption": {
+                      display: { xs: "none", sm: "inline" },
+                    },
+                    "& .MuiButton-root": {
+                      minWidth: 38,
+                      minHeight: 38,
+                      px: 0.75,
+                    },
+                    "& .MuiButton-startIcon": {
+                      mx: { xs: 0, sm: undefined },
+                      mr: { sm: 0.5 },
+                    },
+                  }}
                 >
-                  {recoveryState?.phase === "completed"
-                    ? tr("已完成")
-                    : recoveryState
-                      ? tr("处理中…")
-                      : tr(recoveryLabel([current]))}
-                </Button>
-              )}
-              {canDeleteTask(current) && (
-                <Button
-                  variant="text"
-                  color="error"
-                  startIcon={<DeleteOutlineRounded />}
-                  disabled={
-                    busy ||
-                    (!!recoveryState && recoveryState.phase !== "completed")
-                  }
-                  onClick={() => onAction(current, "删除")}
-                >
-                  {tr("删除任务")}
-                </Button>
-              )}
-            </Stack>
-          )}
+                  {!current.legacyHistorical &&
+                    !current.inventoryManifestId &&
+                    !groupIncomplete(current) && (
+                      <Tooltip title={tr("复制任务")} describeChild>
+                        <Button
+                          size="small"
+                          startIcon={<ContentCopyRounded />}
+                          component={RouterLink}
+                          to="/create"
+                          state={{ copyTaskId: current.taskIndex }}
+                          aria-label={tr("复制任务")}
+                        >
+                          <span className="action-caption">
+                            {tr("复制任务")}
+                          </span>
+                        </Button>
+                      </Tooltip>
+                    )}
+                  <Tooltip
+                    describeChild
+                    enterTouchDelay={0}
+                    title={reportHint || tr("导出任务报告")}
+                  >
+                    <span
+                      tabIndex={reportHint ? 0 : undefined}
+                      style={{ display: "inline-flex" }}
+                    >
+                      <Button
+                        size="small"
+                        aria-label={
+                          exporting ? tr("正在准备下载") : tr("导出任务报告")
+                        }
+                        startIcon={
+                          exporting ? (
+                            <CircularProgress size={16} color="inherit" />
+                          ) : (
+                            <DownloadRounded />
+                          )
+                        }
+                        disabled={exporting || !reportAvailable(current)}
+                        onClick={() => void exportReport()}
+                      >
+                        <span className="action-caption">
+                          {exporting ? tr("正在准备下载") : tr("导出报告")}
+                        </span>
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  {canDeleteTask(current) && (
+                    <>
+                      <Divider
+                        orientation="vertical"
+                        sx={{ height: 18, mx: 0.5 }}
+                      />
+                      <Tooltip title={tr("删除任务")} describeChild>
+                        <span>
+                          <IconButton
+                            color="error"
+                            aria-label={tr("删除任务")}
+                            disabled={
+                              busy ||
+                              (!!recoveryState &&
+                                recoveryState.phase !== "completed")
+                            }
+                            onClick={() => onAction(current, "删除")}
+                          >
+                            <DeleteOutlineRounded fontSize="small" />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    </>
+                  )}
+                </Stack>
+              </Stack>
+            )}
+          </TaskBandwidth>
           {view?.operationError && (
             <Alert severity="warning" sx={{ mb: 2 }}>
               {view.operationError}
@@ -1133,11 +1321,19 @@ function TaskDetail({
               </Typography>
               {current.direction === "OSS_TO_LOCAL"
                 ? tr(
-                    "创建任务或添加节点时，操作者确认跳过了共享目录校验，未验证相关执行节点挂载的是同一份存储。若实际不是同一份存储，下载的文件会分散写入各节点各自的目录，没有一个目录包含完整的数据，冲突检查也只检查各节点自己的目录；即使任务显示成功，本地目标也可能不完整。由这些节点接管失联节点的工作时也不做校验，可能写入另一个目录；之后添加节点时仍会校验共享目录，除非届时再次确认跳过。",
+                    "若挂载不同，下载的文件可能分散到多个目录。即使任务成功，单个目录也可能缺少文件。",
                   )
                 : tr(
-                    "创建任务或添加节点时，操作者确认跳过了共享目录校验，未验证相关执行节点挂载的是同一份存储。若实际不是同一份存储，不同节点会读取到不同的数据，部分文件可能漏传或从错误的副本上传；即使任务显示成功，目标端也可能不完整或不一致。由这些节点接管失联节点的工作时也不做校验，可能在另一个目录上继续执行；之后添加节点时仍会校验共享目录，除非届时再次确认跳过。",
+                    "若挂载不同，即使任务成功，也可能漏传文件或上传错误的副本。",
                   )}
+              <HelpDetails summary={tr("校验范围")}>
+                {current.direction === "OSS_TO_LOCAL" && (
+                  <div>{tr("每个节点只在自己的目录检查同名文件。")}</div>
+                )}
+                {tr(
+                  "新增节点默认会预检。创建时跳过校验，所有节点在运行和接管时都不再校验。仅在添加节点时跳过，则只影响本次新增节点。",
+                )}
+              </HelpDetails>
             </Alert>
           )}
           {nodesOpen === current.taskIndex && (
@@ -1149,14 +1345,6 @@ function TaskDetail({
               onChanged={onRefresh}
             />
           )}
-          <TaskBandwidth
-            completed={current.status === "COMPLETED"}
-            live={liveTask}
-            key={current.taskIndex}
-            taskId={current.taskIndex}
-            active={!!taskId}
-            refreshMs={refreshMs}
-          />
           <ErrorAlert error={view?.error || null} onRetry={onRefresh} />
           {partialShown && (
             <Alert severity="warning" sx={{ mb: 2 }}>
@@ -1232,81 +1420,113 @@ function TaskDetail({
               )}
             </Alert>
           )}
-          <Paper variant="outlined" sx={{ p: 2.5, mb: 3 }}>
-            <Typography variant="caption" color="text.secondary">
-              {tr("来源")}
-            </Typography>
-            <Typography sx={{ overflowWrap: "anywhere", mt: 0.5 }}>
-              {endpoint(current, true)}
-            </Typography>
-            <EastRounded sx={{ my: 1.5, color: "text.secondary" }} />
-            <Typography
-              variant="caption"
-              display="block"
-              color="text.secondary"
+          <Paper
+            variant="outlined"
+            sx={{ p: { xs: 2, sm: 2.5 }, mb: 2, borderRadius: radii.inset }}
+          >
+            <Box
+              component="dl"
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "minmax(52px,max-content) minmax(0,1fr)",
+                m: 0,
+                gap: 1.5,
+                "& dt": {
+                  color: "text.secondary",
+                  typography: "caption",
+                  alignSelf: "baseline",
+                },
+                "& dd": {
+                  m: 0,
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
+                  alignSelf: "baseline",
+                },
+              }}
             >
-              {tr("目标")}
-            </Typography>
-            <Typography sx={{ overflowWrap: "anywhere", mt: 0.5 }}>
-              {endpoint(current, false)}
-            </Typography>
+              <dt>{tr("来源")}</dt>
+              <dd>
+                {endpoint(current, true)}
+                {current.direction === "URL_TO_OSS" &&
+                  attentionTask?.sourceEndpoint?.urls?.length > 0 && (
+                    <HelpDetails summary={tr("清单详情")}>
+                      <Box
+                        component="pre"
+                        sx={{
+                          whiteSpace: "pre-wrap",
+                          overflowWrap: "anywhere",
+                          maxHeight: 240,
+                          overflowY: "auto",
+                        }}
+                      >
+                        {attentionTask?.sourceEndpoint.urls
+                          .map(
+                            (item: { url: string; key: string }) =>
+                              item.url + "\t" + item.key,
+                          )
+                          .join("\n")}
+                      </Box>
+                    </HelpDetails>
+                  )}
+              </dd>
+              <dt>{tr("目标")}</dt>
+              <dd>{endpoint(current, false)}</dd>
+            </Box>
+            {current.filters?.length > 0 && (
+              <Box
+                sx={{
+                  mt: 1.5,
+                  pt: 1.25,
+                  borderTop: "1px solid",
+                  borderColor: "divider",
+                }}
+              >
+                <HelpDetails summary={tr("对象筛选")}>
+                  <RuleSummary rules={current.filters} />
+                </HelpDetails>
+              </Box>
+            )}
           </Paper>
-          <Typography variant="h6" sx={{ mb: 2 }}>
-            {tr("传输统计")}
-          </Typography>
+          {current.syncState && (
+            <SyncSummary
+              key={`sync-${current.taskIndex}`}
+              id={current.taskIndex}
+              state={current.syncState}
+              active={current.status === "RUNNING"}
+              generation={current.generation}
+              disabled={busy || stopSubmitting || loadPartial || !!loadError}
+              onRefresh={onRefresh}
+            />
+          )}
+          {taskConflictPolicy(current) === "OVERWRITE_SIZE" && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              {tr("大小相同就跳过，内容改动可能漏传。")}
+            </Alert>
+          )}
+          <Stack
+            direction="row"
+            flexWrap="wrap"
+            gap={1}
+            alignItems="center"
+            sx={{ mb: 2 }}
+          >
+            <Typography variant="h6">{tr("传输统计")}</Typography>
+            {comparisonLink && !showSkipNote && (
+              <Button
+                size="small"
+                startIcon={<CompareArrowsRounded />}
+                component={RouterLink}
+                to={comparisonLink}
+                onClick={onClose}
+                sx={{ ml: "auto" }}
+              >
+                {tr("比对源和目标")}
+              </Button>
+            )}
+          </Stack>
           <TransferStatistics task={current} />
           <ScanProgress activity={current.scanActivity} />
-          {reportAvailable(current) &&
-            taskConflictPolicy(current) === "SKIP" &&
-            Number(current.skippedObjectCount) > 0 && (
-              <SkippedNotCompared
-                comparison={taskComparisonLink(
-                  current,
-                  sourceObjectKey,
-                  sourcePrefix,
-                )}
-              />
-            )}
-          <Box sx={{ mb: 3 }}>
-            <Stack direction="row" gap={1.5} flexWrap="wrap">
-              <Button
-                variant="outlined"
-                startIcon={
-                  exporting ? (
-                    <CircularProgress size={16} color="inherit" />
-                  ) : (
-                    <DownloadRounded />
-                  )
-                }
-                disabled={exporting || !reportAvailable(current)}
-                onClick={() => void exportReport()}
-              >
-                {exporting ? tr("正在准备下载") : tr("导出任务报告")}
-              </Button>
-              {comparisonLink && (
-                <Button
-                  variant="outlined"
-                  startIcon={<CompareArrowsRounded />}
-                  component={RouterLink}
-                  to={comparisonLink}
-                  onClick={onClose}
-                >
-                  {tr("比对源和目标")}
-                </Button>
-              )}
-            </Stack>
-            {!reportAvailable(current) && (
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                sx={{ display: "block", mt: 1 }}
-              >
-                {current.ossTaskGroup && current.partial
-                  ? tr("节点状态恢复后可导出报告。")
-                  : tr("停止或结束后可导出报告。")}
-              </Typography>
-            )}
-          </Box>
+          {showSkipNote && <SkippedNotCompared comparison={comparisonLink} />}
           {(current.failedObjectCount > 0 ||
             ["FAILED", "PARTIAL_FAILED"].includes(current.status)) &&
             (current.legacyHistorical ? (
@@ -1324,7 +1544,7 @@ function TaskDetail({
             ) : (
               <Button
                 component={RouterLink}
-                to={`/exceptions?taskId=${current.taskIndex}&type=${local ? "local" : "oss"}`}
+                to={`/exceptions?taskId=${current.taskIndex}&type=${local ? "local" : current.direction === "URL_TO_OSS" ? "url" : "oss"}`}
                 onClick={onClose}
                 color="warning"
                 variant="outlined"
@@ -1643,35 +1863,7 @@ function TaskDetail({
                               </Typography>
                               <StatusChip status={shard.status} />
                             </Stack>
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                            >
-                              {tr("已迁移 {transferred} · 失败 {failed}", {
-                                transferred: formatNumber(shard.putObjectCount),
-                                failed: formatNumber(shard.failedObjectCount),
-                              })}
-                            </Typography>
-                            {byteProgress(shard) &&
-                              typeof shard.progressPercent === "number" &&
-                              (() => {
-                                const shown = shownProgress(
-                                  shard,
-                                  shard.progressPercent,
-                                );
-                                return (
-                                  <Typography
-                                    variant="caption"
-                                    color="text.secondary"
-                                    display="block"
-                                    data-testid="child-byte-progress"
-                                  >
-                                    {formatBytes(shown.bytes)} /{" "}
-                                    {formatBytes(shard.listObjectSize)} ·{" "}
-                                    {Math.floor(shown.percent)}%
-                                  </Typography>
-                                );
-                              })()}
+                            <SubtaskProgress task={shard} />
                           </Box>
                           <ArrowForwardRounded
                             sx={{ fontSize: 18, color: "text.secondary" }}
@@ -2268,16 +2460,23 @@ export default function TasksPage({
     </Stack>
   );
   const rowProgress = (task: Task) => {
-    const scanned = Number(task.listObjectCount || 0);
-    const handled =
-      Number(task.putObjectCount || 0) + Number(task.skippedObjectCount || 0);
-    const countsCurrent = handled <= scanned;
+    if (task.syncState?.ready && task.status === "RUNNING") {
+      return (
+        <Box data-testid="sync-volume">
+          <Typography variant="body2">
+            {formatBytes(task.putObjectSize)}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {tr("待处理 {n}", { n: formatNumber(task.syncState.pending) })}
+          </Typography>
+        </Box>
+      );
+    }
+    const shown = progressLabel(task);
+    const countsCurrent = shown.count <= shown.found;
     const complete = scanFinished(task) && countsCurrent;
     const scanning = ["RUNNING", "LIST_DONE"].includes(task.status);
-    const shown = shownProgress(task);
     const percent = complete ? shown.percent : 0;
-    const counts = `${formatNumber(task.putObjectCount)} / ${formatNumber(task.listObjectCount)}`;
-    const bytes = byteProgress(task);
     const unreported = unreportedNodeNames(task);
     // What a running scan reports, behind its "扫描中" label.
     const scanTips =
@@ -2286,7 +2485,17 @@ export default function TasksPage({
         : [];
     // A PARTIAL sample is a lower bound: say which nodes it leaves out.
     const tips = [
-      bytes && countsCurrent ? tr("{value1} 个对象", { value1: counts }) : "",
+      countsCurrent ? shown.breakdown : "",
+      shown.byBytes && countsCurrent
+        ? task.skippedObjectCount > 0
+          ? tr("已迁移 {transferred} 个对象 · 已跳过 {skipped} 个对象", {
+              transferred: formatNumber(task.putObjectCount),
+              skipped: formatNumber(task.skippedObjectCount),
+            })
+          : tr("{value1} 个对象", {
+              value1: `${formatNumber(shown.count)} / ${formatNumber(shown.found)}`,
+            })
+        : "",
       unreported
         ? tr(
             "执行节点 {nodes} 暂未上报实时进度：已迁移数据不含其正在传输的部分，速度暂时未知。",
@@ -2307,9 +2516,7 @@ export default function TasksPage({
                 ? tr("{value1} 已迁移", {
                     value1: formatNumber(task.putObjectCount),
                   })
-                : bytes
-                  ? `${formatBytes(shown.bytes)} / ${formatBytes(task.listObjectSize)}`
-                  : counts}
+                : shown.ratio}
             </Typography>
           </Tooltip>
           <Tooltip
@@ -2360,11 +2567,6 @@ export default function TasksPage({
     <>
       <PageHeader
         title={overview ? tr("迁移概览") : tr("迁移任务")}
-        description={
-          overview
-            ? tr("任务统计与近期传输状态。")
-            : tr("查看传输进度，启动、停止或继续任务。")
-        }
         action={
           <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
             <RefreshControls
@@ -2610,6 +2812,7 @@ export default function TasksPage({
               >
                 <MenuItem value="">{tr("全部方向")}</MenuItem>
                 <MenuItem value="OSS_TO_OSS">OSS → OSS</MenuItem>
+                <MenuItem value="URL_TO_OSS">URL → OSS</MenuItem>
                 <MenuItem value="OSS_TO_LOCAL">{tr("OSS → 本地")}</MenuItem>
                 <MenuItem value="LOCAL_TO_OSS">{tr("本地 → OSS")}</MenuItem>
               </SelectField>
@@ -2821,7 +3024,7 @@ export default function TasksPage({
                       {tr("来源 / 目标")}
                     </TableCell>
                     <TableCell sx={{ width: "21%" }}>
-                      {tr("已迁移 / 已发现")}
+                      {tr("已处理 / 已发现")}
                     </TableCell>
                     <TableCell sx={{ width: 112 }}>{tr("状态")}</TableCell>
                     <TableCell sx={{ width: 150 }}>{tr("执行节点")}</TableCell>
@@ -3042,13 +3245,6 @@ export default function TasksPage({
               })}{" "}
           · {refreshDescription(refreshSeconds)}
         </Typography>
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ display: { xs: "none", sm: "block" } }}
-        >
-          {tr("进度包含成功与跳过对象；扫描中总量可能变化")}
-        </Typography>
       </Stack>
       <TaskDetail
         task={detailTask}
@@ -3106,27 +3302,20 @@ export default function TasksPage({
             {operation === "删除"
               ? tr("任务记录将移至回收站，不会删除源或目标存储中的对象。")
               : operation === "停止"
-                ? tr(
-                    "停止扫描和传输。已完成的对象会保留，正在传输的对象在任务继续后从头传输。",
-                  )
+                ? tr("已完成的对象会保留。继续任务时，未传完的对象将从头传输。")
                 : operation === "继续传输"
                   ? recoveryDescription(confirmationTasks)
                   : tr("任务将开始传输，请确认来源和目标配置。")}
           </Typography>
-          {operation === "停止" && !!stopInFlight?.count && (
-            <Typography
-              variant="body2"
+          {operation === "停止" && stopInFlight && (
+            <Alert
+              severity="warning"
+              icon={false}
               sx={{ mt: 2 }}
               data-testid="stop-in-flight"
             >
-              {tr(
-                "当前正在传输 {count} 个对象，已传输 {bytes}；任务继续后，这些对象需要从头重新传输。",
-                {
-                  count: formatNumber(stopInFlight.count),
-                  bytes: formatBytes(stopInFlight.bytes),
-                },
-              )}
-            </Typography>
+              {stopInFlight}
+            </Alert>
           )}
           <Typography variant="body2" sx={{ mt: 2 }}>
             {tr("任务：")}

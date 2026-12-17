@@ -22,6 +22,9 @@ import (
 //     and, if needed, the scan. Only then are the other shares raised.
 
 type memberCapabilities struct {
+	SyncProtocol           int `json:"syncProtocol"`
+	URLSourceProtocol      int `json:"urlSourceProtocol"`
+	ObjectFilterProtocol   int `json:"objectFilterProtocol"`
 	LeaseProtocol          int `json:"leaseProtocol"`
 	QueuedHandoffProtocol  int `json:"queuedHandoffProtocol"`
 	ConflictPolicyProtocol int `json:"conflictPolicyProtocol"`
@@ -60,10 +63,32 @@ func joinCapable(caps memberCapabilities) bool {
 	return caps.LeaseProtocol >= 2 && caps.QueuedHandoffProtocol >= 1
 }
 
+// Any member may have to take over the scan.
+func taskOptionsCapable(spec task.Spec, caps memberCapabilities) bool {
+	return syncCapable(spec, caps) && (spec.Source.Kind != "URL" || caps.URLSourceProtocol >= 1) && (len(spec.Filters) == 0 || caps.ObjectFilterProtocol >= 1) && conflictPolicyCapable(spec.ConflictPolicy, caps)
+}
+
+func syncCapable(spec task.Spec, caps memberCapabilities) bool {
+	if spec.Sync == nil {
+		return true
+	}
+	if spec.ConflictPolicy == execution.ConflictOverwriteChanged {
+		return caps.SyncProtocol >= agentservice.SyncCopyProtocol
+	}
+	return caps.SyncProtocol >= 1
+}
+
 // conflictPolicyCapable reports whether an Agent accepts jobs with this
 // conflict policy. SKIP and OVERWRITE are understood by every Agent.
 func conflictPolicyCapable(policy string, caps memberCapabilities) bool {
-	return policy != execution.ConflictOverwriteChanged || caps.ConflictPolicyProtocol >= agentservice.ConflictPolicyProtocol
+	switch policy {
+	case execution.ConflictOverwriteSize:
+		return caps.ConflictPolicyProtocol >= agentservice.ConflictSizeProtocol
+	case execution.ConflictOverwriteChanged:
+		return caps.ConflictPolicyProtocol >= agentservice.ConflictPolicyProtocol
+	default:
+		return policy == execution.ConflictSkip || policy == execution.ConflictOverwrite
+	}
 }
 
 // revoke fences a reachable member immediately. The Agent acknowledges only
@@ -383,7 +408,7 @@ func (s *Server) taskNodesView(ctx context.Context, p task.Parent) (map[string]a
 			addNodeDisplay(row, displays.lookup(node.ID, node.Address))
 			if s.softwareUpdateBlocksNode(node.ID) {
 				row["eligible"], row["reason"] = false, localizeContext(ctx, "Agent update is in progress")
-			} else if caps, err := s.tasks.capabilities(callCtx, node); err != nil || !joinCapable(caps) || !conflictPolicyCapable(p.Spec.ConflictPolicy, caps) {
+			} else if caps, err := s.tasks.capabilities(callCtx, node); err != nil || !joinCapable(caps) || !taskOptionsCapable(p.Spec, caps) {
 				row["eligible"], row["reason"] = false, localizeContext(ctx, "Upgrade this Agent to join running tasks")
 			}
 			results <- result{index, row}

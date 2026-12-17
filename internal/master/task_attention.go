@@ -233,7 +233,11 @@ func (t *failureTally) add(e task.Exception) error {
 // failureSummary groups the task's unresolved failures by cause. It reads at
 // most failureSummaryScan exceptions, which is enough to name the main causes.
 func (s *Server) failureSummary(ctx context.Context, p task.Parent) map[string]any {
-	if p.Counters.Failed == 0 {
+	failed := p.Counters.Failed
+	if p.Sync != nil {
+		failed = int64(p.Sync.Unresolved)
+	}
+	if failed == 0 {
 		return nil
 	}
 	tally := failureTally{groups: map[string]*failureGroup{}}
@@ -277,13 +281,13 @@ func (s *Server) failureSummary(ctx context.Context, p task.Parent) map[string]a
 	// A truncated summary counts only the records it read, which belong to
 	// the lowest-numbered child tasks: say so, and count records, not objects.
 	case truncated && allFailed:
-		message = fmt.Sprintf(localizeContext(ctx, "全部 %d 个对象失败。按编号最小的子任务中的 %d 条失败记录统计，最多的原因（%d 条）：%s"), p.Counters.Failed, scanned, causes[0]["count"], main)
+		message = fmt.Sprintf(localizeContext(ctx, "全部 %d 个对象失败。按编号最小的子任务中的 %d 条失败记录统计，最多的原因（%d 条）：%s"), failed, scanned, causes[0]["count"], main)
 	case truncated:
-		message = fmt.Sprintf(localizeContext(ctx, "%d 个对象失败。按编号最小的子任务中的 %d 条失败记录统计，最多的原因（%d 条）：%s"), p.Counters.Failed, scanned, causes[0]["count"], main)
+		message = fmt.Sprintf(localizeContext(ctx, "%d 个对象失败。按编号最小的子任务中的 %d 条失败记录统计，最多的原因（%d 条）：%s"), failed, scanned, causes[0]["count"], main)
 	case allFailed:
-		message = fmt.Sprintf(localizeContext(ctx, "全部 %d 个对象失败：%s"), p.Counters.Failed, main)
+		message = fmt.Sprintf(localizeContext(ctx, "全部 %d 个对象失败：%s"), failed, main)
 	default:
-		message = fmt.Sprintf(localizeContext(ctx, "%d 个对象失败，主要原因：%s"), p.Counters.Failed, main)
+		message = fmt.Sprintf(localizeContext(ctx, "%d 个对象失败，主要原因：%s"), failed, main)
 	}
-	return map[string]any{"failed": p.Counters.Failed, "allFailed": allFailed, "causes": causes, "sampled": scanned, "truncated": truncated, "message": message}
+	return map[string]any{"failed": failed, "allFailed": allFailed, "causes": causes, "sampled": scanned, "truncated": truncated, "message": message}
 }

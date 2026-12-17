@@ -7,6 +7,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 )
 
 var (
@@ -29,6 +30,8 @@ type Node struct {
 }
 
 type Spec struct {
+	Sync                   *SyncOptions             `json:"sync,omitempty"`
+	Filters                []objectfilter.Rule      `json:"filters,omitempty"`
 	InventoryID            string                   `json:"inventoryId,omitempty"`
 	RequestLimits          *execution.RequestLimits `json:"requestLimits,omitempty"`
 	Direction              string                   `json:"direction"`
@@ -69,6 +72,7 @@ type Spec struct {
 }
 
 type Parent struct {
+	Sync           *SyncState                    `json:"syncState,omitempty"`
 	ScanCheckpoint *discovery.RecoveryCheckpoint `json:"scanCheckpoint,omitempty"`
 	ActiveTime     *execution.ActiveTime         `json:"activeTime,omitempty"`
 	ResumeTiming   *ResumeTiming                 `json:"resumeTiming,omitempty"`
@@ -111,10 +115,17 @@ type Parent struct {
 }
 
 type Child struct {
-	Job      execution.Job     `json:"job"`
-	Node     Node              `json:"node"`
-	Accepted bool              `json:"accepted"`
-	Record   *execution.Record `json:"record,omitempty"`
+	// Continuous sync retries read the latest source metadata. Counts by
+	// item ID cap the automatic retries of a permanently failing write.
+	WriteFailures map[string]int    `json:"writeFailures,omitempty"`
+	Job           execution.Job     `json:"job"`
+	Node          Node              `json:"node"`
+	Accepted      bool              `json:"accepted"`
+	Record        *execution.Record `json:"record,omitempty"`
+}
+
+func LocalDirection(direction string) bool {
+	return direction == "LOCAL_TO_OSS" || direction == "OSS_TO_LOCAL"
 }
 
 func Ended(status string) bool {

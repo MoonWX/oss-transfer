@@ -16,7 +16,8 @@ type SnapshotSource interface {
 }
 
 type Factory struct {
-	Source SnapshotSource
+	URLTransport func(context.Context, http.RoundTripper) http.RoundTripper
+	Source       SnapshotSource
 	// Transfer options are process settings, not part of connection identity.
 	PartSize              int64
 	PartConcurrency       int
@@ -70,7 +71,9 @@ func (f *Factory) Open(ctx context.Context, job execution.Job) (transferstore.St
 		return nil, nil, err
 	}
 	direction := "OSS_TO_OSS"
-	if job.Source.Kind == "LOCAL" {
+	if job.Source.Kind == "URL" {
+		direction = "URL_TO_OSS"
+	} else if job.Source.Kind == "LOCAL" {
 		direction = "LOCAL_TO_OSS"
 	} else if job.Destination.Kind == "LOCAL" {
 		direction = "OSS_TO_LOCAL"
@@ -133,6 +136,17 @@ func (f *Factory) open(ctx context.Context, snapshot Snapshot, endpoint executio
 		return nil, err
 	}
 	switch endpoint.Kind {
+	case "URL":
+		if endpoint.Root != "" || endpoint.Ref != "" || endpoint.Bucket != "" {
+			return nil, invalid("URL sources require a manifest only")
+		}
+		return transferstore.NewURLSource(endpoint.URLManifest, func(base http.RoundTripper) http.RoundTripper {
+			if f.URLTransport != nil {
+				return f.URLTransport(ctx, base)
+			}
+			return base
+		})
+
 	case "LOCAL":
 		if endpoint.Root == "" || !filepath.IsAbs(endpoint.Root) || strings.ContainsRune(endpoint.Root, '\x00') || endpoint.Ref != "" || endpoint.Bucket != "" {
 			return nil, invalid("LOCAL endpoint requires an absolute root without a connection or bucket")
@@ -176,6 +190,6 @@ func (f *Factory) open(ctx context.Context, snapshot Snapshot, endpoint executio
 		}
 		return nil, ErrNotFound
 	default:
-		return nil, invalid("endpoint kind must be S3 or LOCAL")
+		return nil, invalid("endpoint kind must be S3, LOCAL or URL")
 	}
 }

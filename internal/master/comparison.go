@@ -19,6 +19,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/comparison"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
+	"github.com/MoonWX/oss-transfer/internal/task"
 )
 
 // comparisonAssignment maps a comparison to the Agent enrollment that runs it
@@ -67,9 +68,61 @@ func newComparisonAPI(s *Server) *comparisonAPI {
 	return &comparisonAPI{server: s, now: s.options.Now, tickets: comparisonTickets{issued: map[string]comparisonTicket{}}}
 }
 
+// A task comparison is resolved afresh at submission. The browser names
+// the task only. Never widen a deleted, unreadable or unsupported selection
+// into an ordinary bucket comparison.
+func (c *comparisonAPI) taskScope(w http.ResponseWriter, id int64) (comparison.Request, bool) {
+	var req comparison.Request
+	p, err := c.server.tasks.repo.Get(id)
+	if err != nil && !errors.Is(err, task.ErrNotFound) {
+		fail(w, 500, "Cannot read task")
+		return req, false
+	}
+	if err != nil || p.Deleted || p.Purged {
+		fail(w, 404, "Task not found")
+		return req, false
+	}
+	s := p.Spec
+	if s.Direction != "OSS_TO_OSS" || p.Legacy != nil || s.InventoryID != "" {
+		fail(w, 409, "This task does not support object comparison")
+		return req, false
+	}
+	req.Source, req.Destination = s.Source, s.Destination
+	req.Selection = &comparison.TaskSelection{TaskID: p.ID, Scope: s.ChangeScope(), StartKey: s.StartKey, EndKey: s.EndKey}
+	req.SourcePrefix, req.Scope = s.Prefix, comparison.TaskPrefix
+	if s.ObjectKey != "" {
+		req.SourcePrefix, req.Scope = s.ObjectKey, comparison.TaskObject
+	}
+	req.DestinationPrefix, err = s.KeyMapping().Target(req.SourcePrefix)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return req, false
+	}
+	return req, true
+}
+
+func (c *comparisonAPI) previewTaskScope(w http.ResponseWriter, r *http.Request) {
+	id, ok := taskPathID(w, r)
+	if !ok {
+		return
+	}
+	scope, ok := c.taskScope(w, id)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{
+		"sourceBucket": scope.Source.Ref + "/" + scope.Source.Bucket,
+		"destBucket":   scope.Destination.Ref + "/" + scope.Destination.Bucket,
+		"sourcePrefix": scope.SourcePrefix, "destPrefix": scope.DestinationPrefix,
+		"scope": scope.PublicScope(), "selection": scope.Selection,
+	}})
+}
+
 func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	s := c.server
 	var input struct {
+		TaskID            *int64 `json:"taskId"`
 		SourceBucket      string `json:"sourceBucket"`
 		DestinationBucket string `json:"destBucket"`
 		SourcePrefix      string `json:"sourcePrefix"`
@@ -79,6 +132,20 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	}
 	if !readJSON(w, r, &input) {
 		return
+	}
+	request := comparison.Request{SourcePrefix: input.SourcePrefix, DestinationPrefix: input.DestinationPrefix, Scope: input.Scope}
+	if input.TaskID != nil {
+		if *input.TaskID <= 0 || input.SourceBucket != "" || input.DestinationBucket != "" || input.Scope != "" || input.SourcePrefix != "" || input.DestinationPrefix != "" {
+			fail(w, 400, "Specify only the task and comparison mode")
+			return
+		}
+		var ok bool
+		request, ok = c.taskScope(w, *input.TaskID)
+		if !ok {
+			return
+		}
+		input.SourceBucket = request.Source.Ref + "/" + request.Source.Bucket
+		input.DestinationBucket = request.Destination.Ref + "/" + request.Destination.Bucket
 	}
 	snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
 	if err != nil {
@@ -100,7 +167,7 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "Cannot create comparison")
 		return
 	}
-	request := comparison.Request{ID: id, StorageRevision: snapshot.Revision, Source: a, Destination: b, SourcePrefix: input.SourcePrefix, DestinationPrefix: input.DestinationPrefix, Mode: input.Mode, Scope: input.Scope}
+	request.ID, request.StorageRevision, request.Source, request.Destination, request.Mode = id, snapshot.Revision, a, b, input.Mode
 	if err = comparison.Validate(request); err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -120,6 +187,17 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	var refusals comparisonRefusals
 	for _, node := range c.preferComparisonProtocol(ctx, nodes) {
 		label := displays.lookup(node.ID, node.Address).DisplayLabel
+		if request.Selection != nil {
+			protocol, err := c.comparisonProtocol(ctx, node.Session())
+			if err != nil {
+				refusals.silent = append(refusals.silent, label)
+				continue
+			}
+			if protocol < comparison.FilteredProtocol {
+				refusals.outdated = append(refusals.outdated, label)
+				continue
+			}
+		}
 		if err = s.syncStorage(ctx, node, snapshot); err != nil {
 			refusals.unsynced(label, redactStorageError(err, snapshot.Connections))
 			continue
@@ -440,6 +518,7 @@ func agentSilent(err error) bool {
 // fixed English sentence is localized and results written by an Agent before
 // comparison.Protocol name the row limit that truncated them.
 func comparisonProgressReply(w http.ResponseWriter, p *comparison.Progress) {
+	p.Scope = p.PublicScope()
 	p.Error = localize(w, p.Error)
 	comparisonTruncation(p)
 }
@@ -891,6 +970,8 @@ func (c *comparisonAPI) list(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, a := range listing.unavailable {
 			progress := comparison.Progress{Request: a.Request, Status: comparisonUnavailable, StartedAt: a.CreatedAt}
+			progress.Selection = nil
+			comparisonProgressReply(w, &progress)
 			items = append(items, comparisonListItem{Progress: progress, StartedAt: a.CreatedAt, NodeID: member.ID, NodeName: name})
 		}
 		if len(listing.unavailable) > 0 {

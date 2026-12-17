@@ -58,6 +58,7 @@ type retryFailedChild struct {
 }
 
 type retryFailedResult struct {
+	Mode           string             `json:"mode,omitempty"`
 	TaskID         int64              `json:"taskId"`
 	Status         string             `json:"status"`
 	Generation     uint64             `json:"generation"`
@@ -172,6 +173,23 @@ func (s *Server) retryFailedInPlace(ctx context.Context, id int64, expected *uin
 	if p.ResumeAfter != nil || p.FailoverPending() {
 		return result, errRetryFailedBusy
 	}
+	// Reopening a failed assignment could write an older version over the
+	// latest one. Sync retries always check current source metadata.
+	if p.Sync != nil {
+		if !p.Listening() {
+			return result, errRetryFailedBusy
+		}
+		queued, more, err := t.repo.RetrySyncFailures(id, p.Generation, 256)
+		if err != nil {
+			return result, err
+		}
+		result.Mode = "SYNC_OBJECTS"
+		result.Accepted, result.RetriedObjects, result.HasMore = queued, int64(queued), more
+		if queued == 0 {
+			result.Message = localizeContext(ctx, "No failed objects need a new check")
+		}
+		return result, nil
+	}
 	if len(candidates) == 0 {
 		result.HasMore = false
 		result.Message = localizeContext(ctx, "No finished child task has failed objects to retry; failed objects of running child tasks can be retried after those child tasks finish")
@@ -284,6 +302,13 @@ func (s *Server) retryFailedInPlace(ctx context.Context, id int64, expected *uin
 // says that the search for more ended before every child was examined, so the
 // remaining failed objects need another retry.
 func inPlaceRetryDetail(item map[string]any, result retryFailedResult) {
+	if result.Mode == "SYNC_OBJECTS" {
+		item["mode"], item["retriedObjects"], item["hasMore"] = result.Mode, result.RetriedObjects, result.HasMore
+		if result.Message != "" {
+			item["message"] = result.Message
+		}
+		return
+	}
 	item["mode"] = "FAILED_OBJECTS"
 	item["retriedChildren"], item["retriedObjects"], item["hasMore"] = result.Accepted, result.RetriedObjects, result.HasMore
 	if result.Message != "" {

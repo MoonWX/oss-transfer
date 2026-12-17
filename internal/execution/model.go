@@ -49,10 +49,11 @@ const (
 
 // Ref identifies a separately provisioned storage connection; it is not a secret.
 type Endpoint struct {
-	Kind   string `json:"kind"`
-	Ref    string `json:"ref,omitempty"`
-	Root   string `json:"root,omitempty"`
-	Bucket string `json:"bucket,omitempty"`
+	URLManifest string `json:"urlManifest,omitempty"`
+	Kind        string `json:"kind"`
+	Ref         string `json:"ref,omitempty"`
+	Root        string `json:"root,omitempty"`
+	Bucket      string `json:"bucket,omitempty"`
 }
 
 type Item struct {
@@ -60,6 +61,7 @@ type Item struct {
 	Source         transferstore.Object `json:"source"`
 	DestinationKey string               `json:"destinationKey"`
 	Legacy         *LegacyCandidate     `json:"legacy,omitempty"`
+	PreviousCopy   *SyncCopy            `json:"previousCopy,omitempty"`
 }
 
 // Items are immutable and limited to 128. DiscoveryComplete can be set later by

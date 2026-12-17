@@ -2,15 +2,16 @@ import { t } from "./i18n";
 
 type Task = Record<string, any>;
 
+const processedObjects = (task: Task) =>
+  Number(task.putObjectCount || 0) + Number(task.skippedObjectCount || 0);
+
 // Master computes the percent so the UI and CLI agree. Older Masters send
 // counts only, so keep their count formula as the fallback.
 export function taskPercent(task: Task): number {
   if (typeof task.progressPercent === "number") return task.progressPercent;
   const total = Number(task.listObjectCount || 0);
   if (!total) return task.status === "COMPLETED" ? 100 : 0;
-  const handled =
-    Number(task.putObjectCount || 0) + Number(task.skippedObjectCount || 0);
-  return Math.min(100, (handled / total) * 100);
+  return Math.min(100, (processedObjects(task) / total) * 100);
 }
 
 export const transferredBytes = (task: Task): number =>
@@ -60,17 +61,30 @@ export function currentSpeedText(
   return note ? `${format(speed)}/s\n${note}` : `${format(speed)}/s`;
 }
 
-// The bar and the byte label of a row show the Master's values, as the
-// details and the CLI do. The Master keeps live progress from dipping on a
-// sample taken before the ledger credited an object, and the Agent on a
-// retried range, so a lower value is real: a failed or cancelled object whose
-// bytes are lost, or, with liveProgress PARTIAL, a node that did not report
-// (see unreportedNodes).
-export function shownProgress(
-  task: Task,
-  percent = taskPercent(task),
-): { percent: number; bytes: number } {
-  return { percent, bytes: transferredBytes(task) };
+// The Master's progress includes skips, unlike the transfer statistics.
+// A sample can overlap a newly recorded skip. Cap the displayed numerator
+// at the total and keep the Master's percentage, including its 99.9% cap.
+export function shownProgress(task: Task) {
+  const byBytes = byteProgress(task);
+  const count = processedObjects(task);
+  const found = Number(task.listObjectCount || 0);
+  const total = byBytes ? Number(task.listObjectSize) : found;
+  const transferred = byBytes
+    ? transferredBytes(task)
+    : Number(task.putObjectCount || 0);
+  const skipped = Number(
+    (byBytes ? task.skippedObjectSize : task.skippedObjectCount) || 0,
+  );
+  return {
+    percent: taskPercent(task),
+    byBytes,
+    count,
+    found,
+    total,
+    processed: Math.min(transferred + skipped, total),
+    transferred,
+    skipped,
+  };
 }
 
 export type UnreportedNode = {

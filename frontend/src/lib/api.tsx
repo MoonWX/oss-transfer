@@ -20,6 +20,11 @@ export function setToken(token: string | null) {
   else {
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem("oss-transfer-create-draft");
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith("oss-transfer-create-draft:copy:"))
+        sessionStorage.removeItem(key);
+    }
     sessionStorage.removeItem("oss-transfer-task-recovery");
   }
 }

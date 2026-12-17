@@ -7,8 +7,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/execution"
 )
 
-// OVERWRITE_CHANGED is a stored task policy that reaches every child job;
-// any other value is rejected.
+// A conflict policy must reach every child job unchanged.
 func TestConflictPolicyIsValidatedAndReachesChildren(t *testing.T) {
 	for _, policy := range []string{"", "skip", "CHANGED"} {
 		spec := testSpec()
@@ -20,7 +19,7 @@ func TestConflictPolicyIsValidatedAndReachesChildren(t *testing.T) {
 	db, repo := openTest(t, filepath.Join(t.TempDir(), "master.db"))
 	// Windows cannot remove the temporary directory while the database is open.
 	defer db.Close()
-	for _, policy := range []string{execution.ConflictSkip, execution.ConflictOverwrite, execution.ConflictOverwriteChanged} {
+	for _, policy := range []string{execution.ConflictSkip, execution.ConflictOverwrite, execution.ConflictOverwriteChanged, execution.ConflictOverwriteSize} {
 		spec := testSpec()
 		spec.ConflictPolicy = policy
 		p, _, err := repo.Create(spec, "request-"+policy)

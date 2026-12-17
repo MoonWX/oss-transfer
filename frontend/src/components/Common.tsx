@@ -112,6 +112,39 @@ export function PageHeader({
     </Stack>
   );
 }
+export function HelpDetails({
+  summary,
+  children,
+}: {
+  summary: string;
+  children: ReactNode;
+}) {
+  return (
+    <Box
+      component="details"
+      sx={{
+        typography: "body2",
+        color: "text.secondary",
+        overflowWrap: "anywhere",
+      }}
+    >
+      <Box
+        component="summary"
+        sx={{
+          color: "primary.main",
+          cursor: "pointer",
+          width: "fit-content",
+          py: 0.5,
+          "&:hover": { textDecoration: "underline" },
+        }}
+      >
+        {summary}
+      </Box>
+      <div>{children}</div>
+    </Box>
+  );
+}
+
 export function EmptyState({
   title,
   description,

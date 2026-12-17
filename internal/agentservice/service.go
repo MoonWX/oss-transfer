@@ -55,8 +55,8 @@ type Service struct {
 	softwareMu   sync.RWMutex
 	// sched is the run slot scheduler's state (see schedule.go).
 	sched scheduler
-	// maxObjects is how many objects the node's open-file limit lets move
-	// at once (nodecontrol.AllowedObjects); 0 on a system without one.
+	// maxObjects is the concurrency ceiling advertised to the Master,
+	// including the legacy allowance. Zero means no known file limit.
 	maxObjects int
 }
 type Options struct {
@@ -114,8 +114,10 @@ func New(store *state.Store, options Options) (*Service, error) {
 	files := options.openFiles()
 	allowed, maxObjects := nodecontrol.AllowedObjects(files), 0
 	if files > 0 {
-		maxObjects = allowed
-		options.NodeControl.MaxConcurrentObjects = allowed
+		// Keep legacy settings valid even when the file reserve leaves no
+		// budget. A zero ceiling would disable the check entirely.
+		maxObjects = max(nodecontrol.LegacyObjectLimit, allowed)
+		options.NodeControl.MaxConcurrentObjects = maxObjects
 	}
 	nodes, err := nodecontrol.New(store, limits, options.NodeControl)
 	if err != nil {
@@ -181,11 +183,11 @@ func New(store *state.Store, options Options) (*Service, error) {
 		// A node moved under a lower open-file limit, such as into another
 		// container, runs what its limit allows rather than failing later
 		// with too many open files and losing its Master connection.
-		effective, reduced := nodecontrol.EffectiveConcurrency(concurrency, max(nodecontrol.LegacyObjectLimit, maxObjects))
+		effective, reduced := nodecontrol.EffectiveConcurrency(concurrency, maxObjects)
 		if reduced && options.Logf != nil {
 			options.Logf("Warning: the saved concurrency of %d child tasks × %d objects needs more open files than this node's limit of %d; running %d × %d until the limit is raised or the setting lowered", concurrency.MaxConcurrentChildren, concurrency.ObjectsPerChild, files, effective.MaxConcurrentChildren, effective.ObjectsPerChild)
-		} else if product := effective.MaxConcurrentChildren * effective.ObjectsPerChild; files > 0 && product > maxObjects && options.Logf != nil {
-			options.Logf("Warning: this node's open-file limit of %d allows %d objects at once, fewer than the %d its concurrency sets; raise the limit (LimitNOFILE, or the container's nofile ulimit)", files, maxObjects, product)
+		} else if product := effective.MaxConcurrentChildren * effective.ObjectsPerChild; files > 0 && product > allowed && options.Logf != nil {
+			options.Logf("Warning: this node's open-file limit of %d allows %d objects at once, fewer than the %d its concurrency sets; raise the limit (LimitNOFILE, or the container's nofile ulimit)", files, allowed, product)
 		}
 		options.Execution.MaxConcurrentJobs = effective.MaxConcurrentChildren
 		options.Execution.WorkersPerJob = effective.ObjectsPerChild
@@ -755,6 +757,8 @@ func (s *Service) Execute(ctx context.Context, c agenttransport.Command) (agentt
 		settings.HTTPClient = s.Factory.HTTPClientForEndpoint(ctx, execution.Endpoint{Ref: request.Config.Alias, Bucket: request.Bucket}, request.Config)
 		result, err := transferstore.CheckBucketPermissions(ctx, settings, request.Write, request.Prefix)
 		return response(result, err)
+	case "sync_probe":
+		return s.probeChanges(ctx, c)
 	case "object_stat":
 		var request StatRequest
 		if err := decode(c.Payload, &request); err != nil {

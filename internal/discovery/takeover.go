@@ -226,6 +226,9 @@ func (s *Scanner) SeedTakeover(ctx context.Context, request TakeoverRequest) (St
 		if err := parent.Err(); err != nil {
 			return err
 		}
+		if err := requireScanSchema(tx, current.Spec); err != nil {
+			return err
+		}
 		progress := current.Takeover
 		if progress.Cleaning {
 			// One bounded page per transaction, including across process restarts.

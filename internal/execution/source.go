@@ -25,6 +25,14 @@ func validResolution(item Item, source transferstore.Object) bool {
 		(source.ETag != "" || source.VersionID != "" || !source.ModifiedAt.IsZero())
 }
 
+func (r Record) canResolve(inventory bool, item Item, source transferstore.Object) bool {
+	if r.Job.Source.Kind == "URL" && item.Legacy == nil && item.Source.PendingURL != nil {
+		allowed, err := item.Source.PendingURL.Includes(source.ModifiedAt)
+		return err == nil && allowed && source.Key == item.Source.Key && source.Size >= 0 && source.PendingURL == nil
+	}
+	return inventory && r.Job.Source.Kind == "S3" && validResolution(item, source)
+}
+
 // EffectiveSource keeps the immutable assignment separate from an identity that
 // could only be obtained after a missing inventory object was supplied.
 func EffectiveSource(item Item, result ItemResult) transferstore.Object {
@@ -72,7 +80,7 @@ func (r Record) ValidateResolvedSources(inventory bool, previous *Record) error 
 		item, ok := items[result.ID]
 		refreshed := refreshReason(result.Reconciliation)
 		if result.ResolvedSource != nil {
-			resolution := inventory && r.Job.Source.Kind == "S3" && validResolution(item, *result.ResolvedSource)
+			resolution := r.canResolve(inventory, item, *result.ResolvedSource)
 			refresh := refreshed && validRefresh(item, *result.ResolvedSource)
 			prior := old[result.ID]
 			oldItem, assigned := oldItems[result.ID]
@@ -107,7 +115,7 @@ func (r *Repository) pinSource(ctx context.Context, child string, generation, at
 		if err := checkAttempt(tx, *record, generation, attempt); err != nil {
 			return err
 		}
-		if !record.InventorySource || record.Job.Source.Kind != "S3" || !validResolution(item, source) {
+		if !record.canResolve(record.InventorySource, item, source) {
 			return errors.New("source identity cannot be resolved")
 		}
 		for index, assigned := range record.Job.Items {
@@ -207,8 +215,17 @@ func (e *Engine) copyResolvedItem(ctx context.Context, record Record, item Item,
 		}
 		pinned, refreshed = &actual, true
 	}
-	if pinned == nil && record.InventorySource && record.Job.Source.Kind == "S3" && item.Legacy == nil && SourceIdentityUnknown(item.Source) {
+	pendingURL := record.Job.Source.Kind == "URL" && item.Source.PendingURL != nil
+	pendingInventory := record.InventorySource && record.Job.Source.Kind == "S3" && SourceIdentityUnknown(item.Source)
+	if pinned == nil && item.Legacy == nil && (pendingInventory || pendingURL) {
 		actual, err := source.Stat(ctx, item.Source.Key)
+		if err == nil && pendingURL {
+			var matches bool
+			matches, err = item.Source.PendingURL.Includes(actual.ModifiedAt)
+			if err == nil && !matches {
+				return ItemResult{ID: item.ID, Status: ItemSkipped}
+			}
+		}
 		if err == nil {
 			actual, err = e.repo.pinSource(ctx, record.Job.ChildID, record.Job.Generation, record.Attempt, item, actual)
 		}

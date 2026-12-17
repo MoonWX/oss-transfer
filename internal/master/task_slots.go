@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
@@ -39,7 +40,7 @@ type nodeSlots struct {
 	slots      int
 	limit      int64
 	unfinished int64
-	// issued is when the children_get request the report answered was sent.
+	// issued is when the request the report answered was sent.
 	issued   time.Time
 	updated  time.Time
 	promises map[*slotPromise]bool
@@ -81,7 +82,7 @@ func (t *taskRuntime) nodeSlotsAt(node string, now time.Time) *nodeSlots {
 	return slots
 }
 
-// reportSlots records what a node reported with child records, from a
+// reportSlots records what a node reported with child records or status, from a
 // request sent at issued. A reply without the report means an Agent that
 // does not report: the node keeps the default window. An older report than
 // the one standing changes nothing.
@@ -110,6 +111,39 @@ func (t *taskRuntime) reportSlots(node string, issued time.Time, report *agentse
 			delete(slots.promises, promise)
 		}
 	}
+}
+
+// A new task has no children to observe, so it cannot refresh a full queue
+// after cleanup frees slots. Ask once within the remaining cleanup deadline.
+// A failed or incomplete status leaves both the cleanup and the report intact.
+func (t *taskRuntime) refreshFullQueue(ctx context.Context, node task.Node) {
+	t.mu.Lock()
+	issued := t.now()
+	slots := t.nodeSlotsAt(node.ID, issued)
+	full := slots != nil && slots.effective() >= slots.limit
+	t.mu.Unlock()
+	if !full || ctx.Err() != nil {
+		return
+	}
+	var reply struct {
+		Execution struct {
+			Children   int    `json:"maxConcurrentChildren"`
+			Limit      int64  `json:"maxUnfinishedChildren"`
+			Unfinished *int64 `json:"unfinishedChildren"`
+		} `json:"executionStatus"`
+	}
+	call, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := t.server.agentCall(call, nodeSession(node), "node_status", false, struct{}{}, &reply); err != nil {
+		return
+	}
+	load := reply.Execution
+	if load.Children < 1 || load.Limit < 1 || load.Unfinished == nil || *load.Unfinished < 0 || *load.Unfinished > load.Limit {
+		return
+	}
+	t.reportSlots(node.ID, issued, &agentservice.ChildExecution{
+		MaxConcurrentChildren: load.Children, MaxUnfinishedChildren: load.Limit, UnfinishedChildren: *load.Unfinished,
+	})
 }
 
 // reportedSlots updates the child concurrency of a node whose report stands,

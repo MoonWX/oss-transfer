@@ -12,6 +12,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/nodecontrol"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -95,7 +96,7 @@ func sameObject(left, right transferstore.Object) bool {
 		left.VersionID == right.VersionID && left.ModifiedAt.Equal(right.ModifiedAt) &&
 		left.ContentType == right.ContentType && left.ContentEncoding == right.ContentEncoding &&
 		left.ContentDisposition == right.ContentDisposition && left.CacheControl == right.CacheControl &&
-		reflect.DeepEqual(left.Metadata, right.Metadata)
+		reflect.DeepEqual(left.Metadata, right.Metadata) && reflect.DeepEqual(left.PendingURL, right.PendingURL)
 }
 
 func copyObject(object transferstore.Object) transferstore.Object {
@@ -293,6 +294,11 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 		s.finish(attempt, ctx.Err())
 		return
 	}
+	matcher, err := objectfilter.Compile(attempt.Spec.Filters)
+	if err != nil {
+		s.finish(attempt, err)
+		return
+	}
 	store, err := s.factory.OpenEndpoint(ctx, attempt.Spec.Source)
 	if err != nil {
 		s.finish(attempt, err)
@@ -355,6 +361,9 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 		if object.Key == "" || object.Size < 0 {
 			return ErrInvalid
 		}
+		if !matcher.Match(object.Key, attempt.Spec.Prefix) {
+			return nil
+		}
 		// Local directory traversal need not be globally ordered by object key.
 		// Skip out-of-range keys without terminating the source scan.
 		if !retained && ((attempt.Spec.StartKey != "" && object.Key <= attempt.Spec.StartKey) ||
@@ -375,7 +384,7 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 		// retained keys still need an explicit failure; their mtime is unknown.
 		outside := (!attempt.Spec.ModifiedFrom.IsZero() && object.ModifiedAt.Before(attempt.Spec.ModifiedFrom)) ||
 			(!attempt.Spec.ModifiedUntil.IsZero() && !object.ModifiedAt.Before(attempt.Spec.ModifiedUntil))
-		if outside && !manifest.Exact && !absent {
+		if outside && !manifest.Exact && !absent && object.PendingURL == nil {
 			assigned := false
 			err := s.store.View(func(tx *state.Tx) error {
 				_, found, err := getDiscoveredObject(tx, attempt.Spec.ParentID, object.Key)
@@ -422,6 +431,8 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 	} else if manifest.Exact {
 		// Only the original immutable inventory belongs to an inventory task.
 		err = checkpoint("", true)
+	} else if attempt.Spec.SingleKey != "" && !matcher.Match(attempt.Spec.SingleKey, attempt.Spec.Prefix) {
+		err = checkpoint("", true)
 	} else if attempt.Spec.SingleKey != "" {
 		var object transferstore.Object
 		object, err = store.Stat(ctx, attempt.Spec.SingleKey)
@@ -440,6 +451,13 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 		// having changed since.
 		options := transferstore.ListOptions{Prefix: attempt.Spec.Prefix, StartAfter: attempt.Spec.StartKey, Cursor: attempt.Checkpoint.Cursor,
 			Done: s.committedThisPass(attempt, queued), Activity: activity}
+		if attempt.Spec.Source.Kind == "URL" {
+			options.URLCheck = &transferstore.URLCheck{From: attempt.Spec.ModifiedFrom, Until: attempt.Spec.ModifiedUntil}
+		}
+		if matcher != nil {
+			options.IncludeKey = func(key string) bool { return matcher.Match(key, attempt.Spec.Prefix) }
+		}
+
 		err = pageSource.ScanPages(ctx, options, func(page transferstore.Page) error {
 			for _, object := range page.Objects {
 				if err := emit(object); err != nil {

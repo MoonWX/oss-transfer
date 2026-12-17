@@ -1,5 +1,11 @@
 import { t, useI18n } from "../lib/i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Box,
@@ -80,7 +86,9 @@ export default function TaskBandwidth({
   refreshMs,
   completed = false,
   live = !completed,
+  children,
 }: {
+  children: (control: ReactNode) => ReactNode;
   taskId: number;
   active: boolean;
   refreshMs: number;
@@ -316,30 +324,16 @@ export default function TaskBandwidth({
     </Alert>
   );
   return (
-    <Box sx={{ mb: 3 }}>
-      {!status && loading ? (
-        <Stack direction="row" gap={1} alignItems="center" role="status">
-          <CircularProgress size={16} />
-          <Typography variant="body2" color="text.secondary">
-            {t("读取限速设置…")}
-          </Typography>
-        </Stack>
-      ) : status ? (
-        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-          {status.limitMbps != null && (
-            <Typography variant="body2">
-              {t("带宽上限 {limit}", {
-                limit: formatTaskBandwidth(status.limitMbps),
-              })}
+    <Box sx={{ mb: 2.5 }}>
+      {children(
+        !status && loading ? (
+          <Stack direction="row" alignItems="center" gap={0.75} role="status">
+            <CircularProgress size={16} />
+            <Typography variant="caption" color="text.secondary">
+              {t("读取限速设置…")}
             </Typography>
-          )}
-          {taskRequestLimitRows(status.requestLimits || undefined).map(
-            ([label, value]) => (
-              <Typography key={label} variant="body2">
-                {label} {value}
-              </Typography>
-            ),
-          )}
+          </Stack>
+        ) : status ? (
           <Tooltip
             title={
               completed
@@ -356,18 +350,38 @@ export default function TaskBandwidth({
                 disabled={
                   completed || !active || !status.canEdit || Boolean(readError)
                 }
-                startIcon={
-                  status.limitMbps == null ? (
-                    <SpeedRounded fontSize="small" />
-                  ) : undefined
-                }
+                startIcon={<SpeedRounded fontSize="small" />}
               >
                 {status.limitMbps == null ? t("限速") : t("调整")}
               </Button>
             </span>
           </Tooltip>
+        ) : null,
+      )}
+      {status && (
+        <Stack
+          direction="row"
+          gap={1}
+          alignItems="center"
+          flexWrap="wrap"
+          sx={{ mt: 1.25, "&:empty": { display: "none" } }}
+        >
+          {status.limitMbps != null && (
+            <Typography variant="body2">
+              {t("带宽上限 {limit}", {
+                limit: formatTaskBandwidth(status.limitMbps),
+              })}
+            </Typography>
+          )}
+          {taskRequestLimitRows(status.requestLimits || undefined).map(
+            ([label, value]) => (
+              <Typography key={label} variant="body2">
+                {label} {value}
+              </Typography>
+            ),
+          )}
         </Stack>
-      ) : null}
+      )}
       {readError && (
         <Alert
           severity="warning"

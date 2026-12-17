@@ -339,30 +339,31 @@ type comparisonExportNode struct {
 // complete result: NO_OBJECTS_FOUND is a prefix comparison that found no
 // object on either side, so it compared nothing.
 type comparisonExportSummary struct {
-	ComparisonID       string                   `json:"comparisonId"`
-	Node               comparisonExportNode     `json:"node"`
-	Status             string                   `json:"status"`
-	Mode               string                   `json:"mode"`
-	Scope              string                   `json:"scope"`
-	Source             comparisonExportEndpoint `json:"source"`
-	Destination        comparisonExportEndpoint `json:"destination"`
-	Counts             comparisonExportCounts   `json:"counts"`
-	StoredRows         int64                    `json:"storedRows"`
-	ExportedRows       int64                    `json:"exportedRows"`
-	StatusFilter       []string                 `json:"statusFilter"`
-	Complete           bool                     `json:"complete"`
-	IncompleteReasons  []string                 `json:"incompleteReasons"`
-	Warnings           []string                 `json:"warnings"`
-	TruncatedReason    string                   `json:"truncatedReason"`
-	LastStoredKey      string                   `json:"lastStoredKey"`
-	RetryStatuses      []string                 `json:"retryStatuses"`
-	RetryKeys          int64                    `json:"retryKeys"`
-	RetryKeysOmitted   int64                    `json:"retryKeysOmitted"`
-	RetryPrefixesMatch bool                     `json:"retryPrefixesMatch"`
-	CSVEscaping        string                   `json:"csvEscaping"`
-	StartedAt          time.Time                `json:"startedAt"`
-	EndedAt            *time.Time               `json:"endedAt"`
-	GeneratedAt        time.Time                `json:"generatedAt"`
+	Selection          *comparison.TaskSelection `json:"selection,omitempty"`
+	ComparisonID       string                    `json:"comparisonId"`
+	Node               comparisonExportNode      `json:"node"`
+	Status             string                    `json:"status"`
+	Mode               string                    `json:"mode"`
+	Scope              string                    `json:"scope"`
+	Source             comparisonExportEndpoint  `json:"source"`
+	Destination        comparisonExportEndpoint  `json:"destination"`
+	Counts             comparisonExportCounts    `json:"counts"`
+	StoredRows         int64                     `json:"storedRows"`
+	ExportedRows       int64                     `json:"exportedRows"`
+	StatusFilter       []string                  `json:"statusFilter"`
+	Complete           bool                      `json:"complete"`
+	IncompleteReasons  []string                  `json:"incompleteReasons"`
+	Warnings           []string                  `json:"warnings"`
+	TruncatedReason    string                    `json:"truncatedReason"`
+	LastStoredKey      string                    `json:"lastStoredKey"`
+	RetryStatuses      []string                  `json:"retryStatuses"`
+	RetryKeys          int64                     `json:"retryKeys"`
+	RetryKeysOmitted   int64                     `json:"retryKeysOmitted"`
+	RetryPrefixesMatch bool                      `json:"retryPrefixesMatch"`
+	CSVEscaping        string                    `json:"csvEscaping"`
+	StartedAt          time.Time                 `json:"startedAt"`
+	EndedAt            *time.Time                `json:"endedAt"`
+	GeneratedAt        time.Time                 `json:"generatedAt"`
 }
 
 // comparisonStatusCount is the number of compared objects whose result is
@@ -447,7 +448,8 @@ func (c *comparisonAPI) writeComparisonZIP(ctx context.Context, output io.Writer
 		Node:         comparisonExportNode{ID: member.ID, Name: c.server.nodeDisplaySnapshot().lookup(member.ID, member.Address).DisplayLabel},
 		Status:       p.Status,
 		Mode:         p.Mode,
-		Scope:        p.Scope,
+		Scope:        p.PublicScope(),
+		Selection:    p.Selection,
 		Source:       comparisonExportEndpoint{Connection: p.Source.Ref, Bucket: p.Source.Bucket, Prefix: p.SourcePrefix},
 		Destination:  comparisonExportEndpoint{Connection: p.Destination.Ref, Bucket: p.Destination.Bucket, Prefix: p.DestinationPrefix},
 		Counts: comparisonExportCounts{
@@ -492,7 +494,7 @@ func (c *comparisonAPI) writeComparisonZIP(ctx context.Context, output io.Writer
 		summary.IncompleteReasons = append(summary.IncompleteReasons, "RETRY_KEYS_MISMATCH")
 	}
 	summary.Complete = len(summary.IncompleteReasons) == 0
-	if p.Status == comparison.StateCompleted && p.Scope != "object" && p.Compared == 0 {
+	if p.Status == comparison.StateCompleted && (p.PublicScope() != "object" || p.Selection != nil) && p.Compared == 0 {
 		summary.Warnings = append(summary.Warnings, "NO_OBJECTS_FOUND")
 	}
 	entry, err = create("summary.json")

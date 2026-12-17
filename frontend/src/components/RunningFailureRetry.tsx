@@ -23,6 +23,7 @@ export type RunningRetryTask = {
   status: string;
   generation?: number;
   failedObjectCount?: number;
+  syncState?: { ready: boolean; unresolved?: number };
   // Child tasks of the current run that ended with failed objects.
   failedChildCount?: number;
   legacyHistorical?: boolean;
@@ -62,7 +63,10 @@ function subscribe(listener: () => void) {
   };
 }
 const failedCount = (task: RunningRetryTask) =>
-  Math.max(0, Number(task.failedObjectCount) || 0);
+  Math.max(
+    0,
+    Number(task.syncState?.unresolved ?? task.failedObjectCount) || 0,
+  );
 
 export function canRetryRunningFailures(
   task?: RunningRetryTask | null,
@@ -78,7 +82,9 @@ export function canRetryRunningFailures(
     // Right after a retry or resume, failedObjectCount still includes the
     // previous run's failures. Only child tasks of this run that ended with
     // failures can be retried in place (older Masters do not say).
-    (task.failedChildCount == null || Number(task.failedChildCount) > 0)
+    (task.syncState
+      ? task.syncState.ready
+      : task.failedChildCount == null || Number(task.failedChildCount) > 0)
   );
 }
 
@@ -187,19 +193,22 @@ export default function RunningFailureRetry({
             session,
           },
         });
-        const summary =
-          tr(
-            "已开始重试任务 #{id} 的 {objects} 个失败对象（{children} 个子任务），正在进行的传输不受影响。",
-            {
-              id,
-              objects: formatNumber(data.retriedObjects),
-              children: formatNumber(data.accepted),
-            },
-          ) +
-          // hasMore means only that the bounded search stopped early.
-          (data.hasMore
-            ? tr("其他子任务可能还有未重试的失败对象，可再次重试。")
-            : "");
+        const summary = confirmed.syncState
+          ? tr("已安排复查 {n} 个失败对象。", {
+              n: formatNumber(data.retriedObjects),
+            }) + (data.hasMore ? tr("还有失败对象，可再次重试。") : "")
+          : tr(
+              "已开始重试任务 #{id} 的 {objects} 个失败对象（{children} 个子任务），正在进行的传输不受影响。",
+              {
+                id,
+                objects: formatNumber(data.retriedObjects),
+                children: formatNumber(data.accepted),
+              },
+            ) +
+            // hasMore means only that the bounded search stopped early.
+            (data.hasMore
+              ? tr("其他子任务可能还有未重试的失败对象，可再次重试。")
+              : "");
         if (data.failed > 0 && data.message) {
           setError(
             tr("部分失败项未能重试：{value1}", { value1: data.message }),
@@ -261,15 +270,25 @@ export default function RunningFailureRetry({
       >
         <DialogTitle id={titleId}>{tr("重试运行中任务的失败项？")}</DialogTitle>
         <DialogContent>
-          <DialogContentText>
-            {tr(
-              "仅重新传输任务 #{id} 中已结束子任务的失败对象（当前共 {count} 个失败对象）。正在进行的传输不会中断，已成功或已跳过的对象不会重复传输。",
-              { id, count: formatNumber(failedCount(confirmed)) },
-            )}
-          </DialogContentText>
-          <DialogContentText sx={{ mt: 1.5 }}>
-            {tr("仍在运行的子任务中的失败对象，需等该子任务结束后再重试。")}
-          </DialogContentText>
+          {confirmed.syncState ? (
+            <DialogContentText>
+              {tr("按源端当前版本复查 {n} 个失败对象。", {
+                n: formatNumber(failedCount(confirmed)),
+              })}
+            </DialogContentText>
+          ) : (
+            <>
+              <DialogContentText>
+                {tr(
+                  "仅重新传输任务 #{id} 中已结束子任务的失败对象（当前共 {count} 个失败对象）。正在进行的传输不会中断，已成功或已跳过的对象不会重复传输。",
+                  { id, count: formatNumber(failedCount(confirmed)) },
+                )}
+              </DialogContentText>
+              <DialogContentText sx={{ mt: 1.5 }}>
+                {tr("仍在运行的子任务中的失败对象，需等该子任务结束后再重试。")}
+              </DialogContentText>
+            </>
+          )}
           {error && open && (
             <Alert severity="warning" sx={{ mt: 2 }}>
               {error}

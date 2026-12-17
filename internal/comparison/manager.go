@@ -196,7 +196,7 @@ func (m *Manager) Start(r Request, factories ...execution.StoreFactory) (Progres
 			return Progress{}, errors.New("comparison ID is being deleted")
 		}
 		p := existing.progress(m)
-		if p.Request != r {
+		if !p.Request.sameDefinition(r) {
 			return p, errors.New("comparison ID already used")
 		}
 		return p, nil
@@ -212,6 +212,7 @@ func (m *Manager) Start(r Request, factories ...execution.StoreFactory) (Progres
 		return Progress{}, errors.New("comparison storage is unavailable")
 	}
 	now := m.now()
+	r.Selection = r.Selection.clone()
 	rec := runRecord{Progress: Progress{Request: r, Status: StateRunning, ResultsProtocol: Protocol, StartedAt: now, UpdatedAt: now, ProgressAt: now}, Directory: resultDirectory(r.ID)}
 	w, err := m.openWriter(rec, true)
 	if err != nil {
@@ -263,7 +264,7 @@ func (m *Manager) Resume(id string, factory execution.StoreFactory) (Progress, e
 		return Progress{}, ErrBusy
 	}
 	rec := existing.rec
-	if existing.legacy || !rec.Resumable || rec.Unavailable || rec.Scope != "prefix" || !terminalState(rec.Status) {
+	if existing.legacy || !rec.Resumable || rec.Unavailable || !rec.isPrefix() || !terminalState(rec.Status) {
 		return Progress{}, ErrNotResumable
 	}
 	if factory == nil {
@@ -455,7 +456,7 @@ func (m *Manager) endAt(rec *runRecord, status string, at time.Time) {
 		at = m.now()
 	}
 	rec.Status, rec.EndedAt, rec.ExpiresAt = status, at, at.Add(m.retentionPeriod())
-	rec.Resumable = rec.Scope == "prefix" && !rec.Unavailable && status != StateCompleted
+	rec.Resumable = rec.isPrefix() && !rec.Unavailable && status != StateCompleted
 	rec.AutoResume, rec.UncleanResumes = false, 0
 }
 
@@ -684,6 +685,7 @@ func (m *Manager) List() ([]Progress, error) {
 // public is the Progress of a file-backed comparison.
 func (m *Manager) public(rec runRecord) Progress {
 	p := rec.Progress
+	p.Selection = p.Selection.clone()
 	p.ExpiresAt = time.Time{}
 	if terminalState(p.Status) && !p.EndedAt.IsZero() {
 		p.ExpiresAt = p.EndedAt.Add(m.retentionPeriod())
@@ -827,7 +829,7 @@ func (m *Manager) recover() (*pendingResume, error) {
 		if unclean {
 			ended = rec.UpdatedAt
 		}
-		if !tried && rec.Scope == "prefix" && !rec.Unavailable {
+		if !tried && rec.isPrefix() && !rec.Unavailable {
 			tried = true
 			detail := ""
 			if unclean && rec.UncleanResumes >= maxUncleanResumes {

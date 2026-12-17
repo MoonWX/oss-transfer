@@ -1,4 +1,542 @@
 export const tasksMessages: Record<string, { en: string; ja: string }> = {
+  "为 /buckets/ 下的桶配置 Filer Webhook，密钥填入 bearer_token。": {
+    en: "Use the Filer webhook for a bucket under /buckets/. Set bearer_token to the secret.",
+    ja: "/buckets/ 配下のバケットで Filer Webhook を使い、bearer_token にシークレットを設定します。",
+  },
+  "回调已绑定任务 #{id}。": {
+    en: "This callback belongs to task #{id}.",
+    ja: "このコールバックはタスク #{id} に登録済みです。",
+  },
+  事件来源: { en: "Event source", ja: "イベントソース" },
+  稍后接入: { en: "Connect later", ja: "後で設定" },
+  自动生成: { en: "Automatic", ja: "自動生成" },
+  请求体: { en: "Request body", ja: "リクエスト本文" },
+  请求头: { en: "Header", ja: "ヘッダー" },
+  密钥: { en: "Secret", ja: "シークレット" },
+  隐藏: { en: "Hide", ja: "隠す" },
+  显示完整内容: { en: "Show in full", ja: "すべて表示" },
+  复制密钥: { en: "Copy secret", ja: "シークレットをコピー" },
+  回调地址: { en: "Callback URL", ja: "コールバック URL" },
+  源桶通知设置: {
+    en: "Source notification settings",
+    ja: "転送元バケットの通知設定",
+  },
+  创建并开始同步: { en: "Create and start sync", ja: "作成して同期を開始" },
+  "旧地址未能撤销，24 小时后失效。": {
+    en: "Could not revoke the URL. It expires within 24 hours.",
+    ja: "URL を取り消せませんでした。24 時間以内に失効します。",
+  },
+  "已生成。未保存地址或密钥时，请重置。": {
+    en: "Already issued. Reset if you lost the URL or secret.",
+    ja: "発行済みです。URL やシークレットを紛失した場合は再発行してください。",
+  },
+  "请勿泄露密钥。未提交的地址 24 小时后失效。": {
+    en: "Keep the secret private. Unused URLs expire in 24 hours.",
+    ja: "シークレットは非公開にしてください。未登録の URL は 24 時間で失効します。",
+  },
+  "请勿泄露地址。未提交的地址 24 小时后失效。": {
+    en: "Keep the URL private. Unused URLs expire in 24 hours.",
+    ja: "URL は非公開にしてください。未登録の URL は 24 時間で失効します。",
+  },
+  输入或选择桶名: {
+    en: "Type or select a bucket",
+    ja: "バケット名を入力または選択",
+  },
+  刷新列表: { en: "Refresh list", ja: "一覧を更新" },
+  "无权列出存储桶，请输入桶名": {
+    en: "No permission to list buckets. Enter a bucket name.",
+    ja: "一覧を取得する権限がありません。バケット名を入力してください。",
+  },
+  "无法获取列表，请输入桶名": {
+    en: "Could not load buckets. Enter a bucket name.",
+    ja: "一覧を取得できません。バケット名を入力してください。",
+  },
+  "未列出存储桶，请输入桶名": {
+    en: "No buckets listed. Enter a bucket name.",
+    ja: "一覧は空です。バケット名を入力してください。",
+  },
+  移除回调: { en: "Remove callback", ja: "コールバックを解除" },
+  "移除回调？": { en: "Remove callback?", ja: "コールバックを解除しますか？" },
+  "已收到的事件会保留。": {
+    en: "Buffered events will be kept.",
+    ja: "受信済みのイベントは保持されます。",
+  },
+  "旧地址立即失效，请更新源桶通知。": {
+    en: "The old URL stops working immediately. Update the source bucket notification.",
+    ja: "旧 URL は直ちに失効します。転送元バケットの通知設定を更新してください。",
+  },
+  "旧地址和密钥立即失效，请更新源桶通知。": {
+    en: "The old URL and secret stop working immediately. Update the source bucket notification.",
+    ja: "旧 URL とシークレットは直ちに失効します。転送元バケットの通知設定を更新してください。",
+  },
+  "旧地址立即失效，暂存的事件将清空。": {
+    en: "This revokes the URL and clears its buffered events.",
+    ja: "以前の URL は直ちに失効し、一時保存したイベントは削除されます。",
+  },
+  "密钥仅显示一次，请妥善保管。": {
+    en: "This secret is shown only once. Keep it private.",
+    ja: "シークレットの表示は一度だけです。安全に保管してください。",
+  },
+  "在 EventBridge 设置 API 目标和请求头，保留完整事件。": {
+    en: "Use an EventBridge API destination with the header. Send the full event.",
+    ja: "EventBridge の API 送信先にヘッダーを設定し、イベント全体を送信します。",
+  },
+  "阿里云 OSS": { en: "Alibaba Cloud OSS", ja: "Alibaba Cloud OSS" },
+  "用事件总线或 SMQ 的 HTTP 订阅推送原始事件。": {
+    en: "Use EventBridge or an SMQ HTTP subscription to send the original event.",
+    ja: "EventBridge または SMQ の HTTP サブスクリプションで元のイベントを送信します。",
+  },
+  "火山引擎 TOS": { en: "Volcengine TOS", ja: "Volcengine TOS" },
+  "通过函数服务或 Kafka 消费端转发 TOS 原始事件。": {
+    en: "Forward the TOS event through a function or a Kafka consumer.",
+    ja: "関数または Kafka コンシューマーから TOS イベントを転送します。",
+  },
+  "腾讯云 COS": { en: "Tencent Cloud COS", ja: "Tencent Cloud COS" },
+  "用云函数转发 COS 事件。桶名需含 APPID。": {
+    en: "Forward COS events via SCF. Include the APPID in the bucket name.",
+    ja: "SCF で COS イベントを転送します。バケット名には APPID を含めます。",
+  },
+  "华为云 OBS": { en: "Huawei Cloud OBS", ja: "Huawei Cloud OBS" },
+  "通过 FunctionGraph 转发 OBS 或 SMN 消息。": {
+    en: "Forward OBS or SMN messages through FunctionGraph.",
+    ja: "FunctionGraph で OBS または SMN メッセージを転送します。",
+  },
+  "百度智能云 BOS": { en: "Baidu Cloud BOS", ja: "Baidu Cloud BOS" },
+  "在 BOS 配置实时事件通知，选择 HTTP 推送。": {
+    en: "Set up HTTP delivery for real-time BOS events.",
+    ja: "BOS のリアルタイムイベント通知で HTTP 配信を設定します。",
+  },
+  "金山云 KS3": { en: "Kingsoft Cloud KS3", ja: "Kingsoft Cloud KS3" },
+  "通过事件总线推送 KS3 原始事件。": {
+    en: "Send the original KS3 event through the event bus.",
+    ja: "イベントバスから元の KS3 イベントを送信します。",
+  },
+  "七牛云 Kodo": { en: "Qiniu Kodo", ja: "Qiniu Kodo" },
+  "在空间的事件通知中填写回调地址。": {
+    en: "Set the callback URL in the bucket notification settings.",
+    ja: "バケットのイベント通知にコールバック URL を設定します。",
+  },
+  "选用 Webhook，将密钥设为 Bearer 令牌。": {
+    en: "Choose Webhook and use the secret as a Bearer token.",
+    ja: "Webhook を選び、シークレットを Bearer トークンに設定します。",
+  },
+  "创建 HTTP 推送主题，再绑定桶通知。": {
+    en: "Create an HTTP push topic and bind a bucket notification.",
+    ja: "HTTP プッシュトピックを作成し、バケット通知を関連付けます。",
+  },
+  "S3 兼容通知": { en: "S3-compatible events", ja: "S3 互換通知" },
+  "转发 S3 Records，对象键保持 URL 编码。": {
+    en: "Forward S3 Records with URL-encoded keys.",
+    ja: "キーを URL エンコードしたまま S3 Records を転送します。",
+  },
+  "使用 Pub/Sub 推送订阅，保留消息封装。": {
+    en: "Use a Pub/Sub push subscription with message wrapping enabled.",
+    ja: "Pub/Sub のプッシュ配信でメッセージのラッピングを有効にします。",
+  },
+  "使用 Event Grid 事件架构。源连接需支持 S3 协议。": {
+    en: "Use the Event Grid schema. An S3-compatible source connection is required.",
+    ja: "Event Grid スキーマを使います。転送元には S3 互換接続が必要です。",
+  },
+  "用队列消费者转发每条 R2 事件的消息体。": {
+    en: "Forward each R2 message body from a queue consumer.",
+    ja: "キューのコンシューマーから R2 の各メッセージ本文を転送します。",
+  },
+  "在 B2 事件通知的 Webhook 中添加自定义请求头。": {
+    en: "Add the custom header to the B2 event webhook.",
+    ja: "B2 のイベント通知で Webhook にカスタムヘッダーを追加します。",
+  },
+  "用 OCI Functions 转发对象创建和更新事件。": {
+    en: "Use OCI Functions to forward object creation and update events.",
+    ja: "OCI Functions でオブジェクトの作成と更新を転送します。",
+  },
+  "通用 Webhook": { en: "Custom webhook", ja: "汎用 Webhook" },
+  "每次提交一个桶，填写原始对象键。": {
+    en: "Send literal object keys for one bucket per request.",
+    ja: "リクエストごとに 1 つのバケットと元のオブジェクトキーを送信します。",
+  },
+  未配置: { en: "Not configured", ja: "未設定" },
+  已收到事件: { en: "Events received", ja: "イベント受信済み" },
+  事件已过滤: { en: "Events filtered", ja: "対象外のイベントのみ" },
+  等待事件: { en: "Awaiting events", ja: "イベント待ち" },
+  待验证: { en: "Awaiting verification", ja: "検証待ち" },
+  "回调设置未确认，请刷新。": {
+    en: "Callback status unknown. Refresh to check.",
+    ja: "設定を確認できません。更新してください。",
+  },
+  "已停用回调，请移除源桶对应规则。": {
+    en: "Callback disabled. Remove the rule from the source bucket.",
+    ja: "コールバックを無効にしました。転送元バケットのルールを削除してください。",
+  },
+  "京东云 OSS": { en: "JD Cloud OSS", ja: "JD Cloud OSS" },
+  "通知规则 ID": { en: "Rule ID", ja: "通知ルール ID" },
+  重置地址: { en: "Rotate URL", ja: "URL を再発行" },
+  "限 1 至 128 位，以字母或数字开头，可含点、短横线和下划线。": {
+    en: "Use 1–128 characters. Start with a letter or digit. Periods, hyphens and underscores are allowed.",
+    ja: "1～128 文字の英数字で開始し、ピリオド、ハイフン、アンダースコアも使用できます。",
+  },
+  生成回调地址: { en: "Create callback URL", ja: "URL を発行" },
+  "地址仅显示一次，请妥善保管。": {
+    en: "This URL is shown only once. Keep it private.",
+    ja: "URL は一度だけ表示されます。安全に保管してください。",
+  },
+  其他接入方式: { en: "Other integrations", ja: "その他の連携方法" },
+  "重置回调地址？": {
+    en: "Rotate the callback URL?",
+    ja: "コールバック URL を再発行しますか？",
+  },
+  "停用回调？": {
+    en: "Disable the callback?",
+    ja: "コールバックを無効にしますか？",
+  },
+  "旧地址立即失效，请同步更新源桶通知规则。": {
+    en: "The old URL expires immediately. Update the notification rule on the source bucket.",
+    ja: "旧 URL はすぐに無効になります。転送元バケットの通知ルールを更新してください。",
+  },
+  "不再接收此回调的通知，已入队的事件会保留。": {
+    en: "New notifications to this URL will stop. Queued events are retained.",
+    ja: "この URL での通知の受信を停止します。受信済みのイベントは保持されます。",
+  },
+  京东云回调地址: {
+    en: "JD Cloud callback URL",
+    ja: "JD Cloud コールバック URL",
+  },
+  "当前为 HTTP，建议改用 HTTPS。": {
+    en: "This URL uses HTTP. Use HTTPS when possible.",
+    ja: "HTTP を使用中です。HTTPS を推奨します。",
+  },
+  "在源桶添加通知规则，选择对象创建事件。": {
+    en: "Add a notification rule for object creation on the source bucket.",
+    ja: "転送元バケットにオブジェクト作成の通知ルールを追加してください。",
+  },
+  事件类型: { en: "Event type", ja: "イベントタイプ" },
+  复制地址: { en: "Copy URL", ja: "URL をコピー" },
+  任务未创建: { en: "Task not created", ja: "タスクは作成されませんでした" },
+  "第 {n} 条筛选条件的通配符转义不完整。": {
+    en: "Filter {n} ends with an incomplete wildcard escape.",
+    ja: "条件 {n} のワイルドカードのエスケープが不完全です。",
+  },
+  "第 {n} 条筛选条件的正则表达式缺少右括号。": {
+    en: "Filter {n} is missing a closing parenthesis in the regular expression.",
+    ja: "条件 {n} の正規表現に閉じ括弧がありません。",
+  },
+  "第 {n} 条筛选条件的正则表达式无效。": {
+    en: "Filter {n} has an invalid regular expression.",
+    ja: "条件 {n} の正規表現が無効です。",
+  },
+  "测试文件清理失败，请检查目录权限。": {
+    en: "Could not remove the test file. Check directory permissions.",
+    ja: "テストファイルを削除できません。ディレクトリの権限を確認してください。",
+  },
+  "{node} 找不到测试文件。请检查各节点是否挂载了同一目录。": {
+    en: "{node} cannot find the test file. Check that all nodes mount the same directory.",
+    ja: "{node} でテストファイルが見つかりません。各ノードで同じディレクトリがマウントされているか確認してください。",
+  },
+  "{node} 无法读取测试文件。请检查挂载和读取权限。": {
+    en: "{node} cannot read the test file. Check the mount and read permissions.",
+    ja: "{node} でテストファイルを読み取れません。マウントと読み取り権限を確認してください。",
+  },
+  "目录校验失败，请检查挂载和读写权限。": {
+    en: "Directory check failed. Check the mount and permissions.",
+    ja: "ディレクトリを確認できません。マウントと読み書き権限を確認してください。",
+  },
+  "按源端当前版本复查 {n} 个失败对象。": {
+    en: "Check {n} failed objects against the current source versions.",
+    ja: "転送元の最新の状態で失敗した {n} 件を再確認します。",
+  },
+  "已安排复查 {n} 个失败对象。": {
+    en: "Queued {n} failed objects for a fresh check.",
+    ja: "失敗した {n} 件を再確認するように設定しました。",
+  },
+  "还有失败对象，可再次重试。": {
+    en: " Retry again for the remaining objects.",
+    ja: "残りのオブジェクトはもう一度再試行してください。",
+  },
+  "{n} 个对象仍未同步。": {
+    en: "{n} objects are still out of sync.",
+    ja: "{n} 件のオブジェクトが未同期です。",
+  },
+  源连接地址: { en: "Source endpoint", ja: "転送元のエンドポイント" },
+  目标连接地址: { en: "Destination endpoint", ja: "転送先のエンドポイント" },
+  每小时: { en: "Hourly", ja: "1 時間ごと" },
+  "明天 {time}": { en: "Tomorrow {time}", ja: "明日 {time}" },
+  "URL 和目标 Key": {
+    en: "URL and destination key",
+    ja: "URL と転送先キー",
+  },
+  "URL 清单": {
+    en: "URL list",
+    ja: "URL リスト",
+  },
+  "URL 清单 → 对象存储": {
+    en: "URL list → Object storage",
+    ja: "URL リスト → オブジェクトストレージ",
+  },
+  "URL 清单需包含 1 至 128 行，最多 64 KiB。": {
+    en: "Enter 1 to 128 URLs, up to 64 KiB in total.",
+    ja: "URL リストは 1～128 行、合計 64 KiB 以内で入力してください。",
+  },
+  "URL 清单（{n} 项）": {
+    en: "URL list ({n})",
+    ja: "URL リスト（{n} 件）",
+  },
+  "{n} 个对象等待重试。": {
+    en: "Objects awaiting retry: {n}.",
+    ja: "{n} 件のオブジェクトが再試行待ちです。",
+  },
+  一次性迁移: {
+    en: "Run once",
+    ja: "1 回のみ",
+  },
+  上次收到事件: {
+    en: "Last event",
+    ja: "最終イベント",
+  },
+  上次核对: {
+    en: "Last check",
+    ja: "最終確認",
+  },
+  下次补漏: {
+    en: "Next reconciliation",
+    ja: "次回の全件照合",
+  },
+  不早于: {
+    en: "On or after",
+    ja: "以降",
+  },
+  事件接入: {
+    en: "Connect events",
+    ja: "イベント連携",
+  },
+  仅大小不同时覆盖: {
+    en: "Overwrite if size differs",
+    ja: "サイズが異なる場合のみ上書き",
+  },
+  修改时间: {
+    en: "Modified",
+    ja: "更新日時",
+  },
+  修改时间不早于: {
+    en: "Modified on or after",
+    ja: "更新日時の下限（含む）",
+  },
+  "修改时间的起止条件各限一条。": {
+    en: "Use one start and one end time at most.",
+    ja: "開始日時と終了日時は 1 つずつ指定できます。",
+  },
+  前缀: {
+    en: "Prefix",
+    ja: "プレフィックス",
+  },
+  包含: {
+    en: "Include",
+    ja: "含める",
+  },
+  "变更核对失败，稍后重试。": {
+    en: "Change check failed. Retrying later.",
+    ja: "変更の確認に失敗しました。後で再試行します。",
+  },
+  同步中: {
+    en: "Syncing",
+    ja: "同期中",
+  },
+  "地址将随任务保存。请勿填写凭据或签名链接。": {
+    en: "URLs are saved with the task. Omit credentials and signed URLs.",
+    ja: "URL はタスクに保存されます。認証情報や署名付き URL は入力しないでください。",
+  },
+  复制任务: {
+    en: "Copy task",
+    ja: "タスクを複製",
+  },
+  "大小相同就跳过，内容改动可能漏传。": {
+    en: "Changes that keep the same size are skipped.",
+    ja: "サイズが同じ場合、内容が変わっても同期されません。",
+  },
+  对象存储: {
+    en: "Object storage",
+    ja: "オブジェクトストレージ",
+  },
+  对象筛选: {
+    en: "Object filters",
+    ja: "オブジェクトフィルター",
+  },
+  "将源桶的新增、更新通知转发到此任务。源端删除不影响目标。": {
+    en: "Forward create and update events from the source bucket. Source deletions leave the destination intact.",
+    ja: "転送元バケットの作成・更新イベントを転送してください。転送元の削除は反映されません。",
+  },
+  "将覆盖目标同名对象或文件。": {
+    en: "Existing objects or files with the same name will be replaced.",
+    ja: "転送先にある同名のオブジェクトやファイルを上書きします。",
+  },
+  "尚未收到事件。未接入时仅定期补漏。": {
+    en: "No events received yet. Until connected, only scheduled checks run.",
+    ja: "イベント未受信です。連携するまでは定期照合のみ実行します。",
+  },
+  待同步: {
+    en: "Sync pending",
+    ja: "同期待ち",
+  },
+  待处理: {
+    en: "Pending",
+    ja: "未処理",
+  },
+  "待处理 {n}": {
+    en: "Pending {n}",
+    ja: "未処理 {n} 件",
+  },
+  执行方式: {
+    en: "Run mode",
+    ja: "実行方法",
+  },
+  持续同步: {
+    en: "Continuous sync",
+    ja: "継続同期",
+  },
+  排除: {
+    en: "Exclude",
+    ja: "除外",
+  },
+  排除优先: {
+    en: "Exclusions take priority",
+    ja: "除外を優先",
+  },
+  "无法读取任务配置。": {
+    en: "Could not load task settings.",
+    ja: "タスク設定を読み込めません。",
+  },
+  早于: {
+    en: "Before",
+    ja: "より前",
+  },
+  "最多可设置 100 条对象规则。": {
+    en: "Use up to 100 object rules.",
+    ja: "オブジェクトのルールは 100 件まで設定できます。",
+  },
+  本地目录: {
+    en: "Local path",
+    ja: "ローカル",
+  },
+  "条件 {n} · 匹配内容": {
+    en: "Filter {n} · Pattern",
+    ja: "条件 {n} · パターン",
+  },
+  "条件 {n} · 匹配方式": {
+    en: "Filter {n} · Match type",
+    ja: "条件 {n} · 一致条件",
+  },
+  "条件 {n} · 范围": {
+    en: "Filter {n} · Scope",
+    ja: "条件 {n} · 対象",
+  },
+  正则表达式: {
+    en: "Regular expression",
+    ja: "正規表現",
+  },
+  "每 {n} 分钟": {
+    en: "Every {n} minutes",
+    ja: "{n} 分ごと",
+  },
+  "每 {n} 小时": {
+    en: "Every {n} hours",
+    ja: "{n} 時間ごと",
+  },
+  "每行一个公开 HTTP(S) 地址和目标 Key，用制表符分隔。最多 128 行、64 KiB。仅支持默认端口，源站须支持 HEAD 和 GET。":
+    {
+      en: "Enter one public HTTP(S) URL and destination key per line, separated by a tab. Limit 128 lines and 64 KiB. The server must support HEAD and GET on the default port.",
+      ja: "各行に公開 HTTP(S) URL と転送先キーをタブ区切りで入力します。上限は 128 行、64 KiB です。標準ポートで HEAD と GET に対応したサーバーが必要です。",
+    },
+  添加条件: {
+    en: "Add filter",
+    ja: "条件を追加",
+  },
+  清单格式: {
+    en: "List format",
+    ja: "リストの形式",
+  },
+  清单详情: {
+    en: "List details",
+    ja: "リストの詳細",
+  },
+  "源端删除不影响目标。未接入事件时仅定期补漏。": {
+    en: "Source deletions are ignored. Without events, only scheduled checks run.",
+    ja: "転送元の削除は反映されません。イベント未連携時は定期照合のみ実行します。",
+  },
+  "相对源前缀匹配。包含条件满足任一条即可，命中排除条件则跳过。修改时间须同时满足。":
+    {
+      en: "Match paths relative to the source prefix. Match any include rule, no exclude rules and all time bounds.",
+      ja: "転送元プレフィックスからの相対パスを照合します。いずれかの包含条件とすべての日時条件を満たし、除外条件に該当しないものが対象です。",
+    },
+  "移除条件 {n}": {
+    en: "Remove filter {n}",
+    ja: "条件 {n} を削除",
+  },
+  "第 {n} 条规则须为 1 至 1024 字节，不能包含空字符。": {
+    en: "Rule {n} must contain 1 to 1024 bytes without NUL.",
+    ja: "ルール {n} は NUL を含まない 1～1024 バイトで入力してください。",
+  },
+  "第 {n} 行的目标 Key 重复。": {
+    en: "Duplicate destination key on line {n}.",
+    ja: "{n} 行目の転送先キーが重複しています。",
+  },
+  "第 {n} 行需要公开 HTTP(S) 地址和目标 Key。": {
+    en: "Line {n} needs a public HTTP(S) URL and a destination key.",
+    ja: "{n} 行目に公開 HTTP(S) URL と転送先キーを入力してください。",
+  },
+  "第 {n} 项需要 URL 清单和目标桶。": {
+    en: "Item {n} requires a URL list and destination bucket.",
+    ja: "{n} 件目に URL リストと転送先バケットが必要です。",
+  },
+  立即补漏: { en: "Reconcile now", ja: "今すぐ再照合" },
+  "立即补漏？": { en: "Reconcile now?", ja: "今すぐ再照合しますか？" },
+  "按任务的筛选和覆盖规则同步。事件仍会接收。": {
+    en: "Sync uses this task’s filters and overwrite policy. Events will still be received.",
+    ja: "タスクのフィルターと上書き設定に従って同期します。イベント受信は継続します。",
+  },
+  "扫描源端和核对目标可能产生请求费用。": {
+    en: "Scanning the source and checking the destination may incur request charges.",
+    ja: "転送元の走査と転送先の確認でリクエスト料金が発生する場合があります。",
+  },
+  开始补漏: { en: "Start reconciliation", ja: "再照合を開始" },
+  "已安排补漏。": {
+    en: "Reconciliation scheduled.",
+    ja: "再照合を受け付けました。",
+  },
+  已安排补漏: { en: "Scheduled", ja: "再照合待ち" },
+  "补漏已在进行。": {
+    en: "Reconciliation is already in progress.",
+    ja: "再照合はすでに進行中です。",
+  },
+  等待变更: {
+    en: "Waiting for changes",
+    ja: "変更待ち",
+  },
+  补漏中: {
+    en: "Reconciling",
+    ja: "全件照合中",
+  },
+  补漏扫描: {
+    en: "Reconciliation",
+    ja: "全件照合",
+  },
+  覆盖规则: {
+    en: "Overwrite rules",
+    ja: "上書き条件",
+  },
+  "请填写第 {n} 条筛选条件。": {
+    en: "Complete filter {n}.",
+    ja: "条件 {n} を入力してください。",
+  },
+  通配符: {
+    en: "Wildcard",
+    ja: "ワイルドカード",
+  },
+  错误详情: {
+    en: "Error details",
+    ja: "エラーの詳細",
+  },
+  首次迁移: {
+    en: "Initial transfer",
+    ja: "初回転送",
+  },
   "重试运行中任务的失败项？": {
     en: "Retry failed objects of the running task?",
     ja: "実行中タスクの失敗項目を再試行しますか？",
@@ -84,19 +622,22 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "{bytes} read from the source",
     ja: "転送元から {bytes} を読み取り済み",
   },
-  "数据已全部被目标端接收，正在完成分片上传，或把文件同步到磁盘并发布": {
-    en: "The destination has received all data; the multipart upload is being completed, or the file is being synced and published",
-    ja: "転送先がすべてのデータを受信しました。マルチパートアップロードを完了しているか、ファイルをディスクに同期して公開しています",
+  "目标端已接收全部数据，正在完成分片上传或将文件同步到磁盘并发布。": {
+    en: "The destination has received all data. The multipart upload is finishing or the file is being synced to disk and published.",
+    ja: "転送先でデータをすべて受信しました。マルチパートアップロードの完了処理、またはファイルのディスクへの同期と公開を行っています。",
   },
-  "该执行节点版本较旧，进度按读取源端计算，写入目标端可能仍在进行": {
-    en: "This Agent is an older version; progress counts source reads, and writing to the destination may still be in progress",
-    ja: "この実行ノードは旧バージョンのため、進捗は転送元の読み取り量で計算されており、転送先への書き込みは継続中の可能性があります",
+  "进度按源端读取量计算，目标端可能尚未写完。": {
+    en: "Progress counts bytes read from the source. The destination may still be writing.",
+    ja: "進捗は転送元の読み取り量に基づきます。転送先への書き込みはまだ完了していない場合があります。",
   },
-  "已传输为目标端已确认的字节，加上各请求本次尝试已交给网络的字节；请求失败时，该次尝试的字节会撤回。":
-    {
-      en: "Transferred bytes are those the destination has confirmed, plus the bytes the current attempt of each request has handed to the network; a failed attempt's bytes are withdrawn.",
-      ja: "転送済みのバイト数は、転送先が確認したバイト数に、各リクエストの現在の試行がネットワークに渡したバイト数を加えた値です。失敗した試行のバイト数は差し引かれます。",
-    },
+  进度说明: {
+    en: "How progress is measured",
+    ja: "進捗の計算方法",
+  },
+  "已发送但目标端尚未确认的数据也计入进度。请求失败后会扣除本次发送量。": {
+    en: "Progress includes data sent but not yet confirmed by the destination. If a request fails, its bytes are deducted.",
+    ja: "送信済みで転送先がまだ確認していないデータも進捗に含まれます。リクエストが失敗すると、その送信分を差し引きます。",
+  },
   "发往目标端的速率（最近几秒的平均值），包含请求失败后重新发送的字节。": {
     en: "Rate of data sent to the destination, averaged over the last few seconds, including bytes sent again after a failed request.",
     ja: "転送先へ送信している速度（直近数秒の平均）です。失敗したリクエストの再送分を含みます。",
@@ -196,10 +737,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   所属任务: { en: "Task", ja: "対象タスク" },
   "任务 #{id}": { en: "Task #{id}", ja: "タスク #{id}" },
   重试失败项: { en: "Retry failed items", ja: "失敗した項目を再試行" },
-  "查看异常及重试结果，导出记录。": {
-    en: "Review exceptions and retry results, and export records.",
-    ja: "例外と再試行の結果を確認し、記録をエクスポートします。",
-  },
   重试节点: { en: "Retry node", ja: "再試行ノード" },
   重试未完成: { en: "Retry incomplete", ja: "再試行未完了" },
   重试结果: { en: "Retry result", ja: "再試行の結果" },
@@ -411,10 +948,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Enter a bucket name",
     ja: "バケット名を入力",
   },
-  "输入存储桶名称，或获取列表后选择。": {
-    en: "Enter a bucket name or fetch the list to select one.",
-    ja: "バケット名を入力するか、一覧から選択してください。",
-  },
   正在获取存储桶列表: {
     en: "Fetching buckets",
     ja: "バケット一覧を取得中",
@@ -570,11 +1103,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Some tasks may have been accepted. Check the task list before retrying to avoid duplicates.",
     ja: "一部のタスクは受理済みの可能性があります。重複を避けるため、再試行前にタスク一覧を確認してください。",
   },
-  "提交 {value1} 个任务，{value2}。{value3}任务自动执行，可在“迁移任务”中查看状态。":
-    {
-      en: "Submitted {value1} tasks; {value2}. {value3}Tasks start automatically. Check their status in Transfers.",
-      ja: "{value1}件のタスクを送信しました。{value2}。{value3}タスクは自動実行されます。転送タスク画面で状態を確認できます。",
-    },
   "已受理 {value1} 个": {
     en: "{value1} accepted",
     ja: "{value1}件受理",
@@ -663,11 +1191,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Add shared-storage agent",
     ja: "共有ストレージの実行ノードを追加",
   },
-  "多个节点必须访问同一共享存储中的同一份数据，挂载路径可以不同。预检检查可访问性，不验证是否属于同一共享卷。":
-    {
-      en: "All agents must access the same data on shared storage; mount paths may differ. Preflight checks access, not whether paths belong to the same volume.",
-      ja: "すべてのノードが共有ストレージ上の同じデータにアクセスする必要があります。マウントパスは異なっていても構いません。事前チェックではアクセス可否を確認しますが、同一ボリュームであることは検証しません。",
-    },
   "目标相对路径（可选）": {
     en: "Destination relative path (optional)",
     ja: "転送先の相対パス（任意）",
@@ -679,14 +1202,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   迁移源: {
     en: "Source",
     ja: "転送元",
-  },
-  执行节点上的文件或目录: {
-    en: "File or directory on an agent",
-    ja: "実行ノード上のファイルまたはディレクトリ",
-  },
-  待迁移的存储桶或对象: {
-    en: "Bucket or objects to transfer",
-    ja: "転送するバケットまたはオブジェクト",
   },
   迁移范围: {
     en: "Transfer scope",
@@ -724,14 +1239,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Destination",
     ja: "転送先",
   },
-  执行节点或共享存储上的目标目录: {
-    en: "Destination directory on an agent or shared storage",
-    ja: "実行ノードまたは共有ストレージ上の転送先ディレクトリ",
-  },
-  接收数据的存储桶: {
-    en: "Bucket receiving the data",
-    ja: "データを受け取るバケット",
-  },
   目标对象命名: {
     en: "Destination object naming",
     ja: "転送先オブジェクトの命名",
@@ -759,10 +1266,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   创建迁移: {
     en: "Create transfer",
     ja: "転送を作成",
-  },
-  "配置迁移源、目标、范围和执行方式。": {
-    en: "Configure the source, destination, scope, and agents.",
-    ja: "転送元、転送先、範囲、実行方法を設定します。",
   },
   查看迁移任务: {
     en: "View transfers",
@@ -846,14 +1349,27 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
       en: "Copies when the destination is missing, and overwrites when the size or MD5 ETag differs or the source was modified after the destination; skips the rest. Content is never read, and multipart-upload ETags are not compared.",
       ja: "転送先がない場合はコピーし、サイズまたは MD5 ETag が異なる場合、または転送元の更新日時が転送先より新しい場合は上書きします。それ以外はスキップします。内容は読み取らず、マルチパートアップロードの ETag は比較しません。",
     },
+  "大小不同、MD5 ETag 不同或源端较新时覆盖。分片对象参考上次同步记录。缺少指纹时可能漏掉同大小改写。":
+    {
+      en: "Overwrites when sizes or MD5 ETags differ or the source is newer. Multipart checks use the last sync record. Without fingerprints, same-size updates may be missed.",
+      ja: "サイズや MD5 ETag が異なるか、転送元の方が新しい場合に上書きします。マルチパートでは前回の同期記録も参照します。識別情報がない場合、同じサイズの変更を見逃すことがあります。",
+    },
   覆盖有变化的对象: {
     en: "Overwrite changed objects",
     ja: "変更されたオブジェクトを上書き",
   },
-  "跳过的对象有两种：目标端已存在的对象只按名称判断，未比较大小或内容，源端修改过的对象在目标端可能仍是旧版本，可用对象比对核对，或使用“覆盖有变化的对象”重新创建任务；扫描后在源端被删除的对象也计为跳过，它们在任务报告中的原因为 SOURCE_DELETED。":
+  "同名对象未比较大小或内容，目标端可能仍是旧版本。": {
+    en: "Objects with matching names were skipped without comparing size or content. The destination may have older versions.",
+    ja: "同名のオブジェクトはサイズや内容を比較せずにスキップしました。転送先に古いバージョンが残っている場合があります。",
+  },
+  跳过规则: {
+    en: "Skip rules",
+    ja: "スキップの条件",
+  },
+  "如需更新，请用“覆盖有变化的对象”重新创建任务。扫描后在源端删除的对象也会跳过，报告中标记为 SOURCE_DELETED。":
     {
-      en: "Skipped objects are of two kinds. Objects that already existed at the destination were matched by name only; their size and content were not compared, so objects changed at the source may still be old at the destination. Check them with object comparison, or create the task again with “Overwrite changed objects”. Objects deleted at the source after the scan are also counted as skipped; the task report lists them with reason SOURCE_DELETED.",
-      ja: "スキップしたオブジェクトには 2 種類あります。転送先に既に存在したオブジェクトは名前だけで判断しており、サイズや内容は比較していません。転送元で変更されたオブジェクトは、転送先で古いままの可能性があります。オブジェクト比較で確認するか、「変更されたオブジェクトを上書き」でタスクを作り直してください。スキャン後に転送元で削除されたオブジェクトもスキップとして数えられ、タスクレポートでは理由 SOURCE_DELETED として記録されます。",
+      en: "To update changed objects, create a new task with “Overwrite changed objects”. Objects deleted at the source after the scan are also skipped and marked SOURCE_DELETED in the report.",
+      ja: "更新するには「変更されたオブジェクトを上書き」でタスクを作り直してください。スキャン後に転送元で削除されたオブジェクトもスキップされ、レポートに SOURCE_DELETED と記録されます。",
     },
   跳过同名对象或文件: {
     en: "Skip existing objects or files",
@@ -879,40 +1395,147 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Off",
     ja: "オフ",
   },
-  "自动适合绝大多数场景：128 MiB 及以上的对象按字节范围并发下载并按顺序写入。仅当执行节点内存受限、存储限制大量并发 GET 请求，或技术支持建议时选择停用；创建后不可更改。":
+  "提交 {value1} 个任务，{value2}。{value3}{start}": {
+    en: "Submitted {value1}, {value2}. {value3}{start}",
+    ja: "送信 {value1} 件、{value2}。{value3}{start}",
+  },
+  "任务将自动执行。": {
+    en: "Accepted tasks start automatically.",
+    ja: "受理されたタスクは自動で開始します。",
+  },
+  检查执行节点和本地路径: {
+    en: "Check agents and local paths",
+    ja: "実行ノードとローカルパスを確認",
+  },
+  "草稿仅保存在当前标签页。重置将清空表单。": {
+    en: "Drafts are saved only in this tab. Reset clears the form.",
+    ja: "下書きはこのタブにのみ保存されます。リセットすると入力内容が消去されます。",
+  },
+  "仅在已绑定的节点上执行。": {
+    en: "Only the selected agent will run this task.",
+    ja: "選択したノードでのみ実行します。",
+  },
+  "优先使用固定节点。": {
+    en: "Prefer a fixed agent.",
+    ja: "特定のノードを優先します。",
+  },
+  "由可用节点分担任务。": {
+    en: "Distribute work across available agents.",
+    ja: "利用可能なノードで処理を分担します。",
+  },
+  分发方式说明: {
+    en: "Distribution details",
+    ja: "割り当て方式の説明",
+  },
+  分段下载说明: {
+    en: "Ranged download details",
+    ja: "分割ダウンロードの説明",
+  },
+  "创建后不可更改。": {
+    en: "Fixed when the task is created.",
+    ja: "作成後は変更できません。",
+  },
+  "自动模式并行下载 128 MiB 及以上的对象。内存或 GET 并发受限时可停用。": {
+    en: "Auto downloads objects of 128 MiB or more in parallel ranges. Turn it off if memory or concurrent GETs are limited.",
+    ja: "自動では 128 MiB 以上のオブジェクトを並列でダウンロードします。メモリや同時 GET 数に制限がある場合はオフにできます。",
+  },
+  "各节点须挂载同一目录，路径可以不同。": {
+    en: "All agents must mount the same directory. Mount paths may differ.",
+    ja: "すべてのノードで同じディレクトリをマウントしてください。パスは異なっていても構いません。",
+  },
+  "下载目标必须可写，跳过校验仍会检查写入权限。": {
+    en: "The destination must be writable. Skipping this check still leaves the write check in place.",
+    ja: "ダウンロード先には書き込み権限が必要です。検証を省略しても書き込み権限は確認します。",
+  },
+  "只读源目录会自动抽样比对，通常无需跳过。": {
+    en: "Read-only sources use file sampling, so you usually don’t need to skip this check.",
+    ja: "読み取り専用の転送元は自動でサンプルを比較するため、通常は検証を省略する必要はありません。",
+  },
+  共享目录校验方式: {
+    en: "How the shared directory is checked",
+    ja: "共有ディレクトリの検証方法",
+  },
+  "各节点依次写入测试文件，由所有节点读取后删除。": {
+    en: "Each agent takes a turn writing a test file. All agents read it before it is removed.",
+    ja: "各ノードが順番にテストファイルを書き込み、全ノードが読み取った後に削除します。",
+  },
+  "一个节点写入测试文件，所有节点读取后删除。若各节点都因只读、无写入权限或空间不足而无法写入，改为抽查最多 16 个文件的大小及首尾各 64 KiB。内容相同的不同副本也可能通过。":
     {
-      en: "Auto is right for almost everyone: objects of 128 MiB or more are downloaded as concurrent byte ranges and written in order. Choose Off only for memory-constrained agents, storage that throttles many concurrent GET requests, or when support asks. This cannot be changed after creation.",
-      ja: "ほとんどの場合は「自動」が適しています。128 MiB 以上のオブジェクトはバイト範囲ごとに並行ダウンロードし、順番に書き込みます。実行ノードのメモリが少ない場合、多数の同時 GET リクエストを制限するストレージの場合、またはサポートから指示があった場合のみ「オフ」を選択してください。作成後は変更できません。",
+      en: "One agent writes a test file. All agents read it before it is removed. If every write fails due to read-only storage, permissions or lack of space, the check compares the size and first and last 64 KiB of up to 16 files. Separate copies with identical content can also pass.",
+      ja: "1 台のノードがテストファイルを書き込み、全ノードが読み取った後に削除します。全ノードで読み取り専用、権限不足、容量不足のいずれかで書き込めない場合、最大 16 ファイルのサイズと先頭・末尾各 64 KiB を比較します。内容が同じ別のコピーでも検証に合格することがあります。",
+    },
+  "已跳过共享目录校验。": {
+    en: "Shared directory check skipped.",
+    ja: "共有ディレクトリの検証を省略しました。",
+  },
+  "已跳过新节点的共享目录校验。": {
+    en: "Shared directory check skipped for new agents.",
+    ja: "新しいノードの共有ディレクトリの検証を省略しました。",
+  },
+  "若挂载的目录不同，下载文件会分散到各节点。即使任务显示成功，文件也可能不全。":
+    {
+      en: "If agents mount different directories, downloads are split across agents. Files may be missing even if the task reports success.",
+      ja: "マウント先が異なると、ダウンロードしたファイルが各ノードに分散します。タスクが成功してもファイルがそろわない場合があります。",
+    },
+  "若挂载的目录不同，即使任务显示成功，也可能漏传文件或上传错误的副本。": {
+    en: "If agents mount different directories, files may be missing or uploaded from the wrong copy even if the task reports success.",
+    ja: "マウント先が異なると、タスクが成功してもファイルが抜けたり、誤ったコピーがアップロードされたりする場合があります。",
+  },
+  "每个节点只检查自己目录中的同名文件。": {
+    en: "Each agent checks for existing files only in its own directory.",
+    ja: "各ノードは自分のディレクトリ内でのみ同名ファイルを確認します。",
+  },
+  "新节点接管失联节点的任务时也会跳过校验。": {
+    en: "New agents also skip the check when taking over from an offline agent.",
+    ja: "新しいノードがオフラインのノードから処理を引き継ぐ際も検証を省略します。",
+  },
+  "其他节点在运行期间仍会校验共享目录。": {
+    en: "Other agents still check the shared directory during transfer.",
+    ja: "他のノードは実行中も共有ディレクトリを検証します。",
+  },
+  "节点失联后，自动接管时也会跳过校验。后续新增节点默认校验。": {
+    en: "Automatic takeover also skips the check. Agents added later are checked by default.",
+    ja: "自動引き継ぎ時も検証を省略します。後から追加するノードは既定で検証します。",
+  },
+  共享目录未校验: {
+    en: "Shared directory not checked",
+    ja: "共有ディレクトリは未検証",
+  },
+  "新节点仍会与在线节点校验共享目录。": {
+    en: "New agents are still checked against the online members.",
+    ja: "新しいノードはオンラインの既存ノードと共有ディレクトリを照合します。",
+  },
+  "上次提交跳过了共享目录校验，可能已受理。请先核对任务列表。原样重试时需再次勾选跳过，才能沿用原请求 ID。":
+    {
+      en: "The last submission skipped the shared directory check and may have been accepted. Check the task list first. To reuse the request ID, retry with the same settings and select Skip again.",
+      ja: "前回は共有ディレクトリの検証を省略し、すでに受理された可能性があります。まずタスク一覧を確認してください。同じリクエスト ID で再試行するには、設定を変えずに再度「検証を省略」を選択してください。",
+    },
+  "从 startKey 之后重新扫描指定范围，不从断点继续。已有对象按冲突策略处理。workerNode 留空时自动分配。":
+    {
+      en: "Each range is rescanned after startKey. Checkpoints are ignored. Existing objects follow the conflict policy. Leave workerNode blank for automatic assignment.",
+      ja: "startKey の直後から指定範囲を再スキャンします。チェックポイントは使いません。既存オブジェクトには競合ポリシーを適用します。workerNode が空の場合は自動で割り当てます。",
+    },
+  "第 {rows} 项的 marker 将被忽略，扫描从 startKey 之后重新开始。": {
+    en: "Rows {rows} ignore marker and restart the scan after startKey.",
+    ja: "{rows} 件目の marker は無視され、startKey の直後から再スキャンします。",
+  },
+  "每行一个任务，格式为“源连接/源桶,目标连接/目标桶,修改时间晚于,是否覆盖,分发模式”。后三项可留空。前缀、修改时间上限、目标命名和限速请用 JSON。":
+    {
+      en: "One task per line in the format “source connection/bucket,destination connection/bucket,modified after,overwrite,distribution”. The last three fields are optional. Use JSON for prefixes, end dates, key mapping or rate limits.",
+      ja: "1 行に 1 タスクを「転送元接続/バケット,転送先接続/バケット,更新日時の下限,上書き,分散方式」の形式で入力します。末尾 3 項目は省略できます。プレフィックス、更新日時の上限、キーの変換、速度制限には JSON を使用してください。",
+    },
+  "第 {rows} 项跳过了共享目录校验，自动接管时也不校验。若节点挂载不同目录，可能漏传、上传错误的副本或将下载文件分散到各节点，任务仍可能显示成功。后续新增节点默认校验。":
+    {
+      en: "Rows {rows} skip the shared directory check, including during automatic takeover. With different mounts, uploads may miss files or use the wrong copy, and downloads may be split across agents even if the task reports success. Agents added later are checked by default.",
+      ja: "{rows} 件目は自動引き継ぎ時も含めて共有ディレクトリの検証を省略します。マウント先が異なると、タスクが成功してもファイルの転送漏れ、誤ったコピーのアップロード、ダウンロード先の分散が起こり得ます。後から追加するノードは既定で検証します。",
     },
   "跳过共享目录校验（不推荐）": {
     en: "Skip the shared directory check (not recommended)",
     ja: "共有ディレクトリの検証を省略（非推奨）",
   },
-  "已跳过共享目录校验：系统不会验证各节点看到的是同一份存储。若实际不是，可能漏传文件或从错误的副本上传，任务仍会显示成功。":
-    {
-      en: "Shared directory check skipped: nothing verifies that the nodes see the same storage. If they do not, files can be missed or uploaded from the wrong copy while the task still shows success.",
-      ja: "共有ディレクトリの検証を省略しました。各ノードが同じストレージを参照しているかは確認されません。同じでない場合、ファイルの漏れや誤ったコピーからのアップロードが起きても、タスクは成功と表示されます。",
-    },
   "跳过共享目录校验？": {
     en: "Skip the shared directory check?",
     ja: "共有ディレクトリの検証を省略しますか？",
-  },
-  "跳过后，系统不再验证各执行节点看到的是同一份存储。如果它们实际挂载的不是同一份存储：":
-    {
-      en: "If you skip it, nothing verifies that the execution nodes see the same storage. If they do not actually mount the same storage:",
-      ja: "省略すると、各実行ノードが同じストレージを参照しているかは確認されません。実際に同じストレージをマウントしていない場合：",
-    },
-  "不同节点会从不同的数据中读取对象；": {
-    en: "different nodes read objects from different data;",
-    ja: "ノードごとに異なるデータからオブジェクトを読み取ります。",
-  },
-  "部分文件可能漏传，或从错误的副本上传；": {
-    en: "some files can be missed or uploaded from the wrong copy;",
-    ja: "一部のファイルが漏れたり、誤ったコピーからアップロードされたりします。",
-  },
-  "任务报告可能显示成功，而目标端实际不完整或不一致；": {
-    en: "the task report can show success while the destination is incomplete or inconsistent;",
-    ja: "タスクレポートが成功を示していても、転送先が不完全または不整合になることがあります。",
   },
   我已确认所有执行节点挂载的是同一份存储: {
     en: "I have confirmed that every execution node mounts the same storage",
@@ -934,38 +1557,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Shared directory check",
     ja: "共有ディレクトリの検証",
   },
-  "仅在确定所有节点挂载同一份存储、但校验无法通过时使用。下载目标必须可写，预检会通过一个节点写入测试文件、由所有节点读取来校验。":
-    {
-      en: "Use this only when you are certain that every node mounts the same storage but the check cannot pass. A download destination must be writable: the precheck writes a test file through one node and reads it through every node.",
-      ja: "すべてのノードが同じストレージをマウントしていると確実で、検証が通らない場合にのみ使用してください。ダウンロード先は書き込み可能である必要があり、事前チェックは 1 つのノードでテストファイルを書き込み、すべてのノードで読み取って検証します。",
-    },
-  "仅在确定所有节点挂载同一份存储、但校验无法通过时使用。所有节点都无法写入测试文件（无写入权限、只读或存储已满）的上传源通常无需跳过：预检会改为抽样比对最多 16 个文件的大小及首尾各 64 KiB，这弱于测试文件校验，内容相同的不同副本也能通过。":
-    {
-      en: "Use this only when you are certain that every node mounts the same storage but the check cannot pass. An upload source that no node can write (no write permission, read-only or full storage) usually does not need it: the precheck then compares up to 16 sampled files by size and their first and last 64 KiB. That is weaker than the test file, and separate copies holding identical files also pass.",
-      ja: "すべてのノードが同じストレージをマウントしていると確実で、検証が通らない場合にのみ使用してください。どのノードもテストファイルを書き込めない（書き込み権限なし、読み取り専用、容量不足）アップロード元では通常は不要です。事前チェックは最大 16 個の抽出ファイルのサイズと先頭・末尾 64 KiB を比較します。テストファイルによる検証より弱く、同じファイルを持つ別のコピーでも一致します。",
-    },
-  "已跳过共享目录校验：系统不会验证各节点写入的是同一份存储。若实际不是，下载的文件会分散在各节点各自的目录中，没有一个目录完整，任务仍会显示成功。":
-    {
-      en: "Shared directory check skipped: nothing verifies that the nodes write to the same storage. If they do not, the downloaded files are split across each node's own directory, none of them complete, while the task still shows success.",
-      ja: "共有ディレクトリの検証を省略しました。各ノードが同じストレージに書き込んでいるかは確認されません。同じでない場合、ダウンロードしたファイルは各ノードのディレクトリに分散してどれも完全になりませんが、タスクは成功と表示されます。",
-    },
-  "下载的文件会分散写入各节点各自的目录，没有一个目录包含完整的数据；": {
-    en: "downloaded files are split across each node's own directory, and none of them holds the complete data;",
-    ja: "ダウンロードしたファイルは各ノードのディレクトリに分散し、どのディレクトリにも完全なデータがそろいません。",
-  },
-  "冲突检查（跳过或覆盖已存在的文件）只会检查各节点自己的目录；": {
-    en: "the conflict policy (skipping or overwriting existing files) only sees each node's own directory;",
-    ja: "競合の確認（既存ファイルのスキップや上書き）は各ノード自身のディレクトリしか見ません。",
-  },
-  "任务报告可能显示成功，而本地目标实际不完整；": {
-    en: "the task report can show success while the local destination is incomplete;",
-    ja: "タスクレポートが成功を示していても、ローカルの転送先は不完全なことがあります。",
-  },
-  "所有节点都无法写入测试文件的上传源通常无需跳过：预检会自动改为抽样比对文件的大小及首尾各 64 KiB。":
-    {
-      en: "An upload source that no node can write usually does not need this: the precheck then automatically compares sampled files by size and their first and last 64 KiB.",
-      ja: "どのノードもテストファイルを書き込めないアップロード元では通常は不要です。事前チェックが自動的に、抽出したファイルのサイズと先頭・末尾 64 KiB の比較に切り替わります。",
-    },
   "路径预检通过，共享目录未校验": {
     en: "Paths passed the precheck; the shared directory was not checked",
     ja: "パスの事前チェックに成功しました。共有ディレクトリは検証していません",
@@ -982,99 +1573,27 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Write not checked",
     ja: "書き込み未確認",
   },
-  "第 {rows} 项跳过了共享目录校验：系统不会验证这些任务的各执行节点挂载的是同一份存储。若实际不是，上传可能漏传文件或从错误的副本读取，下载的文件会分散在各节点各自的目录中，任务仍会显示成功；自动接管和之后添加的节点也不做校验。":
-    {
-      en: "Rows {rows} skip the shared directory check: nothing verifies that their execution nodes mount the same storage. If they do not, an upload can miss files or read them from the wrong copy, and a download leaves the files split across each node's own directory, while the task still shows success; automatic takeover and nodes added later are not checked either.",
-      ja: "{rows} 件目は共有ディレクトリの検証を省略します。各実行ノードが同じストレージをマウントしているかは確認されません。同じでない場合、アップロードではファイルの漏れや誤ったコピーからの読み取りが起き、ダウンロードではファイルが各ノードのディレクトリに分散しますが、タスクは成功と表示されます。自動引き継ぎや後から追加したノードも検証されません。",
-    },
   "skipSharedCheck：设为 true 跳过多节点共享目录校验，须同时设置 skipSharedCheckAcknowledged:true，表示已确认所有执行节点挂载的是同一份存储；后果同“配置迁移”中的“跳过共享目录校验（不推荐）”。":
     {
       en: "skipSharedCheck: true skips the multi-node shared directory check and requires skipSharedCheckAcknowledged:true, confirming that every execution node mounts the same storage; the consequences are those of “Skip the shared directory check (not recommended)” under “Configure transfer”.",
       ja: "skipSharedCheck: true にすると複数ノードの共有ディレクトリ検証を省略します。すべての実行ノードが同じストレージをマウントしていることの確認として skipSharedCheckAcknowledged:true も必要です。影響は「転送を設定」の「共有ディレクトリの検証を省略（非推奨）」と同じです。",
     },
-  "上次提交时选择了跳过共享目录校验，该提交可能已被受理。重试前请先在“迁移任务”中核对；如需按原样重试，请重新勾选“跳过共享目录校验（不推荐）”，以便沿用原请求标识。":
-    {
-      en: "The last submission skipped the shared directory check and may already have been accepted. Check “Transfers” before retrying; to retry it unchanged, select “Skip the shared directory check (not recommended)” again so that the original request ID is reused.",
-      ja: "前回の送信では共有ディレクトリの検証を省略しており、すでに受け付けられている可能性があります。再試行する前に「転送タスク」で確認してください。同じ内容で再試行する場合は、元のリクエスト ID を再利用できるよう「共有ディレクトリの検証を省略（非推奨）」をもう一度選択してください。",
-    },
   我已确认新节点挂载的是同一份存储: {
     en: "I have confirmed that the new nodes mount the same storage",
     ja: "新しいノードが同じストレージをマウントしていることを確認しました",
-  },
-  "节点失联后的自动接管也不做校验，可能写入另一个目录。": {
-    en: "automatic takeover of a lost node is not checked either, so files may be written into a different directory.",
-    ja: "失われたノードの自動引き継ぎも検証されないため、別のディレクトリに書き込まれる可能性があります。",
-  },
-  "节点失联后的自动接管也不做校验，可能在另一个目录上继续执行。": {
-    en: "automatic takeover of a lost node is not checked either, so work may continue against a different directory.",
-    ja: "失われたノードの自動引き継ぎも検証されないため、別のディレクトリで処理が続く可能性があります。",
-  },
-  "新节点接管失联节点的工作时也不做校验，可能写入另一个目录。": {
-    en: "when a new node takes over a lost node's work, that is not checked either, so files may be written into a different directory.",
-    ja: "新しいノードが失われたノードの処理を引き継ぐ場合も検証されないため、別のディレクトリに書き込まれる可能性があります。",
-  },
-  "新节点接管失联节点的工作时也不做校验，可能在另一个目录上继续执行。": {
-    en: "when a new node takes over a lost node's work, that is not checked either, so work may continue against a different directory.",
-    ja: "新しいノードが失われたノードの処理を引き継ぐ場合も検証されないため、別のディレクトリで処理が続く可能性があります。",
-  },
-  "任务的其他节点不受影响，运行期间仍会校验共享目录。": {
-    en: "The task's other nodes are not affected: their shared directory is still checked while the task runs.",
-    ja: "タスクの他のノードには影響せず、実行中も共有ディレクトリの検証が続きます。",
-  },
-  "之后添加节点时仍会校验共享目录，除非届时再次确认跳过。": {
-    en: "Nodes added later are still checked, unless you confirm skipping the check again when adding them.",
-    ja: "後からノードを追加するときは、その時点で改めて省略を確認しない限り、共有ディレクトリを検証します。",
   },
   "跳过新节点的共享目录校验？": {
     en: "Skip the shared directory check for the new nodes?",
     ja: "新しいノードの共有ディレクトリの検証を省略しますか？",
   },
-  "跳过后，系统不再验证新节点与任务的其他节点看到的是同一份存储。如果新节点实际挂载的不是同一份存储：":
-    {
-      en: "If you skip it, nothing verifies that the new nodes see the same storage as the task's other nodes. If a new node does not actually mount the same storage:",
-      ja: "省略すると、新しいノードがタスクの他のノードと同じストレージを参照しているかは確認されません。新しいノードが実際に同じストレージをマウントしていない場合：",
-    },
-  "新节点会从与其他节点不同的数据中读取对象；": {
-    en: "it reads objects from different data than the other nodes;",
-    ja: "新しいノードは他のノードと異なるデータからオブジェクトを読み取ります。",
-  },
-  "新节点下载的文件会写入其他节点看不到的目录，没有一个目录包含完整的数据；": {
-    en: "the files it downloads go into a directory the other nodes do not see, and no directory holds the complete data;",
-    ja: "新しいノードがダウンロードしたファイルは他のノードから見えないディレクトリに書き込まれ、どのディレクトリにも完全なデータがそろいません。",
-  },
   "跳过新节点的共享目录校验（不推荐）": {
     en: "Skip the shared directory check for the new nodes (not recommended)",
     ja: "新しいノードの共有ディレクトリの検証を省略（非推奨）",
   },
-  "仅在确定新节点挂载同一份存储、但校验无法通过时使用。跳过后，预检仍会检查新节点能否写入下载目标。":
-    {
-      en: "Use this only when you are certain that the new nodes mount the same storage but the check cannot pass. Even then, the precheck checks that each new node can write to the download destination.",
-      ja: "新しいノードが同じストレージをマウントしていると確実で、検証が通らない場合にのみ使用してください。省略しても、事前チェックは新しいノードがダウンロード先に書き込めるかを確認します。",
-    },
-  "仅在确定新节点挂载同一份存储、但校验无法通过时使用。所有节点都无法写入测试文件（无写入权限、只读或存储已满）的上传源通常无需跳过：预检会改为抽样比对最多 16 个文件的大小及首尾各 64 KiB。":
-    {
-      en: "Use this only when you are certain that the new nodes mount the same storage but the check cannot pass. An upload source that no node can write (no write permission, read-only or full storage) usually does not need it: the precheck then compares up to 16 sampled files by size and their first and last 64 KiB.",
-      ja: "新しいノードが同じストレージをマウントしていると確実で、検証が通らない場合にのみ使用してください。どのノードもテストファイルを書き込めない（書き込み権限なし、読み取り専用、容量不足）アップロード元では通常は不要です。事前チェックは最大 16 個の抽出ファイルのサイズと先頭・末尾 64 KiB を比較します。",
-    },
-  "已跳过新节点的共享目录校验：系统不会验证新节点写入的是同一份存储。若实际不是，新节点下载的文件会写入其他节点看不到的目录，任务仍会显示成功。":
-    {
-      en: "Shared directory check skipped for the new nodes: nothing verifies that they write to the same storage. If they do not, the files they download go into a directory the other nodes do not see, while the task still shows success.",
-      ja: "新しいノードの共有ディレクトリの検証を省略しました。新しいノードが同じストレージに書き込んでいるかは確認されません。同じでない場合、新しいノードがダウンロードしたファイルは他のノードから見えないディレクトリに書き込まれますが、タスクは成功と表示されます。",
-    },
-  "已跳过新节点的共享目录校验：系统不会验证新节点看到的是同一份存储。若实际不是，可能漏传文件或从错误的副本上传，任务仍会显示成功。":
-    {
-      en: "Shared directory check skipped for the new nodes: nothing verifies that they see the same storage. If they do not, files can be missed or uploaded from the wrong copy while the task still shows success.",
-      ja: "新しいノードの共有ディレクトリの検証を省略しました。新しいノードが同じストレージを参照しているかは確認されません。同じでない場合、ファイルの漏れや誤ったコピーからのアップロードが起きても、タスクは成功と表示されます。",
-    },
   "本次添加的节点同样不校验共享目录。": {
     en: "The nodes added now are not checked either.",
     ja: "今回追加するノードも共有ディレクトリを検証しません。",
   },
-  "本次添加的节点仍会校验共享目录：预检会验证它们与可连接的现有节点看到的是同一份存储。":
-    {
-      en: "The nodes added now are still checked: the precheck verifies that they see the same storage as the reachable current nodes.",
-      ja: "今回追加するノードは共有ディレクトリを検証します。事前チェックで、接続できる既存ノードと同じストレージを参照していることを確認します。",
-    },
   "已跳过共享目录校验，未验证新节点挂载的是同一份存储": {
     en: "Shared directory check skipped; the new nodes were not verified to mount the same storage",
     ja: "共有ディレクトリの検証を省略しました。新しいノードが同じストレージをマウントしているかは確認していません",
@@ -1082,10 +1601,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   "此任务跳过了共享目录校验；本次添加的节点已通过校验": {
     en: "This task skipped the shared directory check; the nodes added now passed it",
     ja: "このタスクは共有ディレクトリの検証を省略していますが、今回追加するノードは検証に合格しました",
-  },
-  "未校验共享目录（已跳过校验）": {
-    en: "Shared directory not checked (check skipped)",
-    ja: "共有ディレクトリは未検証（検証を省略）",
   },
   "写入检查目录：{directory}": {
     en: "Write check directory: {directory}",
@@ -1103,20 +1618,27 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "To give up this join, select “Cancel joining”.",
     ja: "この参加をやめる場合は「参加を取り消す」を選択してください。",
   },
-  "第 {rows} 项跳过了共享目录校验：系统不会验证这些任务的各执行节点挂载的是同一份存储。若实际不是，上传可能漏传文件或从错误的副本读取，下载的文件会分散在各节点各自的目录中，任务仍会显示成功；自动接管也不做校验。之后添加节点时仍会校验共享目录，除非届时再次确认跳过。":
+  "若挂载不同，即使任务成功，也可能漏传文件或上传错误的副本。": {
+    en: "If nodes mount different storage, a successful upload can still miss files or use the wrong copies.",
+    ja: "各ノードのマウント先が異なると、タスクが成功してもファイルの転送漏れや誤ったコピーのアップロードが起こることがあります。",
+  },
+  "若挂载不同，下载的文件可能分散到多个目录。即使任务成功，单个目录也可能缺少文件。":
     {
-      en: "Rows {rows} skip the shared directory check: nothing verifies that their execution nodes mount the same storage. If they do not, an upload can miss files or read them from the wrong copy, and a download leaves the files split across each node's own directory, while the task still shows success; automatic takeover is not checked either. Nodes added later are still checked, unless you confirm skipping the check again when adding them.",
-      ja: "{rows} 件目は共有ディレクトリの検証を省略します。各実行ノードが同じストレージをマウントしているかは確認されません。同じでない場合、アップロードではファイルの漏れや誤ったコピーからの読み取りが起き、ダウンロードではファイルが各ノードのディレクトリに分散しますが、タスクは成功と表示されます。自動引き継ぎも検証されません。後からノードを追加するときは、その時点で改めて省略を確認しない限り検証します。",
+      en: "Different mounts can split downloads across directories. Even if the task succeeds, files may be missing from each directory.",
+      ja: "各ノードのマウント先が異なると、ダウンロード先が分散し、タスクが成功しても各ディレクトリにすべてのファイルが揃わない場合があります。",
     },
-  "创建任务或添加节点时，操作者确认跳过了共享目录校验，未验证相关执行节点挂载的是同一份存储。若实际不是同一份存储，不同节点会读取到不同的数据，部分文件可能漏传或从错误的副本上传；即使任务显示成功，目标端也可能不完整或不一致。由这些节点接管失联节点的工作时也不做校验，可能在另一个目录上继续执行；之后添加节点时仍会校验共享目录，除非届时再次确认跳过。":
+  校验范围: {
+    en: "Which nodes are checked",
+    ja: "確認対象のノード",
+  },
+  "每个节点只在自己的目录检查同名文件。": {
+    en: "Each node checks for existing files only in its own directory.",
+    ja: "各ノードは自分のディレクトリでのみ同名ファイルを確認します。",
+  },
+  "新增节点默认会预检。创建时跳过校验，所有节点在运行和接管时都不再校验。仅在添加节点时跳过，则只影响本次新增节点。":
     {
-      en: "When the task was created or nodes were added, the operator confirmed skipping the shared directory check, so nothing verified that those execution nodes mount the same storage. If they do not, different nodes read different data and some files can be missed or uploaded from the wrong copy; the destination can be incomplete or inconsistent even when the task shows success. Takeover of a lost node's work by those nodes is not checked either and may resume against a different directory; nodes added later are still checked, unless you confirm skipping the check again when adding them.",
-      ja: "タスクの作成時またはノードの追加時に、操作者が共有ディレクトリの検証の省略を確認したため、それらの実行ノードが同じストレージをマウントしているかは確認されていません。同じでない場合、ノードごとに異なるデータを読み取り、一部のファイルが漏れたり誤ったコピーからアップロードされたりします。タスクが成功と表示されていても、転送先が不完全または不整合になることがあります。それらのノードが失われたノードの処理を引き継ぐ場合も検証されず、別のディレクトリで再開されることがあります。後からノードを追加するときは、その時点で改めて省略を確認しない限り検証します。",
-    },
-  "创建任务或添加节点时，操作者确认跳过了共享目录校验，未验证相关执行节点挂载的是同一份存储。若实际不是同一份存储，下载的文件会分散写入各节点各自的目录，没有一个目录包含完整的数据，冲突检查也只检查各节点自己的目录；即使任务显示成功，本地目标也可能不完整。由这些节点接管失联节点的工作时也不做校验，可能写入另一个目录；之后添加节点时仍会校验共享目录，除非届时再次确认跳过。":
-    {
-      en: "When the task was created or nodes were added, the operator confirmed skipping the shared directory check, so nothing verified that those execution nodes mount the same storage. If they do not, the downloaded files are split across each node's own directory, none of which holds the complete data, and the conflict policy only sees each node's own directory; the local destination can be incomplete even when the task shows success. Takeover of a lost node's work by those nodes is not checked either and may write into a different directory; nodes added later are still checked, unless you confirm skipping the check again when adding them.",
-      ja: "タスクの作成時またはノードの追加時に、操作者が共有ディレクトリの検証の省略を確認したため、それらの実行ノードが同じストレージをマウントしているかは確認されていません。同じでない場合、ダウンロードしたファイルは各ノードのディレクトリに分散し、どのディレクトリにも完全なデータがそろわず、競合の確認も各ノード自身のディレクトリしか見ません。タスクが成功と表示されていても、ローカルの転送先が不完全なことがあります。それらのノードが失われたノードの処理を引き継ぐ場合も検証されず、別のディレクトリに書き込む可能性があります。後からノードを追加するときは、その時点で改めて省略を確認しない限り検証します。",
+      en: "New nodes are checked by default during preflight. During transfers and takeovers, skipping the check at task creation applies to every node. Skipping it when adding nodes applies only to those nodes.",
+      ja: "新しいノードは既定で事前チェックを受けます。転送時や引き継ぎ時は、タスク作成時に確認をスキップした場合は全ノードが対象外となり、ノード追加時にスキップした場合はそのときに追加したノードだけが対象外となります。",
     },
   "请先升级执行节点 {node}，才能运行已跳过共享目录校验的任务": {
     en: "Upgrade Agent {node} to run a task whose shared directory check was skipped",
@@ -1146,14 +1668,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Distribution mode",
     ja: "ノード配分方式",
   },
-  "当前仅绑定一个节点，任务将在该节点执行。": {
-    en: "Only one agent is selected; it will execute this task.",
-    ja: "実行ノードが1つのみ指定されているため、そのノードで実行します。",
-  },
-  "亲和分发优先使用固定节点；均衡分发将任务分配给可用节点。": {
-    en: "Affinity prefers a fixed agent. Balanced distributes work across available agents.",
-    ja: "アフィニティ配分では固定ノードを優先します。均等配分では利用可能なノードにタスクを配分します。",
-  },
   "修改时间晚于（可选）": {
     en: "Modified after (optional)",
     ja: "更新日時の下限（任意）",
@@ -1165,10 +1679,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   "修改时间早于（可选）": {
     en: "Modified before (optional)",
     ja: "更新日時の上限（任意）",
-  },
-  "选择任务类型，粘贴数据或读取文件。提交后保留输入数据供核对。": {
-    en: "Select a task type, then paste data or load a file. Input remains available after submission.",
-    ja: "タスクの種類を選び、データを貼り付けるかファイルを読み込みます。送信後も入力内容は保持されます。",
   },
   导入类型: {
     en: "Import type",
@@ -1198,21 +1708,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Comma-separated text",
     ja: "カンマ区切りテキスト",
   },
-  "用于按 Key 范围导入 OSS 子任务。支持 startKey、endKey 和 workerNode，留空 workerNode 时由集群分配。每个子任务从 startKey 之后完整扫描其范围，不会从断点继续；目标端已存在的对象按冲突策略处理。":
-    {
-      en: "Imports OSS subtasks by key range. Supports startKey, endKey and workerNode; leave workerNode empty for cluster assignment. Each subtask scans its whole range after startKey and does not resume from a checkpoint; objects that already exist at the destination are handled by the conflict policy.",
-      ja: "OSS 子タスクをキー範囲でインポートします。startKey、endKey、workerNode に対応しており、workerNode を省略するとクラスターが割り当てます。各子タスクは startKey より後の範囲全体をスキャンし、チェックポイントからは再開しません。転送先に既にあるオブジェクトは競合ポリシーに従って処理します。",
-    },
-  "第 {rows} 项设置了 marker，marker 不会被使用：这些子任务从 startKey 之后完整扫描各自的范围，不会从断点继续；目标端已存在的对象按冲突策略处理。":
-    {
-      en: "Rows {rows} set a marker, which is not used: these subtasks scan their whole range after startKey and do not resume from a checkpoint; objects that already exist at the destination are handled by the conflict policy.",
-      ja: "{rows} 件目に marker が指定されていますが、marker は使用されません。これらの子タスクは startKey より後の範囲全体をスキャンし、チェックポイントからは再開しません。転送先に既にあるオブジェクトは競合ポリシーに従って処理します。",
-    },
-  "每行一个任务：源连接/源桶,目标连接/目标桶,修改时间晚于,是否覆盖,分发模式。后三项可留空。前缀或修改时间早于筛选请使用 JSON。目标命名规则和任务带宽上限请使用 JSON 配置。":
-    {
-      en: "One task per row: source-connection/source-bucket,destination-connection/destination-bucket,modified-after,overwrite,distribution-mode. The last three fields are optional. Use JSON for prefixes, modified-before, key mapping, and task bandwidth limits.",
-      ja: "1行につき1タスク：転送元接続/転送元バケット,転送先接続/転送先バケット,更新日時の下限,上書き,配分方式。末尾3項目は省略できます。プレフィックス、更新日時の上限、キーのマッピング、タスク帯域幅上限は JSON で設定してください。",
-    },
   任务数据: {
     en: "Task data",
     ja: "タスクデータ",
@@ -1312,10 +1807,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Reset draft",
     ja: "下書きをリセット",
   },
-  "检查执行节点和本地路径；多节点会验证共享目录。": {
-    en: "Check agents and local paths. Multiple agents also verify the shared directory.",
-    ja: "実行ノードとローカルパスを確認します。複数ノードでは共有ディレクトリも検証します。",
-  },
   "请先通过预检，再创建任务。": {
     en: "Run preflight and resolve any errors before creating tasks.",
     ja: "事前チェックに合格してからタスクを作成してください。",
@@ -1343,14 +1834,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   导入任务: {
     en: "Import tasks",
     ja: "タスクをインポート",
-  },
-  "多节点预检会读写临时文件，验证共享目录。": {
-    en: "Multi-node preflight writes and reads temporary files to verify the shared directory.",
-    ja: "複数ノードの事前チェックでは、一時ファイルを読み書きして共有ディレクトリを確認します。",
-  },
-  "未提交的配置自动保存在当前标签页，切换页面后可继续填写。": {
-    en: "Unsubmitted settings are saved in this tab and remain available when you navigate away.",
-    ja: "未送信の設定はこのタブに保存され、別の画面に移動しても入力を続けられます。",
   },
   扫描中: {
     en: "Scanning",
@@ -1496,6 +1979,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Preparing download",
     ja: "ダウンロードを準備中",
   },
+  导出报告: { en: "Export report", ja: "レポート出力" },
   导出任务报告: {
     en: "Export task report",
     ja: "タスクレポートをエクスポート",
@@ -1680,14 +2164,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Transfer overview",
     ja: "転送の概要",
   },
-  "任务统计与近期传输状态。": {
-    en: "Task statistics and recent transfers.",
-    ja: "タスク統計と最近の転送状況。",
-  },
-  "查看传输进度，启动、停止或继续任务。": {
-    en: "Track progress, start, stop, or resume tasks.",
-    ja: "転送状況の確認と、タスクの開始・停止・再開。",
-  },
   刷新任务: {
     en: "Refresh tasks",
     ja: "タスクを更新",
@@ -1844,9 +2320,21 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Source / Destination",
     ja: "転送元 / 転送先",
   },
-  "已迁移 / 已发现": {
-    en: "Transferred / Found",
-    ja: "転送済み / 発見済み",
+  "已处理 / 已发现": {
+    en: "Processed / Found",
+    ja: "処理済み / 発見済み",
+  },
+  "已迁移 {transferred} · 已跳过 {skipped}": {
+    en: "Transferred {transferred} · Skipped {skipped}",
+    ja: "転送済み {transferred} · スキップ {skipped}",
+  },
+  "已迁移 {transferred} 个对象 · 已跳过 {skipped} 个对象": {
+    en: "Transferred {transferred} objects · Skipped {skipped} objects",
+    ja: "転送済み {transferred} 件 · スキップ {skipped} 件",
+  },
+  "已迁移 {transferred} · 已跳过 {skipped} · 失败 {failed}": {
+    en: "Transferred {transferred} · Skipped {skipped} · Failed {failed}",
+    ja: "転送済み {transferred} · スキップ {skipped} · 失敗 {failed}",
   },
   状态: {
     en: "Status",
@@ -1888,10 +2376,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "{value1} tasks",
     ja: "全 {value1}件のタスク",
   },
-  "进度包含成功与跳过对象；扫描中总量可能变化": {
-    en: "Progress includes transferred and skipped objects; totals may change during scanning",
-    ja: "進捗には成功とスキップを含みます。スキャン中は合計件数が変わる場合があります",
-  },
   "个任务？": {
     en: "tasks?",
     ja: "件のタスク？",
@@ -1900,15 +2384,18 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Task records will move to the recycle bin. Source and destination objects will not be deleted.",
     ja: "タスクの記録をゴミ箱に移動します。転送元・転送先のオブジェクトは削除されません。",
   },
-  "停止扫描和传输。已完成的对象会保留，正在传输的对象在任务继续后从头传输。": {
-    en: "Stop scanning and transfer. Completed objects are kept; objects in transfer start over from the beginning when the task continues.",
-    ja: "スキャンと転送を停止します。完了したオブジェクトは保持されますが、転送中のオブジェクトはタスクの再開後に最初から転送し直します。",
+  "已完成的对象会保留。继续任务时，未传完的对象将从头传输。": {
+    en: "Completed objects are kept. Incomplete objects restart from the beginning when you resume.",
+    ja: "転送済みのオブジェクトは保持されます。再開時、未完了のオブジェクトは最初から転送し直します。",
   },
-  "当前正在传输 {count} 个对象，已传输 {bytes}；任务继续后，这些对象需要从头重新传输。":
-    {
-      en: "In transfer now: {count} objects, {bytes} sent so far. When the task continues, these objects are transferred again from the beginning.",
-      ja: "現在 {count} 個のオブジェクトを転送中で、{bytes} を転送済みです。タスクの再開後、これらのオブジェクトは最初から転送し直します。",
-    },
+  "正在传输 {count} 个对象，节点上报进度为 {bytes}。": {
+    en: "Transferring {count} objects. Nodes report {bytes} of progress.",
+    ja: "{count} 個のオブジェクトを転送中です。ノードが報告した進捗は {bytes} です。",
+  },
+  "正在传输 {count} 个对象，已发送 {bytes}。": {
+    en: "Transferring {count} objects. {bytes} sent.",
+    ja: "{count} 個のオブジェクトを転送中です。{bytes} を送信済みです。",
+  },
   "继续扫描和传输未完成的对象。已完成的对象不会重复传输，停止时正在传输的对象从头传输。":
     {
       en: "Resume scanning and transfer unfinished objects. Completed objects are not transferred again; objects that were in transfer at the stop start over from the beginning.",
@@ -2713,10 +3200,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Shared across execution nodes",
     ja: "全実行ノードの合計",
   },
-  "多个节点必须访问同一共享存储中的同一份数据，挂载路径可以不同。": {
-    en: "All nodes must access the same data on shared storage. Mount paths may differ.",
-    ja: "すべてのノードから同じ共有ストレージ上の同じデータにアクセスできる必要があります。マウントパスは異なっていても構いません。",
-  },
   "任务限速已更新。": {
     en: "Task limits updated.",
     ja: "タスクの速度制限を更新しました。",
@@ -2810,10 +3293,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     ja: "実行ノードを少なくとも 1 つ残してください",
   },
   预检: { en: "Preflight", ja: "事前チェック" },
-  本地传输需要预检通过后才能提交: {
-    en: "Local transfers need a passing preflight check before submitting",
-    ja: "ローカル転送は事前チェックに合格してから送信できます",
-  },
   "请确认以下执行节点变更：": {
     en: "Confirm the following execution node change:",
     ja: "次の実行ノードの変更を確認してください:",
@@ -2952,10 +3431,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   返回修改: { en: "Back to edit", ja: "編集に戻る" },
   // Scan state and removal progress in the node dialog.
   扫描已完成: { en: "Scan complete", ja: "スキャン完了" },
-  "扫描已完成，不再需要扫描节点": {
-    en: "The scan is complete; no scanning node is needed",
-    ja: "スキャンは完了しました。スキャンノードは不要です",
-  },
   "正在移交扫描，从 Master 保存的断点继续": {
     en: "Handing over the scan; it continues from the Master's checkpoint",
     ja: "スキャンを引き継ぎ中です。Master が保存したチェックポイントから続行します",
@@ -3011,27 +3486,27 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     ja: "{time} 時点（{age}前）",
   },
   源目录: { en: "Source directory", ja: "転送元ディレクトリ" },
-  "其中 {n} 项此前已发现，未再次检查": {
-    en: "Already found and not examined again: {n}",
-    ja: "うち {n} 件は発見済みのため、再確認していません",
+  "此前已发现 {n} 项，未重复检查": {
+    en: "Skipped {n} entries found earlier",
+    ja: "発見済みの {n} 件は再確認を省略しました",
   },
   "{n} 项在检查前已被删除，已跳过": {
     en: "Deleted before examination and skipped: {n}",
     ja: "{n} 件は確認前に削除されていたため、スキップしました",
   },
-  "源存储已有 {d} 未响应": {
-    en: "The source storage has not responded for {d}",
-    ja: "転送元ストレージから {d} 応答がありません",
+  "源端请求已等待 {d}": {
+    en: "A source request has been waiting for {d}",
+    ja: "転送元へのリクエストが {d} 応答待ちです",
   },
-  正在等待本节点的本地文件操作限制: {
-    en: "Waiting for this node's local file operation limit",
-    ja: "このノードのローカルファイル操作の上限を待っています",
+  本地文件操作已达限速: {
+    en: "Local file operations are rate-limited",
+    ja: "ローカルファイル操作の制限に達しました",
   },
   正在保存扫描结果: {
     en: "Saving scan results",
     ja: "スキャン結果を保存しています",
   },
-  "已有 {d} 没有新进展": {
+  "{d}内无新进展": {
     en: "No progress for {d}",
     ja: "{d} 進捗がありません",
   },

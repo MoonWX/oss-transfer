@@ -141,6 +141,7 @@ test("bandwidth draft survives navigation direction changes and reload while res
   await page.getByRole("button", { name: /迁移选项/ }).click();
   await expect(limitField(page)).toHaveValue("75.5");
   await page.getByRole("button", { name: "重置草稿", exact: true }).click();
+  await page.getByRole("button", { name: /迁移选项/ }).click();
   await expect(limitField(page)).toHaveValue("");
 });
 

@@ -87,7 +87,17 @@ func resolvedExceptionIdentity(e Exception) string {
 	}{e.Identity, e.RetryStatus, e.RetryGeneration, e.RetryAssignment, e.RetryAttempt, e.RetryUpdatedAt})
 }
 
+func newFailureException(p Parent, child Child, record execution.Record, item execution.Item, result execution.ItemResult) Exception {
+	entry := Exception{ParentID: p.ID, ChildID: child.Job.ChildID, Generation: record.Job.Generation, Attempt: record.Attempt, Assignment: record.Job.Assignment, Direction: p.Spec.Direction, Node: child.Node.Address, Source: child.Job.Source, Destination: child.Job.Destination, Key: item.Source.Key, DestinationKey: item.DestinationKey, Size: item.Source.Size, Error: result.Error, TargetCommitted: result.TargetCommitted, ObservedAt: record.UpdatedAt, RetryStatus: ExceptionNotRetried, Reason: exceptionReason(result)}
+	entry.Identity = exceptionFailureIdentity(record, result)
+	return entry
+}
 func syncExceptionIndex(tx *state.Tx, p Parent, child Child, record execution.Record, prior ...*execution.Record) error {
+	// A sync task tracks the same key across different child IDs. Its
+	// exception and retry state are committed in observeSyncWrites.
+	if p.Sync != nil {
+		return nil
+	}
 	prefix := childKey(p.ID, child.Job.Number) + "/"
 	// Retain only objects which have failed. Normal successful transfers add no
 	// extra records, and all outcome changes share the existing ledger commit.
@@ -141,8 +151,7 @@ func syncExceptionIndex(tx *state.Tx, p Parent, child Child, record execution.Re
 		}
 		item.Source = execution.EffectiveSource(item, result)
 		if !exists {
-			entry = Exception{ParentID: p.ID, ChildID: child.Job.ChildID, Generation: record.Job.Generation, Attempt: record.Attempt, Assignment: record.Job.Assignment, Direction: p.Spec.Direction, Node: child.Node.Address, Source: child.Job.Source, Destination: child.Job.Destination, Key: item.Source.Key, DestinationKey: item.DestinationKey, Size: item.Source.Size, Error: result.Error, TargetCommitted: result.TargetCommitted, ObservedAt: record.UpdatedAt, RetryStatus: ExceptionNotRetried, Reason: exceptionReason(result)}
-			entry.Identity = exceptionFailureIdentity(record, result)
+			entry = newFailureException(p, child, record, item, result)
 		} else {
 			before := entry
 			// Older indexes did not store assignment. Recover that baseline from
@@ -290,7 +299,7 @@ func (r *Repository) EnsureExceptionIndex() error {
 }
 
 func exceptionMatches(e Exception, f ExceptionFilter) bool {
-	if f.ParentID > 0 && e.ParentID != f.ParentID || f.Node != "" && e.Node != f.Node || f.Direction != "" && e.Direction != f.Direction || f.LocalOnly && e.Direction == "OSS_TO_OSS" || f.SourceBucket != "" && e.Source.Bucket != f.SourceBucket || f.DestinationBucket != "" && e.Destination.Bucket != f.DestinationBucket {
+	if f.ParentID > 0 && e.ParentID != f.ParentID || f.Node != "" && e.Node != f.Node || f.Direction != "" && e.Direction != f.Direction || f.LocalOnly && !LocalDirection(e.Direction) || f.SourceBucket != "" && e.Source.Bucket != f.SourceBucket || f.DestinationBucket != "" && e.Destination.Bucket != f.DestinationBucket {
 		return false
 	}
 	if f.Endpoint != "" {
@@ -320,7 +329,7 @@ func visibleException(tx *state.Tx, k string, entry Exception, parent *Parent) (
 	if entry.RetryStatus == "" {
 		entry.RetryStatus = ExceptionNotRetried
 	}
-	if !entry.Resolved() && parent.Generation > max(entry.Generation, entry.RetryGeneration) {
+	if parent.Sync == nil && !entry.Resolved() && parent.Generation > max(entry.Generation, entry.RetryGeneration) {
 		// Accepted retries can wait for an Agent. Derive that state before
 		// considering legacy dismissals, which used to hide unresolved work.
 		entry.RetryStatus = ExceptionPending
@@ -439,7 +448,7 @@ func (r *Repository) ExceptionTasks(ctx context.Context, filter ExceptionFilter,
 				if filter.ParentID > 0 && entry.ParentID < filter.ParentID {
 					return searchDone
 				}
-				if filter.LocalOnly && entry.Direction == "OSS_TO_OSS" || filter.Direction != "" && entry.Direction != filter.Direction {
+				if filter.LocalOnly && !LocalDirection(entry.Direction) || filter.Direction != "" && entry.Direction != filter.Direction {
 					before = key(entry.ParentID)
 					return foundTask
 				}

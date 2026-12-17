@@ -60,6 +60,9 @@ func (r *Repository) RetryCandidates(id int64, cursor string, limit int) (p Pare
 		if p, err = get(tx, id); err != nil {
 			return err
 		}
+		if p.Sync != nil {
+			return nil
+		}
 		for budget := retryScanBudget; budget > 0; {
 			page := min(256, budget)
 			read, number := 0, 0
@@ -145,7 +148,7 @@ func (r *Repository) BeginRetry(id int64, generation uint64, observed []Child) (
 		if p.Generation != generation {
 			return ErrGeneration
 		}
-		if p.Deleted || p.Purged || p.Cleanup != nil || p.Status != "RUNNING" || p.ResumeAfter != nil || p.FailoverPending() {
+		if p.Sync != nil || p.Deleted || p.Purged || p.Cleanup != nil || p.Status != "RUNNING" || p.ResumeAfter != nil || p.FailoverPending() {
 			return ErrState
 		}
 		if err := ensureScheduling(tx, &p); err != nil {

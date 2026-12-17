@@ -799,16 +799,19 @@ func (e *Engine) copyItem(ctx context.Context, job Job, item Item, source, targe
 	}
 	destinationAbsent := false
 	overwrite := job.ConflictPolicy == ConflictOverwrite
-	if job.ConflictPolicy == ConflictSkip || job.ConflictPolicy == ConflictOverwriteChanged {
+	if !overwrite {
 		existing, err := target.Stat(ctx, item.DestinationKey)
 		if err == nil {
-			if job.ConflictPolicy == ConflictSkip || !DestinationOutdated(item.Source, existing) {
+			switch job.ConflictPolicy {
+			case ConflictOverwriteChanged:
+				overwrite = item.destinationOutdated(existing)
+			case ConflictOverwriteSize:
+				overwrite = item.Source.Size != existing.Size
+			}
+			if !overwrite {
 				result.Status, result.Target = ItemSkipped, existing
 				return result
 			}
-			// The destination is outdated: replace it. A destination that
-			// is missing is written conditionally, as under SKIP.
-			overwrite = true
 		} else if !errors.Is(err, transferstore.ErrNotFound) {
 			return fail("check destination", err)
 		} else {

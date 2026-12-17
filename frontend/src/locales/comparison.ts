@@ -1,12 +1,16 @@
 export const comparisonMessages: Record<string, { en: string; ja: string }> = {
+  "没有符合任务筛选条件的对象。": {
+    en: "No objects matched the task filters.",
+    ja: "タスクの条件に一致するオブジェクトはありません。",
+  },
+  "任务 #{id} · 对象筛选": {
+    en: "Task #{id} · Object filters",
+    ja: "タスク #{id} · オブジェクトフィルター",
+  },
   元数据: { en: "Metadata", ja: "メタデータ" },
   结果: { en: "Result", ja: "結果" },
   "加载中…": { en: "Loading…", ja: "読み込み中…" },
   删除比对结果: { en: "Delete comparison results", ja: "比較結果を削除" },
-  "比对存储桶或对象，管理回收站和软件更新。": {
-    en: "Compare buckets or objects, manage deleted tasks and software updates.",
-    ja: "バケットやオブジェクトの比較、削除済みタスク、ソフトウェア更新を管理します。",
-  },
   比对范围: {
     en: "Comparison scope",
     ja: "比較範囲",

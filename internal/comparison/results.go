@@ -343,7 +343,7 @@ func (w *resultWriter) begin(rec runRecord) {
 	// elapsed time does not follow wall-clock adjustments.
 	w.elapsedBase, w.started = rec.ElapsedMillis, w.m.options.Now()
 	w.startCompared = rec.Compared
-	if rec.Compared > 0 && rec.Scope == "prefix" {
+	if rec.Compared > 0 && rec.isPrefix() {
 		w.startAfter, w.skipRepeat = rec.checkpoint(), true
 	}
 }

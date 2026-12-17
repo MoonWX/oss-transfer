@@ -9,12 +9,12 @@ import (
 	"maps"
 	"math"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/inventory"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -98,6 +98,13 @@ func validate(spec Spec) error { return validateShared(spec, len(spec.Nodes)) }
 // node lost to takeover rejoins when it reconnects and a joining node is about
 // to receive its share.
 func validateShared(spec Spec, sharing int) error {
+	if err := validateSync(spec); err != nil {
+		return err
+	}
+	if _, err := objectfilter.Compile(spec.Filters); err != nil {
+		return err
+	}
+
 	if spec.InventoryID != "" && (!inventory.ValidID(spec.InventoryID) || spec.Direction != "OSS_TO_OSS" || spec.Prefix != "" || spec.ObjectKey != "" || spec.StartKey != "" || spec.EndKey != "" || spec.ModifiedFrom != nil || spec.ModifiedUntil != nil) {
 		return inventory.ErrInvalid
 	}
@@ -118,7 +125,7 @@ func validateShared(spec Spec, sharing int) error {
 		seen[node.ID] = true
 	}
 	if !execution.ValidConflictPolicy(spec.ConflictPolicy) {
-		return errors.New("conflict policy must be SKIP, OVERWRITE or OVERWRITE_CHANGED")
+		return errors.New("conflict policy must be SKIP, OVERWRITE, OVERWRITE_SIZE or OVERWRITE_CHANGED")
 	}
 	if spec.RangedDownload != "" && (spec.RangedDownload != execution.RangedDownloadOff || spec.Destination.Kind != "LOCAL") {
 		return errors.New("ranged download can only be turned off for a LOCAL destination")
@@ -133,7 +140,18 @@ func validateShared(spec Spec, sharing int) error {
 	if math.IsNaN(spec.BandwidthMbps) || math.IsInf(spec.BandwidthMbps, 0) || spec.BandwidthMbps < 0 || spec.BandwidthMbps > 1e9 {
 		return errors.New("invalid bandwidth limit")
 	}
+	if spec.Source.Kind != "URL" && spec.Source.URLManifest != "" || spec.Destination.URLManifest != "" {
+		return errors.New("URL lists are allowed only on URL sources")
+	}
 	switch spec.Direction {
+	case "URL_TO_OSS":
+		if spec.Source.Kind != "URL" || spec.Destination.Kind != "S3" || spec.Source.Ref != "" || spec.Source.Bucket != "" || spec.Source.Root != "" || spec.Prefix != "" || spec.ObjectKey != "" || spec.StartKey != "" || spec.EndKey != "" || spec.Marker != "" {
+			return errors.New("invalid URL transfer endpoints or range")
+		}
+		if _, err := transferstore.ParseURLManifest(spec.Source.URLManifest); err != nil {
+			return err
+		}
+
 	case "OSS_TO_OSS":
 		if spec.Source.Kind != "S3" || spec.Destination.Kind != "S3" {
 			return errors.New("invalid OSS endpoints")
@@ -188,7 +206,17 @@ func (r *Repository) Create(spec Spec, requestKey string) (Parent, bool, error) 
 
 // CreateChecked evaluates authorization/configuration preconditions in the same
 // transaction as the immutable parent and its idempotency record.
-func (r *Repository) CreateChecked(spec Spec, requestKey string, check func(*state.Tx) error) (p Parent, created bool, err error) {
+func (r *Repository) CreateChecked(spec Spec, requestKey string, check func(*state.Tx) error) (Parent, bool, error) {
+	return r.CreateConfigured(spec, requestKey, CreateOptions{Check: check})
+}
+
+// Creation-only data never becomes part of a template, export or copied task.
+type CreateOptions struct {
+	Check           func(*state.Tx) error
+	CallbackDraftID string
+}
+
+func (r *Repository) CreateConfigured(spec Spec, requestKey string, opts CreateOptions) (p Parent, created bool, err error) {
 	if err = validate(spec); err != nil {
 		return
 	}
@@ -197,9 +225,23 @@ func (r *Repository) CreateChecked(spec Spec, requestKey string, check func(*sta
 		return
 	}
 	fingerprint := digest(spec)
+	if opts.CallbackDraftID != "" {
+		if spec.Sync == nil || !callbackIDPattern.MatchString(opts.CallbackDraftID) {
+			return Parent{}, false, ErrCallbackDraft
+		}
+		fingerprint = digest(struct {
+			Spec            Spec
+			CallbackDraftID string
+		}{spec, opts.CallbackDraftID})
+	}
 	err = r.store.Update(func(tx *state.Tx) error {
-		if check != nil {
-			if err := check(tx); err != nil {
+		if opts.Check != nil {
+			if err := opts.Check(tx); err != nil {
+				return err
+			}
+		}
+		if spec.Sync != nil || spec.Source.Kind == "URL" || len(spec.Filters) > 0 || spec.ConflictPolicy == execution.ConflictOverwriteSize {
+			if err := state.RequireSchema(tx, "master", state.SchemaTaskOptions); err != nil {
 				return err
 			}
 		}
@@ -232,6 +274,14 @@ func (r *Repository) CreateChecked(spec Spec, requestKey string, check func(*sta
 		}
 		now := r.now().UTC()
 		p = Parent{ID: int64(next), Spec: spec, Generation: 1, Status: "RUNNING", CreatedAt: now, StartedAt: &now, Fingerprint: fingerprint, ActiveTime: &execution.ActiveTime{StartedAt: &now}}
+		if spec.Sync != nil {
+			p.Sync = &SyncState{CopyIndexReady: spec.ConflictPolicy == execution.ConflictOverwriteChanged}
+			if opts.CallbackDraftID != "" {
+				if err := claimCallback(tx, opts.CallbackDraftID, &p, now); err != nil {
+					return err
+				}
+			}
+		}
 		seedShares(&p)
 		if err := bumpBudget(&p); err != nil {
 			return err
@@ -250,6 +300,9 @@ func (r *Repository) CreateChecked(spec Spec, requestKey string, check func(*sta
 		created = true
 		return nil
 	})
+	if err != nil && opts.CallbackDraftID != "" {
+		return Parent{}, false, err
+	}
 	return
 }
 
@@ -391,7 +444,7 @@ func (r *Repository) assignPage(id int64, generation, epoch uint64, batches []As
 		if p.ScannerEpoch() != epoch {
 			return ErrGeneration
 		}
-		if p.Status != "RUNNING" || p.Deleted || p.Failover != nil && p.Failover.ScannerSeeding {
+		if p.Status != "RUNNING" || p.Deleted || p.Listening() || p.Failover != nil && p.Failover.ScannerSeeding {
 			return ErrState
 		}
 		if err := ensureScheduling(tx, &p); err != nil {
@@ -399,6 +452,20 @@ func (r *Repository) assignPage(id int64, generation, epoch uint64, batches []As
 		}
 		if err := ensureChildOrder(tx, &p); err != nil {
 			return err
+		}
+		// Even a downgraded scanner cannot expand an existing task's scope.
+		matcher, err := objectfilter.Compile(p.Spec.Filters)
+		if err != nil {
+			return err
+		}
+		if matcher != nil {
+			for _, batch := range batches {
+				for _, object := range batch.Objects {
+					if !matcher.Match(object.Key, p.Spec.Prefix) {
+						return errors.New("scanner returned an object outside the task filters")
+					}
+				}
+			}
 		}
 		var other map[string]PendingLoad
 		if p.Spec.DistributionMode == "BALANCED" && len(p.Spec.Nodes) > 1 {
@@ -481,20 +548,23 @@ func assignChild(tx *state.Tx, p *Parent, number int, objects []transferstore.Ob
 		if object.Size < 0 || bytes > math.MaxInt64-object.Size {
 			return child, errors.New("invalid object size")
 		}
-		target := object.Key
-		if p.Spec.TargetKey != "" {
-			target = p.Spec.TargetKey
-		} else if p.Spec.MappingMode == "REPLACE_PREFIX" {
-			if !strings.HasPrefix(object.Key, p.Spec.ReplaceSourcePrefix) {
-				return child, errors.New("source key does not match replacement prefix")
+		if object.PendingURL != nil {
+			if job.Source.Kind != "URL" || object.Size != 0 {
+				return child, ErrConflict
 			}
-			target = p.Spec.TargetPrefix + strings.TrimPrefix(object.Key, p.Spec.ReplaceSourcePrefix)
-		} else if p.Spec.TargetPrefix != "" {
-			target = p.Spec.TargetPrefix
-			if !strings.HasSuffix(target, "/") {
-				target += "/"
+			// Use the Master's criteria even when another Agent resumes a scan.
+			check := &transferstore.URLCheck{}
+			if p.Spec.ModifiedFrom != nil {
+				check.From = *p.Spec.ModifiedFrom
 			}
-			target += object.Key
+			if p.Spec.ModifiedUntil != nil {
+				check.Until = *p.Spec.ModifiedUntil
+			}
+			object = transferstore.Object{Key: object.Key, PendingURL: check}
+		}
+		target, err := p.Spec.KeyMapping().Target(object.Key)
+		if err != nil {
+			return child, err
 		}
 		item := execution.Item{ID: digest(object.Key), Source: object, DestinationKey: target}
 		if legacy != nil {
@@ -625,6 +695,11 @@ func (r *Repository) Recycle(id int64, deleted bool) (p Parent, err error) {
 		if !Ended(p.Status) || p.Purged || p.Cleanup != nil {
 			return ErrState
 		}
+		if deleted {
+			if err := clearCallback(tx, &p); err != nil {
+				return err
+			}
+		}
 		p.Deleted = deleted
 		return r.save(tx, p)
 	})
@@ -712,7 +787,7 @@ func (r *Repository) ObserveBatch(id int64, generation uint64, observations []Ob
 		}
 		changed := rebuiltOrder
 		for _, observation := range observations {
-			updated, err := observeChild(tx, &p, observation.Number, observation.Record)
+			updated, err := r.observeChild(tx, &p, observation.Number, observation.Record)
 			if err != nil {
 				return err
 			}
@@ -725,7 +800,7 @@ func (r *Repository) ObserveBatch(id int64, generation uint64, observations []Ob
 	}))
 }
 
-func observeChild(tx *state.Tx, p *Parent, number int, record execution.Record) (bool, error) {
+func (r *Repository) observeChild(tx *state.Tx, p *Parent, number int, record execution.Record) (bool, error) {
 	var child Child
 	found, err := tx.Get("master-task-children", childKey(p.ID, number), &child)
 	if err != nil {
@@ -743,6 +818,11 @@ func observeChild(tx *state.Tx, p *Parent, number int, record execution.Record) 
 		return false, ErrConflict
 	}
 	if child.Record != nil && (record.Attempt < child.Record.Attempt || (record.Attempt == child.Record.Attempt && record.UpdatedAt.Before(child.Record.UpdatedAt))) {
+		return false, nil
+	}
+	// A terminal sync child releases all its target keys. Never reopen it
+	// on a delayed response after a newer change has acquired the key.
+	if p.Sync != nil && child.Record != nil && childEnded(child.Record.Status) {
 		return false, nil
 	}
 	if err := record.ValidateResolvedSources(p.Spec.InventoryID != "", child.Record); err != nil {
@@ -784,6 +864,11 @@ func observeChild(tx *state.Tx, p *Parent, number int, record execution.Record) 
 		return false, err
 	}
 	if childEnded(record.Status) {
+		if p.Sync != nil && (previous.Record == nil || !childEnded(previous.Record.Status)) {
+			if err := r.observeSyncWrites(tx, p, child); err != nil {
+				return false, err
+			}
+		}
 		if err := tx.Delete("master-task-outstanding", childKey(p.ID, number)); err != nil {
 			return false, err
 		}
@@ -1036,7 +1121,7 @@ func (r *Repository) PrepareResume(id int64, generation uint64) (ready bool, err
 		for _, c := range page {
 			p.captureResumeFinish(c)
 			*p.ResumeAfter = c.Job.Number
-			if c.Record != nil && c.Record.Status == execution.Completed {
+			if p.keepsHistory(c) {
 				continue
 			}
 			previous := c
@@ -1101,6 +1186,9 @@ func (r *Repository) FinishIfReady(id int64, generation uint64) (bool, error) {
 		}
 		if p.Status != "RUNNING" || p.FailoverPending() || (!p.ScanComplete && p.Error == "") || p.DispatchedThrough != p.ScannedBatches || p.FinishedChildren != p.ChildCount {
 			return errUnchanged
+		}
+		if p.Sync != nil && p.ScanComplete && p.Error == "" {
+			return r.startSync(tx, p)
 		}
 		failed := p.Error != "" || p.FailedChildren > 0
 		p.Status = "COMPLETED"

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,7 +102,7 @@ func validate(job Job) (string, error) {
 		return "", errors.New("ranged download must be auto or off")
 	}
 	if !ValidConflictPolicy(job.ConflictPolicy) {
-		return "", errors.New("conflict policy must be SKIP, OVERWRITE or OVERWRITE_CHANGED")
+		return "", errors.New("conflict policy must be SKIP, OVERWRITE, OVERWRITE_SIZE or OVERWRITE_CHANGED")
 	}
 	if len(job.Items) > 128 {
 		return "", errors.New("a child accepts at most 128 items")
@@ -111,6 +112,9 @@ func validate(job Job) (string, error) {
 	for _, item := range job.Items {
 		if item.ID == "" || len(item.ID) > 256 || item.Source.Key == "" || item.DestinationKey == "" || len(item.Source.Key) > 32768 || len(item.DestinationKey) > 32768 || item.Source.Size < 0 || total > math.MaxInt64-item.Source.Size {
 			return "", errors.New("invalid item identity, key or size")
+		}
+		if previous := item.PreviousCopy; previous != nil && (job.Source.Kind != "S3" || job.Destination.Kind != "S3" && job.Destination.Kind != "LOCAL" || job.ConflictPolicy != ConflictOverwriteChanged || item.Legacy != nil || !ValidCopyTag(previous.Source) || !ValidCopyTag(previous.Target) || !previous.ChangedSinceCopy(item.Source, previous.Target)) {
+			return "", errors.New("invalid previous sync copy")
 		}
 		if ids[item.ID] || targets[item.DestinationKey] {
 			return "", errors.New("duplicate item ID or destination key")
@@ -317,6 +321,11 @@ func (r *Repository) accept(ctx context.Context, job Job, seed *Record, delivery
 	err = r.db.Update(func(tx *state.Tx) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if job.Source.Kind == "URL" || job.ConflictPolicy == ConflictOverwriteSize || slices.ContainsFunc(job.Items, func(item Item) bool { return item.PreviousCopy != nil }) {
+			if err := state.RequireSchema(tx, "agent", state.SchemaTaskOptions); err != nil {
+				return err
+			}
 		}
 		p, ok, err := parent(tx, job.ParentID)
 		if err != nil {

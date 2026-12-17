@@ -273,7 +273,7 @@ func (s *Server) changeTaskNodes(ctx context.Context, id int64, request taskNode
 		if err != nil {
 			return nil, membershipReject(ctx, "AGENT_VERSION_UNAVAILABLE", capabilitiesUnreadableMessage, label(node), err.Error())
 		}
-		if !joinCapable(caps) || !conflictPolicyCapable(p.Spec.ConflictPolicy, caps) {
+		if !joinCapable(caps) || !taskOptionsCapable(p.Spec, caps) {
 			return nil, membershipReject(ctx, "AGENT_TOO_OLD", "Agent %s is too old to join running tasks; upgrade it first", label(node))
 		}
 		if joinSkipped && !sharedSkipCapable(caps) {

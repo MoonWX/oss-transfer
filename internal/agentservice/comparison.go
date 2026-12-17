@@ -77,6 +77,11 @@ const comparisonListBudget = 6 << 20
 // one reply. Every comparison stays listed: the Master forgets comparisons an
 // Agent no longer lists.
 func fitComparisonList(items []comparison.Progress) comparison.List {
+	// Full rule sets can exceed the list budget even without result rows.
+	// A detail request reads the authoritative selection from the run record.
+	for i := range items {
+		items[i].Selection = nil
+	}
 	list := comparison.List{Items: items}
 	if encoded, err := json.Marshal(list); err != nil || len(encoded) <= comparisonListBudget {
 		return list

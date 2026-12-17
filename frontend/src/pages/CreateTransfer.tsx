@@ -1,7 +1,7 @@
 import { groupedCardRadius, radii } from "../theme";
 import { t as tr, useI18n, getLocale } from "../lib/i18n";
-import { Link } from "react-router-dom";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Accordion,
   AccordionDetails,
@@ -15,7 +15,6 @@ import {
   Checkbox,
   CircularProgress,
   Divider,
-  FormControlLabel,
   IconButton,
   LinearProgress,
   MenuItem,
@@ -30,24 +29,54 @@ import {
 import {
   AddRounded,
   ArrowForwardRounded,
+  PlayArrowRounded,
   CheckCircleOutlineRounded,
-  CloudDownloadOutlined,
-  CloudOutlined,
   CloudUploadOutlined,
   CodeRounded,
   DeleteOutlineRounded,
   ExpandMoreRounded,
-  FolderOutlined,
   RefreshRounded,
   RocketLaunchOutlined,
-  StorageOutlined,
   TuneRounded,
 } from "@mui/icons-material";
 import { api, useApi, useNotify } from "../lib/api";
-import { useServerInfo } from "../lib/serverInfo";
+import { RemoveDraftDialog } from "../components/CreateCallback";
+import {
+  copyDraft,
+  freshForm,
+  isLocalDirection,
+  cleanMappingFields,
+  readDraft,
+  saveDraft,
+  clearSavedDraft,
+  DRAFT_KEY,
+  type Draft,
+  type TransferForm,
+  type Binding,
+  type RangedDownload,
+  type TaskTemplate,
+} from "../lib/transferDraft";
+import {
+  criteriaPayload,
+  parseURLs,
+  validateURLItems,
+} from "../lib/transferCriteria";
+import { TransferOptions, TransferSelect } from "../components/TransferOptions";
+import { TransferCriteria } from "../components/TransferCriteria";
+import {
+  EndpointCard,
+  directionTitle,
+  URLFields,
+} from "../components/TransferEndpoints";
 import type { NodeDisplay } from "../lib/nodeRegistry";
 import { useNodeLabels } from "../lib/workerStatus";
 import { PageHeader } from "../components/Common";
+import {
+  definitelyRejected,
+  hasProbeDetail,
+  problemSummary,
+  TransferProblem,
+} from "../components/TransferProblem";
 import { TaskBandwidthField } from "../components/TaskBandwidthField";
 import { TaskRequestLimitsFields } from "../components/TaskRequestLimitsFields";
 import {
@@ -67,17 +96,13 @@ import {
   type OssKeyMappingMode,
 } from "../lib/ossKeyMapping";
 import SelectField from "../components/SelectField";
-import SkipSharedCheckDialog from "../components/SkipSharedCheckDialog";
 import {
-  conflictPolicies,
-  conflictPolicyHelp,
-  conflictPolicyLabel,
-  isConflictPolicy,
-  type ConflictPolicy,
-} from "../lib/conflictPolicy";
-
-type Direction = "OSS_TO_OSS" | "OSS_TO_LOCAL" | "LOCAL_TO_OSS";
-type Connection = { alias: string; endpoint: string };
+  SHARED_CHECK_SKIPPED,
+  sharedCheckNote,
+  SharedCheckOption,
+} from "../components/SkipSharedCheckDialog";
+import { conflictPolicyLabel } from "../lib/conflictPolicy";
+import { OssFields, type Connection } from "../components/StorageFields";
 type Node = NodeDisplay & {
   executionNodeIp: string;
   label?: string;
@@ -94,37 +119,6 @@ function isAbsoluteAgentPath(value: string) {
   );
 }
 
-type Binding = { executionNodeIp: string; localPath: string };
-type TransferForm = {
-  direction: Direction;
-  sourceAlias: string;
-  sourceBucket: string;
-  destinationAlias: string;
-  destinationBucket: string;
-  sourceMode: "all" | "prefix" | "object";
-  sourceSelection: string;
-  destinationMode: "original" | "object" | "prefix";
-  destinationKey: string;
-  ossMappingMode: OssKeyMappingMode;
-  ossTargetPrefix: string;
-  ossTargetKey: string;
-  targetRelativePath: string;
-  bindings: Binding[];
-  eligibleWorkerNodes: string[] | null;
-  conflictPolicy: ConflictPolicy;
-  distributionMode: "affinity" | "balanced";
-  rangedDownload: RangedDownload;
-  // Only for several bound nodes, and only after the confirmation dialog.
-  skipSharedCheck: boolean;
-  dateAfter: string;
-  dateBefore: string;
-  taskBandwidthLimitMbps: string;
-  listQps: string;
-  headQps: string;
-  putQps: string;
-};
-// Only downloads into a local directory can turn ranged downloads off.
-type RangedDownload = "auto" | "off";
 type Precheck = {
   valid: boolean;
   nodeBindings: Array<
@@ -152,22 +146,6 @@ type Submission = {
   taskIds?: number[];
 };
 type Payload = Record<string, unknown>;
-type Draft = {
-  version: 1;
-  form: TransferForm;
-  tab: number;
-  batchKind: "buckets" | "tasks" | "local";
-  batchFormat: "json" | "csv";
-  batchText: string;
-  pendingRequest?: { id: string; fingerprint: string };
-  // Set when reading: a submission that skipped the shared check may already
-  // have been accepted, and the restored form no longer skips it.
-  skippedSubmission?: boolean;
-};
-
-const DRAFT_KEY = "oss-transfer-create-draft";
-// The Master's binding code when the shared directory check was skipped.
-const SHARED_CHECK_SKIPPED = "SHARED_STORAGE_CHECK_SKIPPED";
 // The Master's binding code for a download destination on an Agent too old
 // to check whether it can write there.
 const WRITE_NOT_CHECKED = "LOCAL_PATH_WRITE_NOT_CHECKED";
@@ -183,34 +161,6 @@ const distributionLabel = (mode: string | undefined, direction?: string) =>
     : direction === "LOCAL_TO_OSS"
       ? tr("单节点执行")
       : tr("亲和分发");
-const freshForm = (): TransferForm => ({
-  direction: "OSS_TO_OSS",
-  sourceAlias: "",
-  sourceBucket: "",
-  destinationAlias: "",
-  destinationBucket: "",
-  sourceMode: "all",
-  sourceSelection: "",
-  destinationMode: "original",
-  destinationKey: "",
-  ossMappingMode: "PRESERVE",
-  ossTargetPrefix: "",
-  ossTargetKey: "",
-  targetRelativePath: "",
-  bindings: [{ executionNodeIp: "", localPath: "" }],
-  eligibleWorkerNodes: null,
-  conflictPolicy: "SKIP",
-  distributionMode: "balanced",
-  rangedDownload: "auto",
-  skipSharedCheck: false,
-  dateAfter: "",
-  dateBefore: "",
-  taskBandwidthLimitMbps: "",
-  listQps: "",
-  headQps: "",
-  putQps: "",
-});
-
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /**
  * The Master's reasons for refused rows. Creation and its preflight number
@@ -225,28 +175,7 @@ const rowProblems = (problems: unknown, rows: number) =>
       ? tr("第 {value1} 项：", { value1: numbered[1] }) + numbered[2]
       : numbered[2];
   });
-const dateValue = (value: string) =>
-  value.length === 16 ? `${value}:00` : value;
 const optional = (value: string) => value.trim() || undefined;
-
-function cleanMappingFields(form: TransferForm): TransferForm {
-  const next = { ...form };
-  if (
-    next.direction !== "OSS_TO_OSS" ||
-    !mappingModes(next.sourceMode).includes(next.ossMappingMode)
-  )
-    next.ossMappingMode = "PRESERVE";
-  if (!["ADD_PREFIX", "REPLACE_PREFIX"].includes(next.ossMappingMode))
-    next.ossTargetPrefix = "";
-  if (next.ossMappingMode !== "EXACT_KEY") next.ossTargetKey = "";
-  if (next.sourceMode === "all") next.sourceSelection = "";
-  // A hidden choice must not come back when the user returns to a download.
-  if (next.direction !== "OSS_TO_LOCAL") next.rangedDownload = "auto";
-  // A skipped check must not silently return when nodes are added again.
-  if (next.direction === "OSS_TO_OSS" || next.bindings.length < 2)
-    next.skipSharedCheck = false;
-  return next;
-}
 
 function validateOssDestination(
   sourceAlias: unknown,
@@ -282,276 +211,81 @@ function validateRangedDownload(value: unknown, localDestination: boolean) {
     );
 }
 
-function readDraft(): Draft | null {
-  try {
-    const saved = sessionStorage.getItem(DRAFT_KEY);
-    if (!saved) return null;
-    const draft = JSON.parse(saved) as Draft;
-    if (
-      draft.version !== 1 ||
-      !draft.form ||
-      ![0, 1].includes(draft.tab) ||
-      !["buckets", "tasks", "local"].includes(draft.batchKind) ||
-      !["json", "csv"].includes(draft.batchFormat) ||
-      typeof draft.batchText !== "string"
-    )
-      return null;
-    const baseline = freshForm();
-    const form = { ...baseline, ...draft.form };
-    delete (form as TransferForm & { storageId?: unknown }).storageId;
-    if (
-      !["OSS_TO_OSS", "OSS_TO_LOCAL", "LOCAL_TO_OSS"].includes(
-        form.direction,
-      ) ||
-      !["all", "prefix", "object"].includes(form.sourceMode) ||
-      !["original", "object", "prefix"].includes(form.destinationMode) ||
-      !["PRESERVE", "ADD_PREFIX", "REPLACE_PREFIX", "EXACT_KEY"].includes(
-        form.ossMappingMode,
-      ) ||
-      !isConflictPolicy(form.conflictPolicy) ||
-      !["affinity", "balanced"].includes(form.distributionMode) ||
-      !["auto", "off"].includes(form.rangedDownload) ||
-      !Array.isArray(form.bindings) ||
-      form.bindings.length === 0 ||
-      form.bindings.some(
-        (binding) =>
-          typeof binding?.executionNodeIp !== "string" ||
-          typeof binding?.localPath !== "string",
-      ) ||
-      (form.eligibleWorkerNodes !== null &&
-        (!Array.isArray(form.eligibleWorkerNodes) ||
-          form.eligibleWorkerNodes.some((node) => typeof node !== "string"))) ||
-      Object.keys(baseline).some(
-        (key) =>
-          key !== "bindings" &&
-          key !== "eligibleWorkerNodes" &&
-          key !== "skipSharedCheck" &&
-          typeof form[key as keyof TransferForm] !== "string",
-      )
-    )
-      return null;
-    if (
-      draft.pendingRequest &&
-      (!/^[a-f0-9]{32}$/.test(draft.pendingRequest.id) ||
-        typeof draft.pendingRequest.fingerprint !== "string")
-    )
-      delete draft.pendingRequest;
-    // Skipping the shared check needs a fresh confirmation, never a draft.
-    const skippedSubmission =
-      draft.tab === 0 &&
-      form.skipSharedCheck === true &&
-      Boolean(draft.pendingRequest);
-    form.skipSharedCheck = false;
-    return { ...draft, form: cleanMappingFields(form), skippedSubmission };
-  } catch {
-    return null;
-  }
-}
-
-function clearSavedDraft() {
-  try {
-    sessionStorage.removeItem(DRAFT_KEY);
-  } catch {
-    /* Draft storage may be unavailable in restricted browsers. */
-  }
-}
-
-function EndpointCard({
-  title,
-  description,
-  icon,
-  children,
-}: {
-  title: string;
-  description: string;
-  icon: ReactNode;
-  children: ReactNode;
-}) {
-  useI18n();
-  return (
-    <Paper variant="outlined" sx={{ p: { xs: 2.5, md: 3 }, minWidth: 0 }}>
-      <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: 3 }}>
-        <Box
-          sx={{
-            p: 1.25,
-            borderRadius: radii.control,
-            display: "flex",
-            bgcolor: "action.selected",
-            color: "primary.main",
-          }}
-        >
-          {icon}
-        </Box>
-        <Box>
-          <Typography variant="h6">{title}</Typography>
-          <Typography variant="body2" color="text.secondary">
-            {description}
-          </Typography>
-        </Box>
-      </Stack>
-      <Stack spacing={2.5}>{children}</Stack>
-    </Paper>
-  );
-}
-
-function OssFields({
-  side,
-  configs,
-  alias,
-  bucket,
-  onAlias,
-  onBucket,
-}: {
-  side: "源" | "目标";
-  configs: Connection[];
-  alias: string;
-  bucket: string;
-  onAlias: (value: string) => void;
-  onBucket: (value: string) => void;
-}) {
-  useI18n();
-  const [buckets, setBuckets] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [warning, setWarning] = useState<string | null>(null);
-  const activeRequest = useRef(0);
-  useEffect(() => {
-    activeRequest.current += 1;
-    setBuckets([]);
-    setError(null);
-    setWarning(null);
-    setLoading(false);
-  }, [alias]);
-  const fetchBuckets = async () => {
-    if (!alias) return;
-    const request = ++activeRequest.current;
-    setLoading(true);
-    setError(null);
-    setWarning(null);
-    try {
-      const result = await api<{ buckets: string[]; warning?: string }>(
-        `/api/master/s3-config/${encodeURIComponent(alias)}/buckets`,
-      );
-      if (request === activeRequest.current) {
-        setBuckets(result.buckets ?? []);
-        setWarning(result.warning || null);
-      }
-    } catch (e) {
-      if (request === activeRequest.current) setError(errorText(e));
-    } finally {
-      if (request === activeRequest.current) setLoading(false);
-    }
-  };
-  return (
-    <>
-      <SelectField
-        required
-        fullWidth
-        label={tr("{value1}存储连接", { value1: tr(side) })}
-        value={alias}
-        onChange={(e) => onAlias(e.target.value)}
-        helperText={configs.find((config) => config.alias === alias)?.endpoint}
-        slotProps={{
-          formHelperText: { sx: { overflowWrap: "anywhere" } },
-        }}
-      >
-        {configs.map((config) => (
-          <MenuItem key={config.alias} value={config.alias}>
-            {config.alias}
-          </MenuItem>
-        ))}
-      </SelectField>
-      <Stack spacing={1}>
-        <Autocomplete
-          freeSolo
-          options={buckets}
-          value={bucket}
-          inputValue={bucket}
-          onInputChange={(_, value) => onBucket(value)}
-          onChange={(_, value) => onBucket(value || "")}
-          loading={loading}
-          renderInput={(params) => (
-            <TextField
-              {...params}
-              required
-              label={tr("{value1}存储桶", { value1: tr(side) })}
-              placeholder={tr("输入存储桶名称")}
-              helperText={tr("输入存储桶名称，或获取列表后选择。")}
-            />
-          )}
-        />
-        <Box>
-          <Button
-            size="small"
-            disabled={!alias || loading}
-            startIcon={
-              loading ? <CircularProgress size={15} /> : <RefreshRounded />
-            }
-            onClick={() => void fetchBuckets()}
-          >
-            {loading ? tr("正在获取存储桶列表") : tr("获取存储桶列表")}
-          </Button>
-          {buckets.length > 0 && (
-            <Typography
-              component="span"
-              variant="caption"
-              color="text.secondary"
-              sx={{ ml: 1 }}
-            >
-              {tr("{count} 个可选", {
-                count: buckets.length.toLocaleString(getLocale()),
-              })}
-            </Typography>
-          )}
-        </Box>
-        {warning && !error && (
-          <Alert severity="warning" sx={{ fontSize: 12 }}>
-            {warning}
-          </Alert>
-        )}
-        {error && (
-          <Alert severity="warning" sx={{ fontSize: 12 }}>
-            {tr(
-              "无法获取存储桶列表：{error}。如有对应存储桶的访问权限，可直接填写名称。",
-              { error: error.replace(/[。.]$/, "") },
-            )}
-          </Alert>
-        )}
-      </Stack>
-    </>
-  );
-}
+const pairGrid = {
+  display: "grid",
+  gap: 1.5,
+  gridTemplateColumns: { xs: "1fr", sm: "repeat(2,minmax(0,1fr))" },
+  "& > *": { minWidth: 0 },
+};
 
 export default function CreateTransfer() {
-  const directions: Array<{
-    value: Direction;
-    title: string;
-    description: string;
-    icon: ReactNode;
-  }> = [
-    {
-      value: "OSS_TO_OSS",
-      title: tr("对象存储 → 对象存储"),
-      description: tr("跨存储桶或云平台迁移"),
-      icon: <CloudOutlined />,
-    },
-    {
-      value: "OSS_TO_LOCAL",
-      title: tr("对象存储 → 本地"),
-      description: tr("下载至执行节点或共享存储"),
-      icon: <CloudDownloadOutlined />,
-    },
-    {
-      value: "LOCAL_TO_OSS",
-      title: tr("本地 → 对象存储"),
-      description: tr("上传本地文件或目录"),
-      icon: <CloudUploadOutlined />,
-    },
-  ];
+  const location = useLocation();
+  const copyId = location.state?.copyTaskId;
+  // Opening a copy never replaces a pending create request or another
+  // in-progress draft. Browser reloads restore edits within this history entry.
+  const storageKey = copyId ? DRAFT_KEY + ":copy:" + location.key : DRAFT_KEY;
+  return (
+    <DraftLoader key={storageKey} storageKey={storageKey} copyId={copyId} />
+  );
+}
 
+function DraftLoader({
+  storageKey,
+  copyId,
+}: {
+  storageKey: string;
+  copyId?: number;
+}) {
   useI18n();
-  // Names the zone in which the Master reads the time filters.
-  const serverZone = useServerInfo().timeZone;
+  const [saved] = useState(() => readDraft(storageKey));
+  const path =
+    !saved && copyId ? "/api/master/tasks/" + copyId + "/template" : null;
+  const template = useApi<{ data: TaskTemplate }>(path);
+  if (path) {
+    if (template.error)
+      return (
+        <Alert
+          severity="error"
+          action={
+            <Button component={Link} to="/tasks">
+              {tr("查看迁移任务")}
+            </Button>
+          }
+        >
+          {template.error}
+        </Alert>
+      );
+    if (!template.data) return <LinearProgress />;
+    const copy = copyDraft(template.data.data);
+    if (!copy)
+      return <Alert severity="error">{tr("无法读取任务配置。")}</Alert>;
+    return (
+      <TransferEditor
+        initialDraft={copy}
+        storageKey={storageKey}
+        restored={false}
+      />
+    );
+  }
+  return (
+    <TransferEditor
+      initialDraft={saved}
+      storageKey={storageKey}
+      restored={Boolean(saved)}
+    />
+  );
+}
+
+function TransferEditor({
+  initialDraft,
+  storageKey,
+  restored,
+}: {
+  initialDraft: Draft | null;
+  storageKey: string;
+  restored: boolean;
+}) {
+  useI18n();
   const connections = useApi<{ configs: Connection[] }>(
     "/api/master/s3-config",
   );
@@ -559,14 +293,12 @@ export default function CreateTransfer() {
     "/api/master/local-nodes",
   );
   const notify = useNotify();
-  const [initialDraft] = useState(readDraft);
-  const [draftRestored, setDraftRestored] = useState(Boolean(initialDraft));
+  const [draftRestored, setDraftRestored] = useState(restored);
   const [tab, setTab] = useState(initialDraft?.tab ?? 0);
   const [form, setForm] = useState<TransferForm>(
     () => initialDraft?.form ?? freshForm(),
   );
   const [busy, setBusy] = useState<"create" | "validate" | null>(null);
-  const [skipDialogOpen, setSkipDialogOpen] = useState(false);
   const [precheck, setPrecheck] = useState<Precheck | null>(null);
   const precheckRequest = useRef<string | null>(null);
   const [submission, setSubmission] = useState<Submission | null>(null);
@@ -578,6 +310,7 @@ export default function CreateTransfer() {
     initialDraft?.batchFormat ?? "json",
   );
   const [batchText, setBatchText] = useState(initialDraft?.batchText ?? "");
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const submittedDraft = useRef(false);
   const submissionInFlight = useRef(false);
   const pendingRequest = useRef(initialDraft?.pendingRequest);
@@ -591,7 +324,7 @@ export default function CreateTransfer() {
           form.eligibleWorkerNodes === defaultNodeSelection.current) &&
         !batchText)
     ) {
-      clearSavedDraft();
+      clearSavedDraft(storageKey);
       return;
     }
     const draft: Draft = {
@@ -603,13 +336,15 @@ export default function CreateTransfer() {
       batchText,
       pendingRequest: pendingRequest.current,
     };
-    try {
-      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    } catch {
-      /* Keep the form usable if session storage is full or disabled. */
-    }
+    saveDraft(storageKey, draft);
   }, [form, tab, batchKind, batchFormat, batchText, submitted]);
   const configs = connections.data?.configs ?? [];
+  // A restored draft can outlive a connection. Only use selections that
+  // still exist, and keep the draft intact while the list loads.
+  const sourceConnection = configs.find((c) => c.alias === form.sourceAlias);
+  const destinationConnection = configs.find(
+    (c) => c.alias === form.destinationAlias,
+  );
   const nodes = localNodes.data?.data?.nodes ?? [];
   const resolveNode = useNodeLabels();
   const nodeLabel = (id: string) => {
@@ -644,8 +379,10 @@ export default function CreateTransfer() {
     (ip) =>
       !nodes.some((node) => node.executionNodeIp === ip && node.reachable),
   );
-  const local = form.direction !== "OSS_TO_OSS";
+  const local = isLocalDirection(form.direction);
   const requiresPrecheck = tab === 0 ? local : batchKind === "local";
+  const sharedNote =
+    tab === 0 ? sharedCheckNote(precheck?.nodeBindings) : undefined;
   const precheckUnchecked = !!precheck?.nodeBindings.some(
     (binding) => binding.code === SHARED_CHECK_SKIPPED,
   );
@@ -656,6 +393,8 @@ export default function CreateTransfer() {
   const precheckProblems = precheck
     ? rowProblems(precheck.validationErrors, precheck.rows ?? 1)
     : [];
+  const criteria = tab === 0 ? form.criteria : undefined;
+  const detailedProbe = precheckProblems.some(hasProbeDetail);
   const precheckWriteUnchecked = !!precheck?.nodeBindings.some(
     (binding) => binding.valid && binding.code === WRITE_NOT_CHECKED,
   );
@@ -707,9 +446,49 @@ export default function CreateTransfer() {
     setSubmitted(false);
     if (inputChanged) submittedDraft.current = false;
   };
+  const needsCallback =
+    tab === 0 &&
+    form.mode === "sync" &&
+    Boolean(form.callbackProvider) &&
+    !form.callbackDraftId;
+  const withCallback =
+    tab === 0 && form.mode === "sync" && Boolean(form.callbackDraftId);
+  const [sourceEdit, setSourceEdit] = useState<{
+    id: string;
+    patch?: Partial<TransferForm>;
+  }>();
   const update = (patch: Partial<TransferForm>) => {
+    const sourceChanged =
+      (patch.sourceAlias !== undefined &&
+        patch.sourceAlias !== form.sourceAlias) ||
+      (patch.sourceBucket !== undefined &&
+        patch.sourceBucket.trim() !== form.sourceBucket.trim()) ||
+      (patch.sourceMode !== undefined &&
+        patch.sourceMode !== form.sourceMode) ||
+      (patch.sourceSelection !== undefined &&
+        patch.sourceSelection !== form.sourceSelection) ||
+      patch.mode === "once" ||
+      patch.direction === "URL_TO_OSS" ||
+      patch.direction === "LOCAL_TO_OSS";
+    if (sourceChanged && form.callbackDraftId) {
+      setSourceEdit({ id: form.callbackDraftId, patch });
+      return;
+    }
+    applyEdit(patch, sourceChanged);
+  };
+  const applyEdit = (patch: Partial<TransferForm>, sourceChanged: boolean) => {
     setForm((current) => {
       const next = { ...current, ...patch };
+      if (sourceChanged) delete next.callbackDraftId;
+      if (patch.direction && patch.direction !== current.direction) {
+        next.skipSharedCheck = false;
+        // A source directory must never be silently reused as a write
+        // destination, including switches via a third endpoint type.
+        if (isLocalDirection(current.direction)) {
+          next.bindings = [{ executionNodeIp: "", localPath: "" }];
+          next.targetRelativePath = "";
+        }
+      }
       if (patch.sourceMode && patch.sourceMode !== current.sourceMode) {
         next.sourceSelection = "";
         next.targetRelativePath = "";
@@ -733,6 +512,7 @@ export default function CreateTransfer() {
     });
   const resetDraft = () => {
     pendingRequest.current = undefined;
+    setOptionsOpen(false);
     setForm(freshForm());
     setTab(0);
     setBatchKind("buckets");
@@ -740,26 +520,30 @@ export default function CreateTransfer() {
     setBatchText("");
     clearFeedback();
     setDraftRestored(false);
-    clearSavedDraft();
+    clearSavedDraft(storageKey);
   };
 
   const buildRequest = (): Payload => {
-    if (form.dateAfter && form.dateBefore && form.dateBefore <= form.dateAfter)
-      throw new Error(tr("结束时间必须晚于开始时间。"));
-    const sourceOss = form.direction !== "LOCAL_TO_OSS";
+    const urlSource = form.direction === "URL_TO_OSS";
+    const sourceOss = !urlSource && form.direction !== "LOCAL_TO_OSS";
+    const criteria = criteriaPayload(form.criteria);
     const destinationOss = form.direction !== "OSS_TO_LOCAL";
-    if (sourceOss && (!form.sourceAlias || !form.sourceBucket.trim()))
+    if (sourceOss && (!sourceConnection || !form.sourceBucket.trim()))
       throw new Error(tr("请选择源存储连接并填写源存储桶。"));
     if (
       destinationOss &&
-      (!form.destinationAlias || !form.destinationBucket.trim())
+      (!destinationConnection || !form.destinationBucket.trim())
     )
       throw new Error(tr("请选择目标存储连接并填写目标存储桶。"));
     if (sourceOss && form.sourceMode !== "all" && !form.sourceSelection)
       throw new Error(tr("请填写源对象前缀或对象 Key。"));
     const common = {
-      dateAfter: optional(dateValue(form.dateAfter)),
-      dateBefore: optional(dateValue(form.dateBefore)),
+      ...criteria,
+      callbackDraftId: withCallback ? form.callbackDraftId : undefined,
+      sync:
+        form.mode === "sync"
+          ? { reconcileMinutes: Number(form.reconcileMinutes) }
+          : undefined,
       distributionMode: effectiveDistributionMode,
       requestLimits: parseTaskRequestLimits(form),
       taskBandwidthLimitMbps:
@@ -770,16 +554,24 @@ export default function CreateTransfer() {
         throw new Error(tr("请至少选择一个执行节点。"));
       if (unavailableSelection)
         throw new Error(tr("所选执行节点不可用，请刷新节点列表或重新选择。"));
-      validateOssDestination(
-        form.sourceAlias,
-        form.sourceBucket,
-        form.destinationAlias,
-        form.destinationBucket,
-      );
+      if (!urlSource)
+        validateOssDestination(
+          form.sourceAlias,
+          form.sourceBucket,
+          form.destinationAlias,
+          form.destinationBucket,
+        );
       return {
         ...common,
-        sourceS3Alias: form.sourceAlias,
-        sourceBucket: form.sourceBucket.trim(),
+        ...(urlSource
+          ? {
+              direction: form.direction,
+              sourceEndpoint: { type: "URL", urls: parseURLs(form.urls) },
+            }
+          : {
+              sourceS3Alias: form.sourceAlias,
+              sourceBucket: form.sourceBucket.trim(),
+            }),
         destS3Alias: form.destinationAlias,
         destBucket: form.destinationBucket.trim(),
         prefix: form.sourceMode === "prefix" ? form.sourceSelection : undefined,
@@ -795,7 +587,8 @@ export default function CreateTransfer() {
         overwrite: form.conflictPolicy === "OVERWRITE",
         // SKIP and OVERWRITE keep the payload sent before the policy existed.
         conflictPolicy:
-          form.conflictPolicy === "OVERWRITE_CHANGED"
+          form.conflictPolicy === "OVERWRITE_CHANGED" ||
+          form.conflictPolicy === "OVERWRITE_SIZE"
             ? form.conflictPolicy
             : undefined,
         eligibleWorkerNodes: selectedWorkerNodes,
@@ -983,6 +776,27 @@ export default function CreateTransfer() {
               : 1,
           );
         }
+      } else if (row.direction === "URL_TO_OSS") {
+        if (
+          batchKind !== "buckets" ||
+          !row.destBucket ||
+          row.sourceEndpoint?.type !== "URL" ||
+          !Array.isArray(row.sourceEndpoint.urls) ||
+          !row.sourceEndpoint.urls.length
+        )
+          throw new Error(
+            tr("第 {n} 项需要 URL 清单和目标桶。", { n: index + 1 }),
+          );
+        try {
+          validateURLItems(row.sourceEndpoint.urls);
+        } catch (error) {
+          throw new Error(
+            tr("第 {value1} 项：{value2}", {
+              value1: index + 1,
+              value2: errorText(error),
+            }),
+          );
+        }
       } else if (!row.sourceBucket || !row.destBucket)
         throw new Error(
           tr("第 {value1} 项必须填写 sourceBucket 和 destBucket。", {
@@ -1049,8 +863,55 @@ export default function CreateTransfer() {
     };
   };
 
+  function clearConsumedAddress(current: TransferForm) {
+    const next = { ...current };
+    delete next.callbackDraftId;
+    delete next.callbackProvider;
+    delete next.callbackRuleId;
+    return next;
+  }
+  // A lost HTTP response or a second tab can leave a consumed draft here.
+  // Show the real owner. Preserve edits made since the original request.
+  const onCallbackBound = (owner: number) => {
+    // The draft lookup can beat both other requests on a fresh page.
+    if (
+      !withCallback ||
+      submitted ||
+      submissionInFlight.current ||
+      connections.loading ||
+      localNodes.loading
+    )
+      return;
+    let same = false;
+    if (pendingRequest.current) {
+      try {
+        const path = local
+          ? "/api/master/local-transfers"
+          : "/api/master/add-buckets";
+        same =
+          JSON.stringify({ path, payload: [buildRequest()] }) ===
+          pendingRequest.current.fingerprint;
+      } catch {
+        // Changing a connection or Agent can invalidate this form on reload.
+      }
+    }
+    pendingRequest.current = undefined;
+    submittedDraft.current = same;
+    setSubmitted(same);
+    if (same) clearSavedDraft(storageKey);
+    setPrecheck(null);
+    precheckRequest.current = null;
+    setForm(clearConsumedAddress);
+    setDraftRestored(false);
+    setSubmission({
+      severity: same ? "success" : "warning",
+      title: same ? tr("迁移任务已提交") : tr("提交结果待核对"),
+      message: tr("回调已绑定任务 #{id}。", { id: owner }),
+      taskIds: [owner],
+    });
+  };
   const submit = async (validateOnly = false) => {
-    if (submissionInFlight.current || submitted) return;
+    if (submissionInFlight.current || submitted || needsCallback) return;
     submissionInFlight.current = true;
     setSubmission(null);
     let payload: Payload[];
@@ -1100,6 +961,7 @@ export default function CreateTransfer() {
         const writeUnchecked = checked.nodeBindings.some(
           (binding) => binding.valid && binding.code === WRITE_NOT_CHECKED,
         );
+        if (reason && hasProbeDetail(reason)) return;
         notify(
           checked.valid
             ? unchecked
@@ -1109,7 +971,9 @@ export default function CreateTransfer() {
                 : tr("所有节点预检通过")
             : checked.nodeBindings.some((binding) => !binding.valid) || !reason
               ? tr("预检完成，存在未通过的节点。")
-              : tr("预检未通过：{reason}", { reason }),
+              : tr("预检未通过：{reason}", {
+                  reason: problemSummary(reason, criteria),
+                }),
           checked.valid && !unchecked && !writeUnchecked
             ? "success"
             : "warning",
@@ -1122,7 +986,8 @@ export default function CreateTransfer() {
           ? "/api/master/import"
           : "/api/master/add-buckets";
       const fingerprint = JSON.stringify({ path, payload });
-      if (pendingRequest.current?.fingerprint !== fingerprint) {
+      const replay = pendingRequest.current?.fingerprint === fingerprint;
+      if (!replay || !pendingRequest.current) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         pendingRequest.current = {
           id: Array.from(bytes, (byte) =>
@@ -1133,22 +998,18 @@ export default function CreateTransfer() {
       }
       // Persist before sending: a lost response or page reload must retry the
       // same logical creation. A changed payload gets a new request identity.
-      try {
-        sessionStorage.setItem(
-          DRAFT_KEY,
-          JSON.stringify({
-            version: 1,
-            form,
-            tab,
-            batchKind,
-            batchFormat,
-            batchText,
-            pendingRequest: pendingRequest.current,
-          } satisfies Draft),
-        );
-      } catch {
-        // The in-memory identity still protects retries in this page.
-      }
+      const draft: Draft = {
+        version: 1,
+        form,
+        tab,
+        batchKind,
+        batchFormat,
+        batchText,
+      };
+      saveDraft(storageKey, {
+        ...draft,
+        pendingRequest: pendingRequest.current,
+      });
       const response = await api<Record<string, unknown>>(path, {
         method: "POST",
         body: payload,
@@ -1158,15 +1019,15 @@ export default function CreateTransfer() {
         string,
         unknown
       >;
-      const count = Number(
+      const reported =
         result[
           isLocal
             ? "acceptedCount"
             : path.endsWith("/import")
               ? "importedCount"
               : "addedCount"
-        ],
-      );
+        ];
+      const count = typeof reported === "number" ? reported : NaN;
       const partial =
         result.partial === true ||
         Number(result.unknownCount || 0) > 0 ||
@@ -1181,6 +1042,19 @@ export default function CreateTransfer() {
       ) {
         setPrecheck(null);
         precheckRequest.current = null;
+      }
+      const problems = rowProblems(result.validationErrors, payload.length);
+      if (definitelyRejected(result, reported, payload.length, replay)) {
+        pendingRequest.current = undefined;
+        saveDraft(storageKey, draft);
+        setSubmission({
+          severity: "error",
+          title: tr("任务未创建"),
+          message: problems[0],
+          details: problems.slice(1),
+        });
+        setDraftRestored(false);
+        return;
       }
       const rawIds =
         isLocal && Array.isArray(result.parentTaskIds)
@@ -1212,23 +1086,21 @@ export default function CreateTransfer() {
           value3: item.nodeBindings?.length ?? 0,
         }),
       );
-      details.push(...rowProblems(result.validationErrors, payload.length));
+      details.push(...problems);
       if (partial)
         details.push(
           tr("部分任务可能已受理。重试前请核对任务列表，避免重复提交。"),
         );
-      const message = tr(
-        "提交 {value1} 个任务，{value2}。{value3}任务自动执行，可在“迁移任务”中查看状态。",
-        {
-          value1: payload.length,
-          value2: Number.isFinite(count)
-            ? tr("已受理 {value1} 个", { value1: count })
-            : tr("服务端未确认受理数量"),
-          value3: ids.length
-            ? tr("任务 ID：{value1}。", { value1: ids.join("、") })
-            : "",
-        },
-      );
+      const message = tr("提交 {value1} 个任务，{value2}。{value3}{start}", {
+        value1: payload.length,
+        value2: Number.isFinite(count)
+          ? tr("已受理 {value1} 个", { value1: count })
+          : tr("服务端未确认受理数量"),
+        value3: ids.length
+          ? tr("任务 ID：{value1}。", { value1: ids.join(tr("、")) })
+          : "",
+        start: partial ? "" : tr("任务将自动执行。"),
+      });
       setSubmission({
         severity: partial ? "warning" : "success",
         title: partial ? tr("提交结果待核对") : tr("迁移任务已提交"),
@@ -1237,10 +1109,13 @@ export default function CreateTransfer() {
         taskIds: ids,
       });
       submittedDraft.current = true;
-      if (!partial) pendingRequest.current = undefined;
+      if (!partial) {
+        pendingRequest.current = undefined;
+        if (withCallback) setForm(clearConsumedAddress);
+      }
       setSubmitted(true);
       setDraftRestored(false);
-      if (!partial) clearSavedDraft();
+      if (!partial) clearSavedDraft(storageKey);
       notify(
         partial ? tr("部分任务未确认，请核对提交结果") : tr("迁移任务已提交"),
         partial ? "warning" : "success",
@@ -1435,59 +1310,13 @@ export default function CreateTransfer() {
         </Button>
       </Stack>
       {form.bindings.length > 1 && (
-        <Alert severity="info">
-          {tr("多个节点必须访问同一共享存储中的同一份数据，挂载路径可以不同。")}
-        </Alert>
+        <SharedCheckOption
+          scope="create"
+          direction={form.direction}
+          checked={form.skipSharedCheck}
+          onChange={(skipSharedCheck) => update({ skipSharedCheck })}
+        />
       )}
-      {form.bindings.length > 1 && (
-        <Box>
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={form.skipSharedCheck}
-                onChange={(event) => {
-                  if (!event.target.checked) {
-                    update({ skipSharedCheck: false });
-                    return;
-                  }
-                  setSkipDialogOpen(true);
-                }}
-              />
-            }
-            label={tr("跳过共享目录校验（不推荐）")}
-          />
-          <Typography variant="caption" color="text.secondary" display="block">
-            {form.direction === "OSS_TO_LOCAL"
-              ? tr(
-                  "仅在确定所有节点挂载同一份存储、但校验无法通过时使用。下载目标必须可写，预检会通过一个节点写入测试文件、由所有节点读取来校验。",
-                )
-              : tr(
-                  "仅在确定所有节点挂载同一份存储、但校验无法通过时使用。所有节点都无法写入测试文件（无写入权限、只读或存储已满）的上传源通常无需跳过：预检会改为抽样比对最多 16 个文件的大小及首尾各 64 KiB，这弱于测试文件校验，内容相同的不同副本也能通过。",
-                )}
-          </Typography>
-        </Box>
-      )}
-      {form.bindings.length > 1 && form.skipSharedCheck && (
-        <Alert severity="warning" data-testid="skip-shared-check-warning">
-          {form.direction === "OSS_TO_LOCAL"
-            ? tr(
-                "已跳过共享目录校验：系统不会验证各节点写入的是同一份存储。若实际不是，下载的文件会分散在各节点各自的目录中，没有一个目录完整，任务仍会显示成功。",
-              )
-            : tr(
-                "已跳过共享目录校验：系统不会验证各节点看到的是同一份存储。若实际不是，可能漏传文件或从错误的副本上传，任务仍会显示成功。",
-              )}
-        </Alert>
-      )}
-      <SkipSharedCheckDialog
-        open={skipDialogOpen}
-        direction={form.direction}
-        scope="create"
-        onCancel={() => setSkipDialogOpen(false)}
-        onConfirm={() => {
-          setSkipDialogOpen(false);
-          update({ skipSharedCheck: true });
-        }}
-      />
       {form.direction === "OSS_TO_LOCAL" && form.sourceMode === "object" && (
         <TextField
           label={tr("目标相对路径（可选）")}
@@ -1502,88 +1331,71 @@ export default function CreateTransfer() {
 
   const sourceCard = (
     <EndpointCard
-      title={tr("迁移源")}
-      description={
-        form.direction === "LOCAL_TO_OSS"
-          ? tr("执行节点上的文件或目录")
-          : tr("待迁移的存储桶或对象")
-      }
-      icon={
-        form.direction === "LOCAL_TO_OSS" ? (
-          <StorageOutlined />
-        ) : (
-          <CloudOutlined />
-        )
-      }
+      source
+      direction={form.direction}
+      onChange={(direction) => update({ direction })}
     >
       {form.direction === "LOCAL_TO_OSS" ? (
         localFields
+      ) : form.direction === "URL_TO_OSS" ? (
+        <URLFields value={form.urls} onChange={(urls) => update({ urls })} />
       ) : (
         <>
           <OssFields
             side="源"
             configs={configs}
-            alias={form.sourceAlias}
+            connection={sourceConnection}
             bucket={form.sourceBucket}
             onAlias={(value) =>
               update({ sourceAlias: value, sourceBucket: "" })
             }
             onBucket={(value) => update({ sourceBucket: value })}
           />
-          <SelectField
-            label={tr("迁移范围")}
-            value={form.sourceMode}
-            onChange={(e) =>
-              update({
-                sourceMode: e.target.value as TransferForm["sourceMode"],
-              })
-            }
-          >
-            <MenuItem value="all">{tr("整个存储桶")}</MenuItem>
-            <MenuItem value="prefix">{tr("按对象前缀筛选")}</MenuItem>
-            <MenuItem value="object">{tr("单个对象")}</MenuItem>
-          </SelectField>
-          {form.sourceMode !== "all" && (
-            <TextField
-              required
-              label={
-                form.sourceMode === "object"
-                  ? tr("源对象 Key")
-                  : tr("源对象前缀")
+          <Box sx={form.sourceMode === "all" ? { display: "grid" } : pairGrid}>
+            <SelectField
+              label={tr("迁移范围")}
+              value={form.sourceMode}
+              onChange={(e) =>
+                update({
+                  sourceMode: e.target.value as TransferForm["sourceMode"],
+                })
               }
-              value={form.sourceSelection}
-              onChange={(e) => update({ sourceSelection: e.target.value })}
-              placeholder={
-                form.sourceMode === "object"
-                  ? "backups/database.tar.gz"
-                  : "backups/"
-              }
-              helperText={
-                form.sourceMode === "object"
-                  ? tr("填写完整对象 Key，区分大小写。")
-                  : tr("仅迁移 Key 以此前缀开头的对象，区分大小写。")
-              }
-            />
-          )}
+            >
+              <MenuItem value="all">{tr("整个存储桶")}</MenuItem>
+              <MenuItem value="prefix">{tr("按对象前缀筛选")}</MenuItem>
+              <MenuItem value="object">{tr("单个对象")}</MenuItem>
+            </SelectField>
+            {form.sourceMode !== "all" && (
+              <TextField
+                required
+                label={
+                  form.sourceMode === "object"
+                    ? tr("源对象 Key")
+                    : tr("源对象前缀")
+                }
+                value={form.sourceSelection}
+                onChange={(e) => update({ sourceSelection: e.target.value })}
+                placeholder={
+                  form.sourceMode === "object"
+                    ? "backups/database.tar.gz"
+                    : "backups/"
+                }
+                title={
+                  form.sourceMode === "object"
+                    ? tr("填写完整对象 Key，区分大小写。")
+                    : tr("仅迁移 Key 以此前缀开头的对象，区分大小写。")
+                }
+              />
+            )}
+          </Box>
         </>
       )}
     </EndpointCard>
   );
   const destinationCard = (
     <EndpointCard
-      title={tr("迁移目标")}
-      description={
-        form.direction === "OSS_TO_LOCAL"
-          ? tr("执行节点或共享存储上的目标目录")
-          : tr("接收数据的存储桶")
-      }
-      icon={
-        form.direction === "OSS_TO_LOCAL" ? (
-          <FolderOutlined />
-        ) : (
-          <CloudOutlined />
-        )
-      }
+      direction={form.direction}
+      onChange={(direction) => update({ direction })}
     >
       {form.direction === "OSS_TO_LOCAL" ? (
         localFields
@@ -1592,7 +1404,7 @@ export default function CreateTransfer() {
           <OssFields
             side="目标"
             configs={configs}
-            alias={form.destinationAlias}
+            connection={destinationConnection}
             bucket={form.destinationBucket}
             onAlias={(value) =>
               update({ destinationAlias: value, destinationBucket: "" })
@@ -1776,9 +1588,20 @@ export default function CreateTransfer() {
 
   return (
     <Stack spacing={3}>
+      <RemoveDraftDialog
+        id={
+          sourceEdit?.id === form.callbackDraftId ? sourceEdit?.id : undefined
+        }
+        onCancel={() => setSourceEdit(undefined)}
+        onRemoved={() => {
+          setSourceEdit(undefined);
+          if (!sourceEdit || sourceEdit.id !== form.callbackDraftId) return;
+          if (sourceEdit.patch) applyEdit(sourceEdit.patch, true);
+          else resetDraft();
+        }}
+      />
       <PageHeader
         title={tr("创建迁移")}
-        description={tr("配置迁移源、目标、范围和执行方式。")}
         action={
           <Button
             component={Link}
@@ -1814,7 +1637,7 @@ export default function CreateTransfer() {
       {draftRestored && initialDraft?.skippedSubmission && (
         <Alert severity="warning" data-testid="draft-skipped-submission">
           {tr(
-            "上次提交时选择了跳过共享目录校验，该提交可能已被受理。重试前请先在“迁移任务”中核对；如需按原样重试，请重新勾选“跳过共享目录校验（不推荐）”，以便沿用原请求标识。",
+            "上次提交跳过了共享目录校验，可能已受理。请先核对任务列表。原样重试时需再次勾选跳过，才能沿用原请求 ID。",
           )}
         </Alert>
       )}
@@ -1863,66 +1686,33 @@ export default function CreateTransfer() {
                     display: "grid",
                     gridTemplateColumns: {
                       xs: "1fr",
-                      md: "repeat(3, minmax(0, 1fr))",
+                      lg: "repeat(2,minmax(0,1fr))",
                     },
-                    gap: 1.5,
-                  }}
-                >
-                  {directions.map((direction) => (
-                    <Button
-                      key={direction.value}
-                      onClick={() =>
-                        update({
-                          direction: direction.value,
-                        })
-                      }
-                      aria-pressed={form.direction === direction.value}
-                      variant="outlined"
-                      sx={{
-                        p: 2,
-                        justifyContent: "flex-start",
-                        textAlign: "left",
-                        borderRadius: radii.inset,
-                        borderColor:
-                          form.direction === direction.value
-                            ? "primary.main"
-                            : "divider",
-                        bgcolor:
-                          form.direction === direction.value
-                            ? "action.selected"
-                            : "background.paper",
-                        color:
-                          form.direction === direction.value
-                            ? "primary.main"
-                            : "text.primary",
-                      }}
-                    >
-                      <Stack direction="row" spacing={1.5} alignItems="center">
-                        {direction.icon}
-                        <Box>
-                          <Typography variant="subtitle2">
-                            {direction.title}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {direction.description}
-                          </Typography>
-                        </Box>
-                      </Stack>
-                    </Button>
-                  ))}
-                </Box>
-                <Box
-                  sx={{
-                    display: "grid",
-                    gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" },
                     gap: 2.5,
-                    alignItems: "start",
+                    alignItems: "stretch",
                   }}
+                  data-testid="transfer-endpoints"
                 >
                   {sourceCard}
                   {destinationCard}
                 </Box>
+                <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
+                  <TransferOptions
+                    form={form}
+                    onChange={update}
+                    sourceValid={!!sourceConnection}
+                    onBound={onCallbackBound}
+                    disabled={!!busy}
+                    submitted={submitted}
+                  />
+                </Paper>
+                <TransferCriteria
+                  rows={form.criteria}
+                  onChange={(criteria) => update({ criteria })}
+                />
                 <Accordion
+                  expanded={optionsOpen}
+                  onChange={(_, open) => setOptionsOpen(open)}
                   disableGutters
                   elevation={0}
                   sx={{
@@ -1941,13 +1731,10 @@ export default function CreateTransfer() {
                         <Typography fontWeight={600}>
                           {tr("迁移选项")}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {tr("冲突处理、节点分发、时间与限速")}
-                        </Typography>
                       </Box>
                     </Stack>
                   </AccordionSummary>
-                  <AccordionDetails sx={{ px: 3, pb: 3 }}>
+                  <AccordionDetails sx={{ px: { xs: 2, md: 3 }, pb: 3 }}>
                     <Box
                       sx={{
                         display: "grid",
@@ -2037,25 +1824,8 @@ export default function CreateTransfer() {
                           </Tooltip>
                         </Stack>
                       )}
-                      <SelectField
-                        label={tr("目标已存在时")}
-                        value={form.conflictPolicy}
-                        onChange={(e) =>
-                          update({
-                            conflictPolicy: e.target
-                              .value as TransferForm["conflictPolicy"],
-                          })
-                        }
-                        helperText={conflictPolicyHelp(form.conflictPolicy)}
-                      >
-                        {conflictPolicies.map((policy) => (
-                          <MenuItem key={policy} value={policy}>
-                            {conflictPolicyLabel(policy)}
-                          </MenuItem>
-                        ))}
-                      </SelectField>
                       {form.direction !== "LOCAL_TO_OSS" && (
-                        <SelectField
+                        <TransferSelect
                           label={tr("节点分发方式")}
                           value={form.distributionMode}
                           onChange={(e) =>
@@ -2064,60 +1834,54 @@ export default function CreateTransfer() {
                                 .value as TransferForm["distributionMode"],
                             })
                           }
-                          helperText={
-                            local &&
-                            form.bindings.length === 1 &&
-                            form.distributionMode === "balanced"
-                              ? tr("当前仅绑定一个节点，任务将在该节点执行。")
-                              : tr(
-                                  "亲和分发优先使用固定节点；均衡分发将任务分配给可用节点。",
-                                )
+                          hintLabel={tr("分发方式说明")}
+                          hint={
+                            local && form.bindings.length === 1
+                              ? tr("仅在已绑定的节点上执行。")
+                              : form.distributionMode === "affinity"
+                                ? tr("优先使用固定节点。")
+                                : tr("由可用节点分担任务。")
                           }
                         >
                           <MenuItem value="affinity">{tr("亲和分发")}</MenuItem>
                           <MenuItem value="balanced">{tr("均衡分发")}</MenuItem>
-                        </SelectField>
+                        </TransferSelect>
                       )}
-                      <TextField
-                        label={tr("修改时间晚于（可选）")}
-                        type="datetime-local"
-                        value={form.dateAfter}
-                        onChange={(e) => update({ dateAfter: e.target.value })}
-                        slotProps={{ inputLabel: { shrink: true } }}
-                        helperText={
-                          serverZone
-                            ? tr("时间按服务端时区（{zone}）解释。", {
-                                zone: serverZone,
-                              })
-                            : tr("时间按服务端时区解释。")
-                        }
-                      />
-                      <TextField
-                        label={tr("修改时间早于（可选）")}
-                        type="datetime-local"
-                        value={form.dateBefore}
-                        onChange={(e) => update({ dateBefore: e.target.value })}
-                        slotProps={{ inputLabel: { shrink: true } }}
-                      />
                       {form.direction === "OSS_TO_LOCAL" && (
-                        <SelectField
-                          label={tr("分段下载")}
-                          value={form.rangedDownload}
-                          onChange={(e) =>
-                            update({
-                              rangedDownload: e.target.value as RangedDownload,
-                            })
-                          }
-                          helperText={tr(
-                            "自动适合绝大多数场景：128 MiB 及以上的对象按字节范围并发下载并按顺序写入。仅当执行节点内存受限、存储限制大量并发 GET 请求，或技术支持建议时选择停用；创建后不可更改。",
-                          )}
-                        >
-                          <MenuItem value="auto">{tr("自动（默认）")}</MenuItem>
-                          <MenuItem value="off">{tr("停用")}</MenuItem>
-                        </SelectField>
+                        <Box sx={{ minWidth: 0 }}>
+                          <TransferSelect
+                            label={tr("分段下载")}
+                            value={form.rangedDownload}
+                            onChange={(e) =>
+                              update({
+                                rangedDownload: e.target
+                                  .value as RangedDownload,
+                              })
+                            }
+                            hintLabel={tr("分段下载说明")}
+                            hint={tr(
+                              "自动模式并行下载 128 MiB 及以上的对象。内存或 GET 并发受限时可停用。",
+                            )}
+                          >
+                            <MenuItem value="auto">
+                              {tr("自动（默认）")}
+                            </MenuItem>
+                            <MenuItem value="off">{tr("停用")}</MenuItem>
+                          </TransferSelect>
+                          <Typography
+                            component="p"
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ mt: 0.5, mx: 1.75 }}
+                          >
+                            {tr("创建后不可更改。")}
+                          </Typography>
+                        </Box>
                       )}
                       <Box sx={{ gridColumn: "1 / -1" }}>
-                        <Divider sx={{ mb: 2.5 }} />
+                        {form.direction !== "LOCAL_TO_OSS" && (
+                          <Divider sx={{ mb: 2.5 }} />
+                        )}
                         <Stack
                           direction="row"
                           spacing={1}
@@ -2161,18 +1925,6 @@ export default function CreateTransfer() {
             ) : (
               <Paper variant="outlined" sx={{ p: { xs: 2.5, md: 3 } }}>
                 <Stack spacing={2.5}>
-                  <Box>
-                    <Typography variant="h6">{tr("批量导入")}</Typography>
-                    <Typography
-                      variant="body2"
-                      color="text.secondary"
-                      sx={{ mt: 0.5 }}
-                    >
-                      {tr(
-                        "选择任务类型，粘贴数据或读取文件。提交后保留输入数据供核对。",
-                      )}
-                    </Typography>
-                  </Box>
                   <Box
                     sx={{
                       display: "grid",
@@ -2212,14 +1964,14 @@ export default function CreateTransfer() {
                   {batchKind === "tasks" && (
                     <Alert severity="info">
                       {tr(
-                        "用于按 Key 范围导入 OSS 子任务。支持 startKey、endKey 和 workerNode，留空 workerNode 时由集群分配。每个子任务从 startKey 之后完整扫描其范围，不会从断点继续；目标端已存在的对象按冲突策略处理。",
+                        "从 startKey 之后重新扫描指定范围，不从断点继续。已有对象按冲突策略处理。workerNode 留空时自动分配。",
                       )}
                     </Alert>
                   )}
                   {batchKind === "buckets" && batchFormat === "csv" && (
                     <Alert severity="info">
                       {tr(
-                        "每行一个任务：源连接/源桶,目标连接/目标桶,修改时间晚于,是否覆盖,分发模式。后三项可留空。前缀或修改时间早于筛选请使用 JSON。目标命名规则和任务带宽上限请使用 JSON 配置。",
+                        "每行一个任务，格式为“源连接/源桶,目标连接/目标桶,修改时间晚于,是否覆盖,分发模式”。后三项可留空。前缀、修改时间上限、目标命名和限速请用 JSON。",
                       )}
                     </Alert>
                   )}
@@ -2285,7 +2037,7 @@ export default function CreateTransfer() {
                       data-testid="batch-marker-warning"
                     >
                       {tr(
-                        "第 {rows} 项设置了 marker，marker 不会被使用：这些子任务从 startKey 之后完整扫描各自的范围，不会从断点继续；目标端已存在的对象按冲突策略处理。",
+                        "第 {rows} 项的 marker 将被忽略，扫描从 startKey 之后重新开始。",
                         { rows: batchMarkerRows.join(", ") },
                       )}
                     </Alert>
@@ -2296,7 +2048,7 @@ export default function CreateTransfer() {
                       data-testid="batch-skip-shared-check-warning"
                     >
                       {tr(
-                        "第 {rows} 项跳过了共享目录校验：系统不会验证这些任务的各执行节点挂载的是同一份存储。若实际不是，上传可能漏传文件或从错误的副本读取，下载的文件会分散在各节点各自的目录中，任务仍会显示成功；自动接管也不做校验。之后添加节点时仍会校验共享目录，除非届时再次确认跳过。",
+                        "第 {rows} 项跳过了共享目录校验，自动接管时也不校验。若节点挂载不同目录，可能漏传、上传错误的副本或将下载文件分散到各节点，任务仍可能显示成功。后续新增节点默认校验。",
                         { rows: batchSkippedRows.join(", ") },
                       )}
                     </Alert>
@@ -2376,28 +2128,33 @@ export default function CreateTransfer() {
                         ? tr("节点预检未通过")
                         : tr("预检未通过")}
                   </AlertTitle>
+                  {sharedNote && (
+                    <Typography variant="body2">{sharedNote}</Typography>
+                  )}
                   {/* The reasons for refused rows, also those of no node. */}
                   {precheckProblems.map((problem, index) => (
                     <Typography
                       key={index}
+                      component="div"
                       variant="body2"
                       sx={{ overflowWrap: "anywhere", mb: 0.5 }}
                     >
-                      {problem}
+                      <TransferProblem message={problem} criteria={criteria} />
                     </Typography>
                   ))}
-                  {tr(
-                    "通过 {passed} / {total} 个节点配置。修改配置后需重新预检。",
-                    {
-                      passed: precheck.nodeBindings
-                        .filter((binding) => binding.valid)
-                        .length.toLocaleString(getLocale()),
-                      total:
-                        precheck.nodeBindings.length.toLocaleString(
-                          getLocale(),
-                        ),
-                    },
-                  )}
+                  {!detailedProbe &&
+                    tr(
+                      "通过 {passed} / {total} 个节点配置。修改配置后需重新预检。",
+                      {
+                        passed: precheck.nodeBindings
+                          .filter((binding) => binding.valid)
+                          .length.toLocaleString(getLocale()),
+                        total:
+                          precheck.nodeBindings.length.toLocaleString(
+                            getLocale(),
+                          ),
+                      },
+                    )}
                 </Alert>
                 <Stack divider={<Divider />} sx={{ px: 2.5 }}>
                   {precheck.nodeBindings.map((binding, index) => (
@@ -2419,24 +2176,35 @@ export default function CreateTransfer() {
                         >
                           {binding.localPath}
                         </Typography>
-                        {(!binding.valid ||
-                          binding.pathType === "MISSING" ||
-                          !!binding.message) && (
-                          <Typography
-                            variant="body2"
-                            color={
-                              !binding.valid
-                                ? "error.main"
-                                : uncheckedBinding(binding)
-                                  ? "warning.main"
-                                  : "text.secondary"
-                            }
-                          >
-                            {binding.message ||
-                              binding.code ||
-                              tr(binding.valid ? "将创建目录" : "预检失败")}
-                          </Typography>
-                        )}
+                        {!(
+                          hasProbeDetail(binding.message) &&
+                          precheckProblems.some((p) =>
+                            p.endsWith(binding.message!),
+                          )
+                        ) &&
+                          (!binding.valid ||
+                            binding.pathType === "MISSING" ||
+                            (!!binding.message && !sharedNote)) && (
+                            <Typography
+                              component="div"
+                              variant="body2"
+                              color={
+                                !binding.valid
+                                  ? "error.main"
+                                  : uncheckedBinding(binding)
+                                    ? "warning.main"
+                                    : "text.secondary"
+                              }
+                            >
+                              <TransferProblem
+                                message={
+                                  binding.message ||
+                                  binding.code ||
+                                  tr(binding.valid ? "将创建目录" : "预检失败")
+                                }
+                              />
+                            </Typography>
+                          )}
                       </Box>
                       <Chip
                         size="small"
@@ -2495,7 +2263,10 @@ export default function CreateTransfer() {
                 }
               >
                 <AlertTitle>{submission.title}</AlertTitle>
-                {submission.message}
+                <TransferProblem
+                  message={submission.message}
+                  criteria={criteria}
+                />
                 {(submission.taskIds?.length || 0) > 1 && (
                   <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1 }}>
                     {submission.taskIds!.map((taskId) => (
@@ -2515,7 +2286,9 @@ export default function CreateTransfer() {
                 {submission.details && submission.details.length > 0 && (
                   <Box component="ul" sx={{ pl: 2, mb: 0 }}>
                     {submission.details.map((detail, index) => (
-                      <li key={index}>{detail}</li>
+                      <li key={index}>
+                        <TransferProblem message={detail} criteria={criteria} />
+                      </li>
                     ))}
                   </Box>
                 )}
@@ -2531,9 +2304,7 @@ export default function CreateTransfer() {
                 <Box>
                   <Typography variant="subtitle2">
                     {tab === 0
-                      ? directions.find(
-                          (direction) => direction.value === form.direction,
-                        )?.title
+                      ? directionTitle(form.direction)
                       : tr("批量创建迁移任务")}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
@@ -2564,15 +2335,23 @@ export default function CreateTransfer() {
                   </Typography>
                 </Box>
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                  <Button disabled={Boolean(busy)} onClick={resetDraft}>
-                    {tr("重置草稿")}
-                  </Button>
-                  {requiresPrecheck && (
-                    <Tooltip
-                      title={tr(
-                        "检查执行节点和本地路径；多节点会验证共享目录。",
-                      )}
+                  <Tooltip
+                    describeChild
+                    title={tr("草稿仅保存在当前标签页。重置将清空表单。")}
+                  >
+                    <Button
+                      disabled={Boolean(busy)}
+                      onClick={() =>
+                        form.callbackDraftId
+                          ? setSourceEdit({ id: form.callbackDraftId })
+                          : resetDraft()
+                      }
                     >
+                      {tr("重置草稿")}
+                    </Button>
+                  </Tooltip>
+                  {requiresPrecheck && (
+                    <Tooltip describeChild title={tr("检查执行节点和本地路径")}>
                       <span>
                         <Button
                           fullWidth
@@ -2584,7 +2363,7 @@ export default function CreateTransfer() {
                               <CheckCircleOutlineRounded />
                             )
                           }
-                          disabled={Boolean(busy) || submitted}
+                          disabled={Boolean(busy) || submitted || needsCallback}
                           onClick={() => void submit(true)}
                         >
                           {busy === "validate"
@@ -2612,11 +2391,15 @@ export default function CreateTransfer() {
                       type="submit"
                       variant="contained"
                       disabled={
-                        Boolean(busy) || (requiresPrecheck && !precheck?.valid)
+                        Boolean(busy) ||
+                        needsCallback ||
+                        (requiresPrecheck && !precheck?.valid)
                       }
                       startIcon={
                         busy === "create" ? (
                           <CircularProgress size={17} color="inherit" />
+                        ) : withCallback ? (
+                          <PlayArrowRounded />
                         ) : (
                           <RocketLaunchOutlined />
                         )
@@ -2625,32 +2408,23 @@ export default function CreateTransfer() {
                       {busy === "create"
                         ? tr("正在提交")
                         : tab === 0
-                          ? tr("创建迁移任务")
+                          ? withCallback
+                            ? tr("创建并开始同步")
+                            : tr("创建迁移任务")
                           : tr("导入任务")}
                     </Button>
                   )}
                 </Stack>
               </Stack>
-              {requiresPrecheck && (
+              {requiresPrecheck && !precheck?.valid && !submitted && (
                 <Typography
                   variant="caption"
                   color="text.secondary"
                   sx={{ display: "block", mt: 1.5 }}
                 >
-                  {tr(
-                    precheck?.valid
-                      ? "多节点预检会读写临时文件，验证共享目录。"
-                      : "请先通过预检，再创建任务。",
-                  )}
+                  {tr("请先通过预检，再创建任务。")}
                 </Typography>
               )}
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                sx={{ display: "block", mt: 1 }}
-              >
-                {tr("未提交的配置自动保存在当前标签页，切换页面后可继续填写。")}
-              </Typography>
             </Paper>
           </Stack>
         </Box>

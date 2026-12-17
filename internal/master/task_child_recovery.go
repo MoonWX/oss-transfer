@@ -105,6 +105,13 @@ func (s *Server) recoverChild(ctx context.Context, id int64, number int) (parent
 		return
 	}
 	child = children[0]
+	if parent.Sync != nil && child.Record != nil {
+		switch child.Record.Status {
+		case execution.Completed, execution.Failed, execution.PartialFailed:
+			err = errChildNotRecoverable
+			return
+		}
+	}
 	if err = s.checkTaskEnrollments(parent); err != nil {
 		return
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/task"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -152,7 +153,7 @@ func (a *reportAPI) downloadLocal(w http.ResponseWriter, r *http.Request) {
 	}
 	parents := []task.Parent{}
 	for _, p := range all {
-		if p.Spec.Direction == "OSS_TO_OSS" || p.Deleted || p.Purged {
+		if !task.LocalDirection(p.Spec.Direction) || p.Deleted || p.Purged {
 			continue
 		}
 		if !task.Ended(p.Status) {
@@ -210,19 +211,20 @@ var reportReasonMeanings = map[string]string{
 }
 
 type reportCoverage struct {
-	LegacyHistorical     bool              `json:"legacyHistorical,omitempty"`
-	LegacyOriginalStatus string            `json:"legacyOriginalStatus,omitempty"`
-	ParentTaskID         int64             `json:"parentTaskId"`
-	Complete             bool              `json:"complete"`
-	Status               string            `json:"status"`
-	ScanComplete         bool              `json:"scanComplete"`
-	Stable               bool              `json:"stableSnapshot"`
-	CountsReconciled     bool              `json:"countsReconciled"`
-	FileRows             int64             `json:"fileRows"`
-	ResultCounts         map[string]int64  `json:"resultCounts"`
-	ResultBytes          map[string]int64  `json:"resultBytes"`
-	PartialReasons       []string          `json:"partialReasons"`
-	NodeIssues           map[string]string `json:"nodeIssues"`
+	Filters              []objectfilter.Rule `json:"filters,omitempty"`
+	LegacyHistorical     bool                `json:"legacyHistorical,omitempty"`
+	LegacyOriginalStatus string              `json:"legacyOriginalStatus,omitempty"`
+	ParentTaskID         int64               `json:"parentTaskId"`
+	Complete             bool                `json:"complete"`
+	Status               string              `json:"status"`
+	ScanComplete         bool                `json:"scanComplete"`
+	Stable               bool                `json:"stableSnapshot"`
+	CountsReconciled     bool                `json:"countsReconciled"`
+	FileRows             int64               `json:"fileRows"`
+	ResultCounts         map[string]int64    `json:"resultCounts"`
+	ResultBytes          map[string]int64    `json:"resultBytes"`
+	PartialReasons       []string            `json:"partialReasons"`
+	NodeIssues           map[string]string   `json:"nodeIssues"`
 	// SharedCheckSkipped does not make a report incomplete: the report is
 	// complete about what the nodes did, but not about which storage they saw.
 	SharedCheckSkipped bool `json:"sharedCheckSkipped,omitempty"`
@@ -231,7 +233,7 @@ type reportCoverage struct {
 const sharedCheckSkippedMeaning = "The shared directory check was skipped at the operator's request, so some or all of the execution nodes were not verified to see the same storage: every node when the skip was chosen at creation, and the added nodes when it was chosen while adding nodes. If they did not, an upload can miss files or read them from different copies, and a download leaves the files split across separate directories with none of them complete; every row can still report success."
 
 func newCoverage(p task.Parent) reportCoverage {
-	return reportCoverage{SharedCheckSkipped: p.Spec.SharedCheckSkipped, ParentTaskID: p.ID, Status: p.Status, ScanComplete: p.ScanComplete, Stable: true, ResultCounts: map[string]int64{"SUCCESS": 0, "SKIPPED": 0, "FAILED": 0, "UNPROCESSED": 0, "UNKNOWN": 0}, ResultBytes: map[string]int64{}, PartialReasons: []string{}, NodeIssues: map[string]string{}}
+	return reportCoverage{Filters: p.Spec.Filters, SharedCheckSkipped: p.Spec.SharedCheckSkipped, ParentTaskID: p.ID, Status: p.Status, ScanComplete: p.ScanComplete, Stable: true, ResultCounts: map[string]int64{"SUCCESS": 0, "SKIPPED": 0, "FAILED": 0, "UNPROCESSED": 0, "UNKNOWN": 0}, ResultBytes: map[string]int64{}, PartialReasons: []string{}, NodeIssues: map[string]string{}}
 }
 
 // reportIssueTimestamps explains the timestamp column of exception-details.csv

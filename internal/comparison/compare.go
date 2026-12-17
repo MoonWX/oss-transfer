@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
 
@@ -21,14 +22,19 @@ type ReaderWrapper func(context.Context, io.ReadCloser, int64) (io.ReadCloser, e
 var comparisonHeadTimeout = 2 * time.Minute
 
 func Validate(r Request) error {
+	_, err := validateRequest(r)
+	return err
+}
+
+func validateRequest(r Request) (*objectfilter.Matcher, error) {
 	if r.ID == "" || len(r.ID) > 128 || strings.ContainsAny(r.ID, "/\x00") ||
-		(r.Mode != "metadata" && r.Mode != "content") || (r.Scope != "prefix" && r.Scope != "object") ||
+		(r.Mode != "metadata" && r.Mode != "content") ||
 		len(r.SourcePrefix) > 1024 || len(r.DestinationPrefix) > 1024 || strings.ContainsRune(r.SourcePrefix+r.DestinationPrefix, '\x00') ||
 		r.Source.Kind != "S3" || r.Destination.Kind != "S3" ||
-		(r.Scope == "object" && (r.SourcePrefix == "" || r.DestinationPrefix == "")) {
-		return errors.New("invalid comparison request")
+		(r.PublicScope() == "object" && (r.SourcePrefix == "" || r.DestinationPrefix == "")) {
+		return nil, errors.New("invalid comparison request")
 	}
-	return nil
+	return r.matcher()
 }
 
 // RunOptions tunes Run. The zero value compares from the first key.
@@ -62,14 +68,21 @@ type RunOptions struct {
 // returned as is; cancellation returns ctx.Err(). ErrorDetail describes any of
 // them without storage response text.
 func Run(ctx context.Context, r Request, source, dest transferstore.Store, wrap ReaderWrapper, options RunOptions, emit func(Row) error) error {
-	if err := Validate(r); err != nil {
+	matcher, err := validateRequest(r)
+	if err != nil {
 		return err
 	}
-	c := &comparer{request: r, source: source, target: dest, wrap: wrap, onBytes: options.OnBytes}
-	if r.Scope == "object" {
+	c := &comparer{request: r, matcher: matcher, source: source, target: dest, wrap: wrap, onBytes: options.OnBytes}
+	if !r.isPrefix() {
+		if !c.includeKey(r.SourcePrefix) {
+			return ctx.Err()
+		}
 		row := c.object(ctx)
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if row.Status == "" {
+			return nil
 		}
 		return emit(row)
 	}
@@ -78,6 +91,7 @@ func Run(ctx context.Context, r Request, source, dest transferstore.Store, wrap 
 
 // comparer holds one Run's request and stores.
 type comparer struct {
+	matcher        *objectfilter.Matcher
 	request        Request
 	source, target transferstore.Store
 	wrap           ReaderWrapper
@@ -214,6 +228,11 @@ func (c *comparer) merge(ctx context.Context, source, target *comparisonListing,
 		if done {
 			return count, true
 		}
+		// Filter after pairing so a rejected source cannot become an extra
+		// destination. Only selected keys get a sequence, HEAD or content GET.
+		if c.request.Selection != nil && (!c.includeKey(c.request.SourcePrefix+item.key) || !c.includeTime(item.source)) {
+			continue
+		}
 		item.seq = count
 		select {
 		case slots <- struct{}{}:
@@ -329,6 +348,9 @@ func (c *comparer) object(ctx context.Context) Row {
 	r := c.request
 	row := Row{Key: r.SourcePrefix, SourceKey: r.SourcePrefix, DestinationKey: r.DestinationPrefix}
 	a, ae := c.stat(ctx, c.source, r.SourcePrefix)
+	if ae == nil && !c.includeTime(&a) || objectNotFound(ae) && !c.includeTime(nil) {
+		return Row{}
+	}
 	b, be := c.stat(ctx, c.target, r.DestinationPrefix)
 	if sourceErr, targetErr := headFailure(ae), headFailure(be); sourceErr != nil || targetErr != nil {
 		// A side whose HEAD answered keeps its size; one that failed or

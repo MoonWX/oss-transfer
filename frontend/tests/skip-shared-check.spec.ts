@@ -63,24 +63,25 @@ test("skipping the shared check needs an explicit confirmation and sends the ack
   await expect(skipBox(page)).toHaveCount(0);
   await page.getByRole("button", { name: "添加共享存储节点" }).click();
   await expect(skipBox(page)).not.toBeChecked();
+  const sampling = page.getByText(/抽查最多 16 个文件的大小及首尾各 64 KiB/);
+  await expect(sampling).toBeHidden();
+  await page.getByText("共享目录校验方式").click();
+  await expect(sampling).toBeVisible();
+  await expect(sampling).toContainText("内容相同的不同副本也可能通过");
 
   await skipBox(page).click();
   await expect(dialog(page)).toBeVisible();
-  for (const consequence of [
-    "不同节点会从不同的数据中读取对象；",
-    "部分文件可能漏传，或从错误的副本上传；",
-    "任务报告可能显示成功，而目标端实际不完整或不一致；",
-    "节点失联后的自动接管也不做校验，可能在另一个目录上继续执行。",
-  ])
-    await expect(dialog(page).getByText(consequence)).toBeVisible();
-  // A node added later is checked unless that change skips the check itself.
-  await expect(
-    dialog(page).getByText(
-      "之后添加节点时仍会校验共享目录，除非届时再次确认跳过。",
-    ),
-  ).toBeVisible();
+  await expect(dialog(page)).toContainText(
+    "即使任务显示成功，也可能漏传文件或上传错误的副本",
+  );
+  await expect(dialog(page)).toContainText("自动接管时也会跳过校验");
+  await expect(dialog(page)).toContainText("后续新增节点默认校验");
   const confirm = dialog(page).getByRole("button", { name: "跳过校验" });
   await expect(confirm).toBeDisabled();
+  await dialog(page)
+    .getByRole("checkbox", { name: "我已确认所有执行节点挂载的是同一份存储" })
+    .check();
+  await expect(confirm).toBeEnabled();
   await dialog(page).getByRole("button", { name: "取消" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(skipBox(page)).not.toBeChecked();
@@ -105,6 +106,12 @@ test("skipping the shared check needs an explicit confirmation and sends the ack
   ).toBeVisible();
   await expect(page.getByText("节点预检通过", { exact: true })).toHaveCount(0);
   await expect(page.getByText("未校验", { exact: true })).toHaveCount(2);
+  await expect(page.getByText(/已按要求跳过共享目录校验/)).toHaveCount(1);
+  await expect(page.getByText(/多节点预检会读写临时文件/)).toHaveCount(0);
+  await expect(page.getByText("共享目录校验方式")).toHaveCount(0);
+  await expect(page.getByText(/请先通过预检/)).toHaveCount(0);
+  await page.getByRole("button", { name: "运行预检", exact: true }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("检查执行节点和本地路径");
   await page.getByRole("button", { name: "创建迁移任务", exact: true }).click();
   const creation = () =>
     requests.find(
@@ -159,20 +166,18 @@ test("task details keep warning about a skipped shared check", async ({
   await page.goto("/tasks?taskId=1046");
   const warning = page.getByTestId("task-shared-check-skipped");
   await expect(warning).toContainText("此任务跳过了共享目录校验");
-  await expect(warning).toContainText("即使任务显示成功");
+  await expect(warning).toContainText("即使任务成功，单个目录也可能缺少文件");
   // Task 1046 is a download: its consequence is a split destination.
-  await expect(warning).toContainText("下载的文件会分散写入各节点各自的目录");
-  // A node change can record the skip too, and later nodes are still checked.
-  await expect(warning).toContainText("创建任务或添加节点时");
-  await expect(warning).not.toContainText("创建时未验证");
-  await expect(warning).toContainText(
-    "之后添加节点时仍会校验共享目录，除非届时再次确认跳过",
+  await expect(warning).toContainText("下载的文件可能分散到多个目录");
+  const scope = warning.locator("details");
+  await expect(scope).not.toHaveAttribute("open");
+  await scope.getByText("校验范围", { exact: true }).click();
+  await expect(scope).toContainText("每个节点只在自己的目录检查同名文件");
+  await expect(scope).toContainText("新增节点默认会预检");
+  await expect(scope).toContainText(
+    "创建时跳过校验，所有节点在运行和接管时都不再校验。仅在添加节点时跳过，则只影响本次新增节点",
   );
-  // Takeover goes unchecked only where those nodes take the work over.
-  await expect(warning).toContainText(
-    "由这些节点接管失联节点的工作时也不做校验",
-  );
-  await expect(warning).not.toContainText("从错误的副本上传");
+  await expect(warning).not.toContainText("上传错误的副本");
   await page.goto("/tasks?taskId=1048");
   await expect(page.getByText("执行信息", { exact: true })).toBeVisible();
   await expect(page.getByTestId("task-shared-check-skipped")).toHaveCount(0);
@@ -194,13 +199,12 @@ test("a download states a download's consequences and the check it keeps", async
     page.getByText("下载目标必须可写", { exact: false }),
   ).toBeVisible();
   await skipBox(page).click();
-  for (const consequence of [
-    "下载的文件会分散写入各节点各自的目录，没有一个目录包含完整的数据；",
-    "冲突检查（跳过或覆盖已存在的文件）只会检查各节点自己的目录；",
-    "任务报告可能显示成功，而本地目标实际不完整；",
-    "节点失联后的自动接管也不做校验，可能写入另一个目录。",
-  ])
-    await expect(dialog(page).getByText(consequence)).toBeVisible();
+  await expect(dialog(page)).toContainText("下载文件会分散到各节点");
+  await expect(dialog(page)).toContainText("即使任务显示成功，文件也可能不全");
+  await expect(dialog(page)).toContainText(
+    "每个节点只检查自己目录中的同名文件",
+  );
+  await expect(dialog(page)).toContainText("自动接管时也会跳过校验");
   await expect(dialog(page).getByText(/从错误的副本上传/)).toHaveCount(0);
   await expect(dialog(page).getByText(/抽样比对/)).toHaveCount(0);
   await dialog(page)
@@ -208,7 +212,7 @@ test("a download states a download's consequences and the check it keeps", async
     .check();
   await dialog(page).getByRole("button", { name: "跳过校验" }).click();
   await expect(page.getByTestId("skip-shared-check-warning")).toContainText(
-    "下载的文件会分散在各节点各自的目录中",
+    "下载文件会分散到各节点",
   );
 });
 
@@ -242,8 +246,8 @@ test("imported rows that skip the check are named with the consequences", async 
     .getByLabel("任务数据")
     .fill(JSON.stringify([row(false), row(true), row(true)]));
   await expect(warning).toContainText("第 2, 3 项跳过了共享目录校验");
-  await expect(warning).toContainText("下载的文件会分散在各节点各自的目录中");
-  await expect(warning).toContainText("之后添加节点时仍会校验共享目录");
+  await expect(warning).toContainText("下载文件分散到各节点");
+  await expect(warning).toContainText("后续新增节点默认校验");
 });
 
 test("a restored draft says that a skipped submission may already be accepted", async ({
@@ -266,7 +270,7 @@ test("a restored draft says that a skipped submission may already be accepted", 
   });
   await page.reload();
   await expect(page.getByTestId("draft-skipped-submission")).toContainText(
-    "该提交可能已被受理",
+    "可能已受理",
   );
   // The skip itself is never restored without a fresh confirmation.
   await expect(skipBox(page)).not.toBeChecked();
@@ -398,7 +402,7 @@ test("nodes added to a skipped task are checked unless the change skips the chec
   // The task's earlier skip is stated, and so is what happens to the new node.
   const notice = box.getByTestId("task-nodes-skipped-task");
   await expect(notice).toContainText("此任务跳过了共享目录校验");
-  await expect(notice).toContainText("本次添加的节点仍会校验共享目录");
+  await expect(notice).toContainText("新节点仍会与在线节点校验共享目录");
   await expect(joinSkipBox(page)).not.toBeChecked();
   await box.getByRole("button", { name: "预检", exact: true }).click();
   const result = box.getByTestId("task-nodes-preflight");
@@ -434,20 +438,16 @@ test("skipping the check for added nodes needs the consequences and sends both f
 
   await joinSkipBox(page).click();
   await expect(joinDialog(page)).toBeVisible();
-  for (const consequence of [
-    "新节点会从与其他节点不同的数据中读取对象；",
-    "部分文件可能漏传，或从错误的副本上传；",
-    "任务报告可能显示成功，而目标端实际不完整或不一致；",
-    "新节点接管失联节点的工作时也不做校验，可能在另一个目录上继续执行。",
-  ])
-    await expect(joinDialog(page).getByText(consequence)).toBeVisible();
-  // Only the added nodes skip the check: the others stay verified.
-  await expect(
-    joinDialog(page).getByText(
-      "任务的其他节点不受影响，运行期间仍会校验共享目录。",
-    ),
-  ).toBeVisible();
-  await expect(joinDialog(page).getByText(/之后添加节点时/)).toHaveCount(0);
+  await expect(joinDialog(page)).toContainText(
+    "即使任务显示成功，也可能漏传文件或上传错误的副本",
+  );
+  await expect(joinDialog(page)).toContainText(
+    "新节点接管失联节点的任务时也会跳过校验",
+  );
+  await expect(joinDialog(page)).toContainText(
+    "其他节点在运行期间仍会校验共享目录",
+  );
+  await expect(joinDialog(page)).not.toContainText("后续新增节点");
   const confirm = joinDialog(page).getByRole("button", { name: "跳过校验" });
   await expect(confirm).toBeDisabled();
   await joinDialog(page).getByRole("button", { name: "取消" }).click();
@@ -466,7 +466,13 @@ test("skipping the check for added nodes needs the consequences and sends both f
   await expect(box.getByTestId("task-nodes-skip-shared-check")).toContainText(
     "已跳过新节点的共享目录校验",
   );
-  // The earlier result checked the shared directory; it no longer applies.
+  // Neither the results nor the per-path hint may report the previous check.
+  const path = box.getByRole("textbox", {
+    name: /10\.0\.1\.14 的本地绝对路径/,
+  });
+  await expect(path).toHaveAccessibleDescription(
+    "与任务其他节点指向同一共享目录",
+  );
   await expect(box.getByTestId("task-nodes-preflight")).toHaveCount(0);
   const next = box.getByRole("button", { name: "预览变更", exact: true });
   await expect(next).toBeDisabled();
@@ -475,9 +481,7 @@ test("skipping the check for added nodes needs the consequences and sends both f
   await expect(result).toContainText("路径检查通过，共享目录未校验");
   await expect(result).toContainText("已按要求跳过共享目录校验");
   await expect(result.getByText("未校验", { exact: true })).toBeVisible();
-  await expect(
-    box.getByText("未校验共享目录（已跳过校验）", { exact: true }),
-  ).toBeVisible();
+  await expect(path).toHaveAccessibleDescription("共享目录未校验");
   await next.click();
   await expect(box.getByTestId("task-nodes-summary")).toContainText(
     "已跳过共享目录校验，未验证新节点挂载的是同一份存储",
@@ -503,29 +507,30 @@ test("a download's node change states a download's consequences and drops the sk
     direction: "OSS_TO_LOCAL",
     sharedCheckSkipped: true,
   });
-  await expect(
-    box.getByText(/预检仍会检查新节点能否写入下载目标/),
-  ).toBeVisible();
+  await expect(box.getByText(/跳过校验仍会检查写入权限/)).toBeVisible();
   await joinSkipBox(page).click();
-  for (const consequence of [
-    "新节点下载的文件会写入其他节点看不到的目录，没有一个目录包含完整的数据；",
-    "冲突检查（跳过或覆盖已存在的文件）只会检查各节点自己的目录；",
-    "任务报告可能显示成功，而本地目标实际不完整；",
-    "新节点接管失联节点的工作时也不做校验，可能写入另一个目录。",
-  ])
-    await expect(joinDialog(page).getByText(consequence)).toBeVisible();
+  await expect(joinDialog(page)).toContainText("下载文件会分散到各节点");
+  await expect(joinDialog(page)).toContainText(
+    "即使任务显示成功，文件也可能不全",
+  );
+  await expect(joinDialog(page)).toContainText(
+    "每个节点只检查自己目录中的同名文件",
+  );
+  await expect(joinDialog(page)).toContainText(
+    "新节点接管失联节点的任务时也会跳过校验",
+  );
   await expect(joinDialog(page).getByText(/从错误的副本上传/)).toHaveCount(0);
   await expect(joinDialog(page).getByText(/抽样比对/)).toHaveCount(0);
   // This task skipped the check before: its other nodes may not be verified.
   await expect(
-    joinDialog(page).getByText(/任务的其他节点不受影响/),
+    joinDialog(page).getByText(/其他节点在运行期间仍会校验共享目录/),
   ).toHaveCount(0);
   await joinDialog(page)
     .getByRole("checkbox", { name: "我已确认新节点挂载的是同一份存储" })
     .check();
   await joinDialog(page).getByRole("button", { name: "跳过校验" }).click();
   await expect(box.getByTestId("task-nodes-skip-shared-check")).toContainText(
-    "新节点下载的文件会写入其他节点看不到的目录",
+    "下载文件会分散到各节点",
   );
   await expect(box.getByTestId("task-nodes-skipped-task")).toContainText(
     "本次添加的节点同样不校验共享目录",
@@ -537,7 +542,7 @@ test("a download's node change states a download's consequences and drops the sk
   await page.getByRole("menuitem", { name: /10\.0\.1\.14/ }).click();
   await expect(joinSkipBox(page)).not.toBeChecked();
   await expect(box.getByTestId("task-nodes-skipped-task")).toContainText(
-    "本次添加的节点仍会校验共享目录",
+    "新节点仍会与在线节点校验共享目录",
   );
   expect(posts).toHaveLength(0);
 });

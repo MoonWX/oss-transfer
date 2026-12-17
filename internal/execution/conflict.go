@@ -16,12 +16,14 @@ const (
 	// when its listing metadata says it differs from the source (see
 	// DestinationOutdated). It never reads object content.
 	ConflictOverwriteChanged = "OVERWRITE_CHANGED"
+	// ConflictOverwriteSize deliberately ignores timestamps and ETags.
+	ConflictOverwriteSize = "OVERWRITE_SIZE"
 )
 
 // ValidConflictPolicy reports whether policy is one of the conflict policies.
 func ValidConflictPolicy(policy string) bool {
 	switch policy {
-	case ConflictSkip, ConflictOverwrite, ConflictOverwriteChanged:
+	case ConflictSkip, ConflictOverwrite, ConflictOverwriteChanged, ConflictOverwriteSize:
 		return true
 	}
 	return false

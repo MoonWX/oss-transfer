@@ -17,8 +17,9 @@ var ErrLegacyDatabase = errors.New("legacy RocksDB database detected; export and
 var ErrMigrationPending = errors.New("offline migration is incomplete; finish migration before starting this database")
 
 type Store struct {
-	db          *bolt.DB
-	credentials *credentialCipher
+	deferFreelistSync bool
+	db                *bolt.DB
+	credentials       *credentialCipher
 }
 type Tx struct {
 	tx          *bolt.Tx
@@ -70,7 +71,11 @@ const SchemaTaskMembership = 11
 // the task, and from blocking it on a check its operator chose to skip.
 const SchemaSharedCheckSkipped = 12
 
-const latestSchema = SchemaSharedCheckSkipped
+// SchemaTaskOptions fences readers that would drop object filters, advanced
+// source settings or an unsupported conflict policy on recovery.
+const SchemaTaskOptions = 13
+
+const latestSchema = SchemaTaskOptions
 
 type databaseFormat struct {
 	Role          string `json:"role"`
@@ -141,6 +146,13 @@ func (s *Store) ClaimRole(role string) error {
 }
 
 func Open(path string) (*Store, error) {
+	return OpenRuntime(path, false)
+}
+
+// OpenRuntime can defer writing bbolt's free page index until clean shutdown.
+// Data and meta pages still fsync on every commit. After an unclean shutdown
+// bbolt must walk the live tree to reconstruct the free page index on open.
+func OpenRuntime(path string, deferFreelistSync bool) (*Store, error) {
 	dir := filepath.Dir(path)
 	// Do not silently create a new database next to an existing V4 database.
 	for _, candidate := range []string{dir, filepath.Join(dir, "rocksdb"), filepath.Join(filepath.Dir(dir), "rocksdb")} {
@@ -153,12 +165,12 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
+	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second, NoFreelistSync: deferFreelistSync})
 	if err != nil {
 		return nil, fmt.Errorf("open state database: %w", err)
 	}
 	// Default bbolt commits fsync; disabling it would invalidate stop/ACK fences.
-	store := &Store{db: db}
+	store := &Store{db: db, deferFreelistSync: deferFreelistSync}
 	if err := store.initializeCredentials(path); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize storage credentials: %w", err)
@@ -166,7 +178,23 @@ func Open(path string) (*Store, error) {
 	return store, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if !s.deferFreelistSync {
+		return s.db.Close()
+	}
+	// Only the transaction holding the writer lock may change this flag.
+	// bbolt commits even an empty raw transaction, persisting the free page
+	// index once. A later writer, if any, now also persists it.
+	err := s.db.Update(func(*bolt.Tx) error {
+		s.db.NoFreelistSync = false
+		return nil
+	})
+	if errors.Is(err, bolt.ErrDatabaseNotOpen) {
+		err = nil
+	}
+	return errors.Join(err, s.db.Close())
+}
+
 func (s *Store) View(fn func(*Tx) error) error {
 	return s.db.View(func(tx *bolt.Tx) error { return fn(&Tx{tx: tx, credentials: s.credentials}) })
 }

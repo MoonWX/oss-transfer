@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/jdnotify"
 	"github.com/MoonWX/oss-transfer/internal/master"
 	"github.com/MoonWX/oss-transfer/internal/servicehost"
 	"github.com/MoonWX/oss-transfer/internal/softwareupdate"
@@ -128,6 +129,9 @@ func run() error {
 		if *configPath == "" {
 			return errors.New("--check-config requires --config")
 		}
+		if _, err := loadSigningCertificate(config.JDCloudSigningCertificate); err != nil {
+			return err
+		}
 		return servicehost.InspectConfig(os.Stdout, config)
 	}
 	if *checkReady {
@@ -151,7 +155,36 @@ func configureAgentArtifacts(config *servicehost.Config) error {
 	}
 	return master.ValidateAgentArtifacts(master.Options{AgentArtifactBase: config.AgentArtifactBase, AgentArtifactVersion: config.AgentArtifactVersion, AgentDockerImage: config.AgentDockerImage})
 }
+
+// The override is set by the service owner for a JD Cloud key rollover.
+func loadSigningCertificate(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 64<<10 {
+		return nil, errors.New("invalid JD Cloud certificate file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 65537))
+	if err != nil || len(raw) == 0 || len(raw) > 65536 {
+		return nil, errors.New("cannot read JD Cloud certificate")
+	}
+	if _, err := jdnotify.NewVerifier(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 func serve(ctx context.Context, config servicehost.Config, updater softwareupdate.Controller, ready func() error) error {
+	signingCert, err := loadSigningCertificate(config.JDCloudSigningCertificate)
+	if err != nil {
+		return err
+	}
 	assets, err := webui.Assets()
 	if err != nil {
 		return fmt.Errorf("load console assets (use the release binary or build the frontend): %w", err)
@@ -163,12 +196,16 @@ func serve(ctx context.Context, config servicehost.Config, updater softwareupdat
 		return err
 	}
 	defer listener.Close()
-	db, err := state.Open(filepath.Join(config.DataDirectory, "master.db"))
+	db, err := state.OpenRuntime(filepath.Join(config.DataDirectory, "master.db"), config.DeferFreelistSync)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	handler, initialPassword, err := master.New(db, master.Options{LocalCLIEnabled: true, DataDirectory: config.DataDirectory, Assets: webui.Handler(assets), AgentArtifactBase: config.AgentArtifactBase, AgentArtifactVersion: config.AgentArtifactVersion, AgentDockerImage: config.AgentDockerImage, Updater: updater, ScanReleaseAllowed: servicehost.ScanReleasePermission(config.ReadyFile), InitialPasswordChanged: initialPasswordChangedNotice(os.Stdout)})
+	defer func() {
+		if err := db.Close(); err != nil {
+			servicehost.Logf("Close state database: %v", err)
+		}
+	}()
+	handler, initialPassword, err := master.New(db, master.Options{LocalCLIEnabled: true, JDCloudSigningCertificate: signingCert, DataDirectory: config.DataDirectory, Assets: webui.Handler(assets), AgentArtifactBase: config.AgentArtifactBase, AgentArtifactVersion: config.AgentArtifactVersion, AgentDockerImage: config.AgentDockerImage, Updater: updater, ScanReleaseAllowed: servicehost.ScanReleasePermission(config.ReadyFile), InitialPasswordChanged: initialPasswordChangedNotice(os.Stdout)})
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,28 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
 
+func TestSyncCopyProtocolRequiredForChangedObjects(t *testing.T) {
+	spec := task.Spec{Sync: &task.SyncOptions{}, ConflictPolicy: execution.ConflictOverwriteChanged}
+	old := memberCapabilities{SyncProtocol: 1, ConflictPolicyProtocol: agentservice.ConflictSizeProtocol}
+	if taskOptionsCapable(spec, old) {
+		t.Fatal("accepted an Agent missing multipart sync checks")
+	}
+	current := old
+	current.SyncProtocol = agentservice.SyncCopyProtocol
+	if !taskOptionsCapable(spec, current) {
+		t.Fatal("refused Agent with multipart sync checks")
+	}
+	spec.ConflictPolicy = execution.ConflictOverwriteSize
+	if !taskOptionsCapable(spec, old) {
+		t.Fatal("unexpected change to size-only sync")
+	}
+	spec.Sync = nil
+	spec.ConflictPolicy = execution.ConflictOverwriteChanged
+	if !taskOptionsCapable(spec, old) {
+		t.Fatal("unexpected change to one-off copies")
+	}
+}
+
 func TestConflictPolicyNormalization(t *testing.T) {
 	yes, no := true, false
 	for _, tc := range []struct {
@@ -26,6 +48,9 @@ func TestConflictPolicyNormalization(t *testing.T) {
 	}{
 		{"", nil, "SKIP", true},
 		{"", &yes, "OVERWRITE", true},
+		{"OVERWRITE_SIZE", nil, "OVERWRITE_SIZE", true},
+		{"OVERWRITE_SIZE", &no, "OVERWRITE_SIZE", true},
+		{"OVERWRITE_SIZE", &yes, "", false},
 		{"OVERWRITE_CHANGED", nil, "OVERWRITE_CHANGED", true},
 		{"OVERWRITE_CHANGED", &no, "OVERWRITE_CHANGED", true},
 		{"OVERWRITE_CHANGED", &yes, "", false},
@@ -50,6 +75,9 @@ func (a preConflictExecutor) Execute(ctx context.Context, c agenttransport.Comma
 	if c.Operation == "capabilities" {
 		caps := a.LeaseCapabilities()
 		delete(caps, "conflictPolicyProtocol")
+		delete(caps, "objectFilterProtocol")
+		delete(caps, "urlSourceProtocol")
+		delete(caps, "syncProtocol")
 		raw, _ := json.Marshal(caps)
 		return agenttransport.Response{Status: 200, Payload: raw}, nil
 	}
@@ -101,6 +129,16 @@ func TestOverwriteChangedRequiresCapableAgents(t *testing.T) {
 	}
 	if err := resolve(execution.ConflictOverwriteChanged, current.node, other.node); err != nil {
 		t.Fatal("current Agents refused:", err)
+	}
+	first := memberCapabilities{ConflictPolicyProtocol: 1}
+	if !conflictPolicyCapable(execution.ConflictOverwriteChanged, first) || conflictPolicyCapable(execution.ConflictOverwriteSize, first) {
+		t.Fatal("v1 Agents must handle changed but not size-only")
+	}
+	if err := resolve(execution.ConflictOverwriteSize, current.node); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(execution.ConflictOverwriteSize, current.node, older); err == nil || !strings.Contains(err.Error(), "size-only") {
+		t.Fatal(err)
 	}
 	err := resolve(execution.ConflictOverwriteChanged, current.node, older)
 	if err == nil || !strings.Contains(err.Error(), "does not support overwriting changed objects") {

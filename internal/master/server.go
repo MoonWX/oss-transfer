@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/auth"
+	"github.com/MoonWX/oss-transfer/internal/jdnotify"
 	"github.com/MoonWX/oss-transfer/internal/softwareupdate"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
@@ -44,6 +45,8 @@ type Options struct {
 	// LocalCLIEnabled trusts the service owner and enrolled Agent hosts to
 	// administer their cluster through private local CLI credentials.
 	LocalCLIEnabled bool
+	// JDCloudSigningCertificate can replace the pinned NS signer during a key rollover.
+	JDCloudSigningCertificate []byte
 	// ScanReleaseAllowed is false while an installer may restore older Master state.
 	// A nil callback allows release for unmanaged processes and tests.
 	ScanReleaseAllowed   func() bool
@@ -69,6 +72,9 @@ type Server struct {
 	options          Options
 	mux              *http.ServeMux
 	passwordSlots    chan struct{}
+	callbackSlots    chan struct{}
+	callbackBatches  callbackBatches
+	jdVerifier       *jdnotify.Verifier
 	taskControlSlots chan struct{}
 	// addressing remembers Agents that understand automatic addressing.
 	addressing addressingSupport
@@ -91,6 +97,12 @@ func New(store *state.Store, options Options) (*Server, string, error) {
 		options.Now = time.Now
 	}
 	s := &Server{store: store, options: options, mux: http.NewServeMux(), passwordSlots: make(chan struct{}, 4), taskControlSlots: make(chan struct{}, taskControlConcurrency)}
+	verifier, err := jdnotify.NewVerifier(options.JDCloudSigningCertificate)
+	if err != nil {
+		return nil, "", err
+	}
+	s.jdVerifier = verifier
+	s.callbackSlots = make(chan struct{}, 64)
 	if err := s.initializeLocalCLI(); err != nil {
 		return nil, "", err
 	}

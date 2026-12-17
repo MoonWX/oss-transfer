@@ -26,6 +26,9 @@ var (
 // ETag is an opaque version fingerprint, not a content hash. For a local file it
 // includes identity, size, and modification time; it is not a filesystem snapshot.
 type Object struct {
+	// PendingURL means discovery could not establish an HTTP source identity.
+	// It is never a zero-length file. Resolve it before any destination I/O.
+	PendingURL         *URLCheck         `json:"pendingUrl,omitempty"`
 	Key                string            `json:"key"`
 	Size               int64             `json:"size"`
 	ModifiedAt         time.Time         `json:"modifiedAt"`
@@ -42,6 +45,13 @@ type Object struct {
 }
 
 type ListOptions struct {
+	// URLCheck lets discovery defer a per-URL HEAD error to the object
+	// ledger, preserving the time filter for a later successful retry.
+	URLCheck *URLCheck
+	// IncludeKey lets a manifest omit an excluded key before fetching its
+	// metadata. The scanner always checks the filter again before committing.
+	IncludeKey func(string) bool
+
 	Prefix string
 	// StartAfter excludes keys less than or equal to this bytewise key. Keep
 	// the same value when continuing a cursor; it is part of the cursor scope.

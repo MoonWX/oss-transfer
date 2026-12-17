@@ -45,7 +45,7 @@ import {
   RefreshRounded,
   StopCircleOutlined,
 } from "@mui/icons-material";
-import { api, ApiError, useNotify } from "../lib/api";
+import { api, ApiError, useNotify, useApi } from "../lib/api";
 import RuntimeMessageLine from "./RuntimeMessageLine";
 import { ticketDownload } from "../lib/download";
 import {
@@ -55,7 +55,9 @@ import {
   t,
   useI18n,
 } from "../lib/i18n";
-import { formatBytes, formatNumber } from "./Common";
+import { formatBytes, formatNumber, HelpDetails } from "./Common";
+import { RuleSummary } from "./TransferCriteria";
+import type { ObjectRule } from "../lib/transferCriteria";
 import ListPagination, {
   listPageSizes,
   rememberPageSize,
@@ -82,7 +84,24 @@ type Row = {
   reasons?: string[];
   errorDetail?: string;
 };
+type Selection = {
+  taskId: number;
+  filters?: ObjectRule[];
+  modifiedFrom?: string;
+  modifiedUntil?: string;
+  startKey?: string;
+  endKey?: string;
+};
+type TaskScope = {
+  sourceBucket: string;
+  destBucket: string;
+  sourcePrefix: string;
+  destPrefix: string;
+  scope: "prefix" | "object";
+  selection: Selection;
+};
 type Progress = {
+  selection?: Selection;
   id: string;
   status: string;
   mode: string;
@@ -236,9 +255,7 @@ const stateColors: Record<
 // A completed prefix comparison that found no object compared nothing: it is
 // not a finding that the objects match.
 const foundNothing = (progress: Progress) =>
-  progress.status === "COMPLETED" &&
-  progress.scope !== "object" &&
-  progress.compared === 0;
+  progress.status === "COMPLETED" && progress.compared === 0;
 function StateChip({
   status,
   empty = false,
@@ -596,6 +613,7 @@ export default function ObjectComparison() {
   return (
     <Stack spacing={2.5}>
       <ComparisonForm
+        key={params.get("comparisonTask") ?? "manual"}
         onStarted={(next) => {
           select(next);
           refreshHistory();
@@ -630,10 +648,56 @@ export default function ObjectComparison() {
   );
 }
 
+function ComparisonSelection({ value }: { value: Selection }) {
+  const label = t("任务 #{id} · 对象筛选", { id: value.taskId });
+  const rules = value.filters ?? [];
+  const content = (
+    <Stack gap={1} sx={{ overflowWrap: "anywhere" }}>
+      {rules.length > 0 && <RuleSummary rules={rules} />}
+      {value.startKey && (
+        <Typography variant="body2" component="code">
+          Key &gt; {value.startKey}
+        </Typography>
+      )}
+      {value.endKey && (
+        <Typography variant="body2" component="code">
+          Key ≤ {value.endKey}
+        </Typography>
+      )}
+      {value.modifiedFrom && (
+        <Typography variant="body2">
+          {t("修改时间不早于")} {value.modifiedFrom}
+        </Typography>
+      )}
+      {value.modifiedUntil && (
+        <Typography variant="body2">
+          {t("修改时间早于")} {value.modifiedUntil}
+        </Typography>
+      )}
+    </Stack>
+  );
+  if (rules.length > 3)
+    return <HelpDetails summary={label}>{content}</HelpDetails>;
+  return (
+    <Stack gap={1}>
+      <Typography variant="subtitle2">{label}</Typography>
+      {content}
+    </Stack>
+  );
+}
+
 function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
   useI18n();
   const [params] = useSearchParams();
-  const [form, setForm] = useState(() => ({
+  const taskParam = params.get("comparisonTask");
+  const taskId = Number(taskParam);
+  const bound = taskParam !== null;
+  const scope = useApi<{ data: TaskScope }>(
+    bound && Number.isSafeInteger(taskId) && taskId > 0
+      ? "/api/master/tasks/" + taskId + "/comparison-scope"
+      : null,
+  );
+  const [manual, setForm] = useState(() => ({
     sourceBucket: params.get("sourceBucket") || "",
     destBucket: params.get("destBucket") || "",
     sourcePrefix: params.get("sourceKey") || params.get("sourcePrefix") || "",
@@ -643,6 +707,22 @@ function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
   }));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const inherited = scope.data?.data;
+  if (bound) {
+    if (scope.loading && !inherited) return <LinearProgress />;
+    if (
+      scope.error ||
+      !inherited ||
+      inherited.selection?.taskId !== taskId ||
+      !inherited.sourceBucket ||
+      !inherited.destBucket ||
+      !["prefix", "object"].includes(inherited.scope)
+    )
+      return (
+        <Alert severity="error">{scope.error || t("无法读取任务配置。")}</Alert>
+      );
+  }
+  const form = inherited ? { ...inherited, mode: manual.mode } : manual;
   async function start(event: FormEvent) {
     event.preventDefault();
     if (submitting) return;
@@ -651,11 +731,13 @@ function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
     try {
       const result = await api<Progress>("/api/master/comparisons", {
         method: "POST",
-        body: {
-          ...form,
-          sourceBucket: form.sourceBucket.trim(),
-          destBucket: form.destBucket.trim(),
-        },
+        body: bound
+          ? { taskId, mode: form.mode }
+          : {
+              ...form,
+              sourceBucket: form.sourceBucket.trim(),
+              destBucket: form.destBucket.trim(),
+            },
       });
       onStarted(result.id);
     } catch (e) {
@@ -686,12 +768,15 @@ function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
       value={form[key]}
       required={required}
       disabled={submitting}
+      slotProps={{
+        htmlInput: { readOnly: bound },
+        formHelperText: { sx: { color: "warning.main" } },
+      }}
       helperText={
         key === "sourcePrefix" || key === "destPrefix"
           ? keyHint(form[key])
           : undefined
       }
-      slotProps={{ formHelperText: { sx: { color: "warning.main" } } }}
       onChange={(e) =>
         setForm((previous) => ({ ...previous, [key]: e.target.value }))
       }
@@ -709,7 +794,7 @@ function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
           <SelectField
             label={t("比对范围")}
             value={form.scope}
-            disabled={submitting}
+            disabled={submitting || bound}
             onChange={(e) =>
               setForm((previous) => ({ ...previous, scope: e.target.value }))
             }
@@ -755,11 +840,15 @@ function ComparisonForm({ onStarted }: { onStarted: (id: string) => void }) {
             )}
           </Stack>
         </Box>
-        <Typography variant="body2" color="text.secondary">
-          {t(
-            "存储桶填写为“连接名称/存储桶”，如 production/photos。前缀留空比对整个存储桶，两端按去掉前缀后的 Key 对应。",
-          )}
-        </Typography>
+        {inherited ? (
+          <ComparisonSelection value={inherited.selection} />
+        ) : (
+          <Typography variant="body2" color="text.secondary">
+            {t(
+              "存储桶填写为“连接名称/存储桶”，如 production/photos。前缀留空比对整个存储桶，两端按去掉前缀后的 Key 对应。",
+            )}
+          </Typography>
+        )}
         <Alert severity="info">
           {form.mode === "metadata"
             ? t(
@@ -1374,6 +1463,9 @@ function ComparisonResult({
             <Chip size="small" label={modeLabel(summary.mode)} />
           </Stack>
         )}
+        {summary?.selection && (
+          <ComparisonSelection value={summary.selection} />
+        )}
         {summary && (
           <Box
             component="dl"
@@ -1647,9 +1739,11 @@ function ComparisonResult({
                 !stalledHere &&
                 (!filter && !active && foundNothing(progress) ? (
                   <Alert severity="warning" data-testid="comparison-empty">
-                    {t(
-                      "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
-                    )}
+                    {progress.selection
+                      ? t("没有符合任务筛选条件的对象。")
+                      : t(
+                          "没有找到任何对象。请检查两端的存储桶和前缀：Key 区分大小写，通常不以 / 开头。",
+                        )}
                   </Alert>
                 ) : (
                   <Typography variant="body2" color="text.secondary">

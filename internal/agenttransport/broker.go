@@ -54,6 +54,7 @@ type pending struct {
 	command   Command
 	delivered bool
 	confirmed bool
+	pollEpoch uint64
 	leaseEnd  time.Time
 	cost      int64
 	result    chan delivery
@@ -61,6 +62,11 @@ type pending struct {
 type lane struct {
 	session Session
 	queue   []*pending
+	// A canceled long poll is a scheduling hint, never an ownership
+	// decision. A newer poll supersedes late cancellation of an old one.
+	latestPoll  uint64
+	pollers     int
+	interrupted bool
 }
 type Broker struct {
 	mu      sync.Mutex
@@ -133,6 +139,12 @@ func (b *Broker) finish(p *pending, d delivery) {
 	delete(b.pending, p.command.RequestID)
 	b.bytes -= p.cost
 	if l := b.lanes[p.session.NodeID]; l != nil && l.session == p.session {
+		// A process can disappear between polls, with no socket left to
+		// cancel. An unconfirmed command that timed out without a newer poll
+		// is another hint. A slow confirmed execution is not.
+		if d.err == context.DeadlineExceeded && !p.confirmed && l.pollers == 0 && p.pollEpoch == l.latestPoll {
+			l.interrupted = true
+		}
 		for i, v := range l.queue {
 			if v == p {
 				copy(l.queue[i:], l.queue[i+1:])
@@ -192,6 +204,7 @@ func (b *Broker) Call(ctx context.Context, s Session, r Request) (Response, erro
 		b.mu.Unlock()
 		return Response{}, ErrQueueFull
 	}
+	p.pollEpoch = l.latestPoll
 	b.pending[r.RequestID] = p
 	b.bytes += p.cost
 	l.queue = append(l.queue, p)
@@ -208,6 +221,18 @@ func (b *Broker) Call(ctx context.Context, s Session, r Request) (Response, erro
 		return d.response, d.err
 	}
 }
+
+// PollInterrupted reports an interrupted long poll, a missed command delivery,
+// or a session that has not polled this process yet. A normally expired poll
+// or a slow confirmed command is not a disconnect. This hint may avoid
+// optional RPCs. It must never authorize a transfer or a takeover.
+func (b *Broker) PollInterrupted(s Session) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	l := b.lanes[s.NodeID]
+	return l == nil || l.session != s || l.latestPoll == 0 || l.interrupted && l.pollers == 0
+}
+
 func (b *Broker) Poll(ctx context.Context, s Session) (Command, error) {
 	return b.poll(ctx, s, false, true)
 }
@@ -216,7 +241,8 @@ func (b *Broker) Poll(ctx context.Context, s Session) (Command, error) {
 // client confirms their delivery token. A successful server write does not
 // establish that a disconnected client actually received the command.
 // Without hold, an empty lane answers ErrNoCommand instead of waiting.
-func (b *Broker) poll(ctx context.Context, s Session, receipt, hold bool) (Command, error) {
+func (b *Broker) poll(ctx context.Context, s Session, receipt, hold bool) (_ Command, resultErr error) {
+	registered := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return Command{}, err
@@ -235,6 +261,21 @@ func (b *Broker) poll(ctx context.Context, s Session, receipt, hold bool) (Comma
 			return Command{}, ErrSession
 		}
 		l := b.lanes[s.NodeID]
+		if !registered {
+			registered = true
+			l.latestPoll++
+			ticket := l.latestPoll
+			l.interrupted = false
+			l.pollers++
+			defer func() {
+				b.mu.Lock()
+				l.pollers--
+				if l.latestPoll == ticket && resultErr == context.Canceled {
+					l.interrupted = true
+				}
+				b.mu.Unlock()
+			}()
+		}
 		var nextLease time.Time
 		for i := 0; i < len(l.queue); {
 			p := l.queue[i]
@@ -262,6 +303,7 @@ func (b *Broker) poll(ctx context.Context, s Session, receipt, hold bool) (Comma
 				p.command.DeliveryID = hex.EncodeToString(token[:])
 			}
 			p.delivered = true
+			p.pollEpoch = l.latestPoll
 			p.confirmed = !receipt
 			if receipt {
 				p.leaseEnd = time.Now().Add(b.options.DeliveryLease)

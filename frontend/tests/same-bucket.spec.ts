@@ -78,6 +78,7 @@ test("distinct OSS endpoints still submit and retain partial acceptance feedback
   await page.getByRole("button", { name: "导入任务", exact: true }).click();
   await expect(page.getByText("提交结果待核对", { exact: true })).toBeVisible();
   await expect(page.getByText(/提交 2 个任务，已受理 1 个/)).toBeVisible();
+  await expect(page.getByText(/任务将自动执行/)).toHaveCount(0);
   await expect(page.getByText(/避免重复提交/)).toBeVisible();
   expect(submissions).toEqual([rows]);
 });

@@ -101,7 +101,7 @@ func (t *taskRuntime) rejoinNode(ctx context.Context, p task.Parent, node task.N
 		// The node view also reports it offline: it is not online with the
 		// enrollment that the task recorded.
 		return wait(joinEnrollmentChanged)
-	case !online:
+	case !online || t.syncDisconnected(p, node):
 		return wait(joinAgentOffline)
 	case !p.CanRejoinScanner(node.ID):
 		return wait(joinScanUnfinished)
@@ -198,7 +198,7 @@ func (l *taskLeases) rejoin(ctx context.Context, p task.Parent, node task.Node, 
 		OwnerEpoch uint64 `json:"ownerEpoch"`
 	}
 	request := agentservice.LeaseRejoinRequest{ParentID: p.ID, Generation: p.Generation, OwnerEpoch: epoch}
-	if p.ScannerNode().ID == node.ID {
+	if !p.Listening() && p.ScannerNode().ID == node.ID {
 		scanEpoch := p.ScannerEpoch()
 		request.ScannerEpoch, request.ScannerThrough = &scanEpoch, int64(p.DispatchedThrough)
 	}

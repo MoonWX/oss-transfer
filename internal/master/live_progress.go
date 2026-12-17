@@ -137,6 +137,11 @@ func addProgressPercent(row map[string]any) {
 	total, totalBytes := count("listObjectCount"), count("listObjectSize")
 	handled := count("putObjectCount") + count("skippedObjectCount")
 	row["progressPercent"], row["progressBasis"] = nil, "COUNT"
+	if s, ok := row["syncState"].(map[string]any); ok && s["ready"] == true {
+		// A continuous task has no final denominator after the initial copy.
+		row["progressBasis"] = "SYNC"
+		return
+	}
 	if totalBytes > 0 {
 		row["progressBasis"] = "BYTES"
 	}
@@ -247,6 +252,15 @@ func (s *Server) taskProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		data["childNumber"] = number
 	}
 	write := func() { writeJSON(w, 200, map[string]any{"success": true, "data": data}) }
+	if p.Sync != nil && number == 0 {
+		data["syncState"] = syncView(p)
+		// An idle listener has no in-flight children to sample. Showing the
+		// durable queue does not require contacting every Agent.
+		if p.Listening() && p.ChildCount == p.FinishedChildren {
+			write()
+			return
+		}
+	}
 	if !liveTask(p.Status) {
 		write()
 		return

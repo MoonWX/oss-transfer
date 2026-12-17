@@ -98,6 +98,9 @@ func (t *taskRuntime) sampleRates(ctx context.Context, p task.Parent) {
 	var workers sync.WaitGroup
 	slots := make(chan struct{}, 8)
 	for i, node := range nodes {
+		if t.syncDisconnected(p, node) {
+			continue // Keep the missing member visible in the partial sample.
+		}
 		workers.Add(1)
 		go func() {
 			defer workers.Done()

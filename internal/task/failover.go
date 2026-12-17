@@ -242,7 +242,7 @@ func (r *Repository) PrepareFailover(id int64, generation uint64, nodeID string,
 				break
 			}
 			migration.After = child.Job.Number
-			if child.Node.ID != nodeID || child.Record != nil && child.Record.Status == execution.Completed {
+			if child.Node.ID != nodeID || p.keepsHistory(child) {
 				continue
 			}
 			node, err := chooseTakeoverNode(tx, placement, other, available)

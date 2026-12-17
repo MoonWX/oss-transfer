@@ -230,8 +230,8 @@ func (c *taskCleanupRuntime) cleanNode(ctx context.Context, p task.Parent, node 
 		}
 	}
 	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	result.err = s.agentCall(call, nodeSession(node), "parent_cleanup", true, request, &result.status)
-	cancel()
 	if agentStatus(result.err, http.StatusNotFound) {
 		// An older Agent still benefits from durable admission and automatic
 		// retry. Only an explicit unsupported-operation response permits this
@@ -244,6 +244,9 @@ func (c *taskCleanupRuntime) cleanNode(ctx context.Context, p task.Parent, node 
 	}
 	if result.err == nil && result.status.RecordsDeleted < 0 {
 		result.err = errors.New("invalid Agent cleanup progress")
+	}
+	if result.err == nil && result.status.Done {
+		c.tasks.refreshFullQueue(call, node)
 	}
 	return result
 }

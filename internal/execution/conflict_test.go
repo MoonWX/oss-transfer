@@ -17,7 +17,7 @@ import (
 )
 
 func TestValidConflictPolicy(t *testing.T) {
-	for _, policy := range []string{"SKIP", "OVERWRITE", "OVERWRITE_CHANGED"} {
+	for _, policy := range []string{"SKIP", "OVERWRITE", "OVERWRITE_CHANGED", "OVERWRITE_SIZE"} {
 		if !ValidConflictPolicy(policy) {
 			t.Fatalf("%s rejected", policy)
 		}
@@ -157,8 +157,17 @@ func (m *memoryStore) Close() error { return nil }
 // ETags: only outdated destinations are replaced, and a skipped object's
 // content is never read.
 func TestOverwriteChangedEngineDecisions(t *testing.T) {
+	for _, policy := range []string{ConflictOverwriteChanged, ConflictOverwriteSize} {
+		t.Run(policy, func(t *testing.T) { testOverwriteDecisions(t, policy) })
+	}
+}
+
+func testOverwriteDecisions(t *testing.T, policy string) {
 	f := newFixture(t, 0)
-	f.job.ConflictPolicy = ConflictOverwriteChanged
+	if err := f.db.ClaimRole("agent"); err != nil {
+		t.Fatal(err)
+	}
+	f.job.ConflictPolicy = policy
 	source, target := newMemoryStore(), newMemoryStore()
 	t0 := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	type entry struct {
@@ -201,6 +210,9 @@ func TestOverwriteChangedEngineDecisions(t *testing.T) {
 		target.mu.Lock()
 		options, wrote := target.writes["copied/"+e.key]
 		target.mu.Unlock()
+		if policy == ConflictOverwriteSize {
+			e.copied = e.dest == nil || len(e.source) != len(e.dest)
+		}
 		if e.copied {
 			copied++
 			if !bytes.Equal(got, e.source) || opens != 1 || !wrote {

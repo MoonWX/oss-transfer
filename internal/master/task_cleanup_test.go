@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/agenttransport"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/state"
@@ -355,5 +356,115 @@ func TestCleanupRejectsLateAuxiliaryMetadataWrites(t *testing.T) {
 	})
 	if !errors.Is(err, task.ErrState) {
 		t.Fatal("late storage proof escaped cleanup fence", err)
+	}
+}
+
+// A new task cannot observe a node's children until it dispatches the first
+// one. A successful cleanup must make the released slots available to it.
+func TestCleanupRefreshesFullQueueForNewTask(t *testing.T) {
+	f := newAgentHTTPFixture(t)
+	code, session := f.join(t, f.invite(t, "node.example"), "full-queue", agentCredential(t))
+	if code != 200 {
+		t.Fatal(code)
+	}
+	r := f.master.tasks
+	ctx := context.Background()
+	old := purgeFixtureTask(t, f, session, "old")
+	next := purgeFixtureTask(t, f, session, "new")
+	node := old.Spec.Nodes[0]
+	stopAndRecyclePurgeFixture(t, f, old)
+	if _, admitted, err := f.master.requestTaskPurge(ctx, old.ID); err != nil || !admitted {
+		t.Fatal(admitted, err)
+	}
+	now := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	r.reportSlots(node.ID, now.Add(-time.Second), report(32, 16383))
+	// Another delivery is still in flight. The refresh must preserve it.
+	promise, admitted, _ := r.admitRedelivery(node.ID, 0)
+	if !admitted || promise == nil || r.planDispatch(next, nil, false).capacity != 0 {
+		t.Fatal("queue should be full")
+	}
+	t.Run("cleanup", func(t *testing.T) {
+		serveCleanupAgent(t, f, node, func(_ context.Context, cmd agenttransport.Command) agenttransport.Response {
+			switch cmd.Operation {
+			case "parent_cleanup":
+				return agenttransport.Response{Status: 200, Payload: json.RawMessage(`{"done":true,"recordsDeleted":2}`)}
+			case "node_status":
+				return agenttransport.Response{Status: 200, Payload: json.RawMessage(`{"success":true,"executionStatus":{"maxConcurrentChildren":32,"maxUnfinishedChildren":16384,"unfinishedChildren":16381}}`)}
+			default:
+				t.Errorf("unexpected command %s", cmd.Operation)
+				return agenttransport.Response{Status: 400}
+			}
+		})
+		if err := r.cleanup.step(ctx, old.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if room := r.planDispatch(next, nil, false).capacity; room != 2 {
+		t.Fatalf("available after cleanup: %d, want 2", room)
+	}
+	agents := serveFakeAgents(t, f.master.agents.broker, next, 1)
+	control := agentservice.ScanRequest{ParentID: next.ID, Generation: next.Generation, Epoch: next.ScannerEpoch()}
+	if err := r.dispatch(ctx, next, control); err != nil {
+		t.Fatal(err)
+	}
+	if got := agents.accepted(node.ID); len(got) != 1 {
+		t.Fatalf("new task did not dispatch its first child: %v", got)
+	}
+}
+
+func TestCleanupKeepsQueueReportWhenRefreshFails(t *testing.T) {
+	f := newAgentHTTPFixture(t)
+	code, session := f.join(t, f.invite(t, "node.example"), "refresh", agentCredential(t))
+	if code != 200 {
+		t.Fatal(code)
+	}
+	r := f.master.tasks
+	p := purgeFixtureTask(t, f, session, "refresh")
+	node := p.Spec.Nodes[0]
+	now := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"failed", 503, `{"message":"not available"}`},
+		{"missing", 200, `{"success":true}`},
+		{"incomplete", 200, `{"executionStatus":{"maxConcurrentChildren":32,"maxUnfinishedChildren":16384}}`},
+		{"invalid", 200, `{"executionStatus":{"maxConcurrentChildren":32,"maxUnfinishedChildren":16384,"unfinishedChildren":-1}}`},
+		{"not full", 0, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now = now.Add(time.Minute)
+			issued := now.Add(-time.Second)
+			load := int64(16384)
+			if test.status == 0 {
+				load--
+			}
+			r.reportSlots(node.ID, issued, report(32, load))
+			var calls atomic.Int32
+			serveCleanupAgent(t, f, node, func(_ context.Context, cmd agenttransport.Command) agenttransport.Response {
+				if cmd.Operation == "parent_cleanup" {
+					return agenttransport.Response{Status: 200, Payload: json.RawMessage(`{"done":true,"recordsDeleted":1}`)}
+				}
+				if cmd.Operation != "node_status" || test.status == 0 {
+					t.Errorf("unexpected command %s", cmd.Operation)
+					return agenttransport.Response{Status: 400}
+				}
+				calls.Add(1)
+				return agenttransport.Response{Status: test.status, Payload: json.RawMessage(test.body)}
+			})
+			result := r.cleanup.cleanNode(context.Background(), p, node)
+			if result.err != nil || !result.status.Done {
+				t.Fatal(result)
+			}
+			if test.status != 0 && calls.Load() != 1 {
+				t.Fatal("status calls", calls.Load())
+			}
+			if got := r.slots[node.ID]; got == nil || got.issued != issued || got.unfinished != load {
+				t.Fatalf("cleanup replaced the existing report: %+v", got)
+			}
+		})
 	}
 }

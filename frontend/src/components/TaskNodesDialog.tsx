@@ -11,7 +11,6 @@ import {
   Alert,
   Box,
   Button,
-  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -40,9 +39,14 @@ import type { NodeDisplay, NodeLabels } from "../lib/nodeRegistry";
 import { useMenuPlacement } from "../lib/menuPlacement";
 import { groupedCardRadius, popupGap, radii } from "../theme";
 import { formatBytes, formatNumber } from "./Common";
+import { hasProbeDetail, TransferProblem } from "./TransferProblem";
 import ScanProgress from "./ScanProgress";
 import type { ScanActivity } from "../lib/scanActivity";
-import SkipSharedCheckDialog from "./SkipSharedCheckDialog";
+import {
+  SHARED_CHECK_SKIPPED,
+  sharedCheckNote,
+  SharedCheckOption,
+} from "./SkipSharedCheckDialog";
 
 export type NodeShare = {
   bandwidthBytesPerSecond?: number;
@@ -120,8 +124,6 @@ type NodesView = {
    */
   sharedCheckSkipped?: boolean;
 };
-// The Master's binding code when the shared directory check was skipped.
-const SHARED_CHECK_SKIPPED = "SHARED_STORAGE_CHECK_SKIPPED";
 type BindingCheck = NodeDisplay & {
   executionNodeIp: string;
   localPath?: string;
@@ -425,14 +427,13 @@ export default function TaskNodesDialog({
   const [removes, setRemoves] = useState<string[]>([]);
   const [mode, setMode] = useState<Mode>("drain");
   const [paths, setPaths] = useState<Record<string, string>>({});
-  const [preflight, setPreflight] = useState<Preflight>();
+  const [lastPreflight, setPreflight] = useState<Preflight>();
   const [checking, setChecking] = useState(false);
   const [step, setStep] = useState<"edit" | "confirm">("edit");
   const [submitting, setSubmitting] = useState(false);
   // The operator chose, in the consequences dialog, to skip the shared
   // directory check for the nodes this change adds, as at creation.
   const [skipCheck, setSkipCheck] = useState(false);
-  const [skipDialogOpen, setSkipDialogOpen] = useState(false);
   const [error, setError] = useState("");
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   // A button has no floating label to clear, so the small gap also applies
@@ -509,7 +510,6 @@ export default function TaskNodesDialog({
     setStep("edit");
     setError("");
     setSkipCheck(false);
-    setSkipDialogOpen(false);
     setMenuAnchor(null);
     pendingRequest.current = undefined;
     backgroundFailures.current = 0;
@@ -611,9 +611,11 @@ export default function TaskNodesDialog({
   const pathMissing = bindings.some(
     (binding) => !isAbsoluteAgentPath(binding.localPath),
   );
-  const preflightPassed =
-    !needsPreflight ||
-    (preflight?.fingerprint === fingerprint && preflight.valid);
+  // The field hints, results and submit gate must describe the same selection.
+  const preflight =
+    lastPreflight?.fingerprint === fingerprint ? lastPreflight : undefined;
+  const preflightPassed = !needsPreflight || preflight?.valid === true;
+  const sharedNote = sharedCheckNote(preflight?.bindings);
   const preflightUnchecked = !!preflight?.bindings.some(
     (binding) => binding.code === SHARED_CHECK_SKIPPED,
   );
@@ -992,15 +994,13 @@ export default function TaskNodesDialog({
   // While a node scans, its report shows below as the scan progress.
   const scanPhase = view?.scan?.phase;
   const scanNote =
-    scanPhase === "COMPLETE"
-      ? t("扫描已完成，不再需要扫描节点")
-      : scanPhase === "HANDOFF"
-        ? t("正在移交扫描，从 Master 保存的断点继续")
-        : scanPhase === "WAITING"
-          ? view?.scan?.upgradeRequired
-            ? t("其余节点版本较旧，无法接续此扫描；任一节点升级后自动继续")
-            : t("原扫描节点已退出，其他节点将从 Master 保存的断点接管扫描")
-          : "";
+    scanPhase === "HANDOFF"
+      ? t("正在移交扫描，从 Master 保存的断点继续")
+      : scanPhase === "WAITING"
+        ? view?.scan?.upgradeRequired
+          ? t("其余节点版本较旧，无法接续此扫描；任一节点升级后自动继续")
+          : t("原扫描节点已退出，其他节点将从 Master 保存的断点接管扫描")
+        : "";
   const scanActivity =
     scanPhase === "SCANNING" ? view?.scan?.activity : undefined;
 
@@ -1027,7 +1027,7 @@ export default function TaskNodesDialog({
               : check
                 ? check.valid
                   ? check.code === SHARED_CHECK_SKIPPED
-                    ? t("未校验共享目录（已跳过校验）")
+                    ? t("共享目录未校验")
                     : t("预检通过")
                   : check.message || t("预检未通过")
                 : t("与任务其他节点指向同一共享目录")
@@ -1236,77 +1236,36 @@ export default function TaskNodesDialog({
               <Typography variant="body2">
                 {skip
                   ? t("本次添加的节点同样不校验共享目录。")
-                  : t(
-                      "本次添加的节点仍会校验共享目录：预检会验证它们与可连接的现有节点看到的是同一份存储。",
-                    )}
+                  : t("新节点仍会与在线节点校验共享目录。")}
               </Typography>
             </Alert>
           )}
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={skip}
-                disabled={locked}
-                onChange={(event) => {
-                  setError("");
-                  if (!event.target.checked) setSkipCheck(false);
-                  else setSkipDialogOpen(true);
-                }}
-              />
-            }
-            label={t("跳过新节点的共享目录校验（不推荐）")}
+          <SharedCheckOption
+            scope="join"
+            direction={view?.direction}
+            othersVerified={!view?.sharedCheckSkipped}
+            checked={skip}
+            disabled={locked}
+            onChange={(checked) => {
+              setError("");
+              setSkipCheck(checked);
+            }}
           />
-          <Typography variant="caption" color="text.secondary" display="block">
-            {view?.direction === "OSS_TO_LOCAL"
-              ? t(
-                  "仅在确定新节点挂载同一份存储、但校验无法通过时使用。跳过后，预检仍会检查新节点能否写入下载目标。",
-                )
-              : t(
-                  "仅在确定新节点挂载同一份存储、但校验无法通过时使用。所有节点都无法写入测试文件（无写入权限、只读或存储已满）的上传源通常无需跳过：预检会改为抽样比对最多 16 个文件的大小及首尾各 64 KiB。",
-                )}
-          </Typography>
-          {skip && (
-            <Alert
-              severity="warning"
-              sx={{ mt: 1 }}
-              data-testid="task-nodes-skip-shared-check"
-            >
-              {view?.direction === "OSS_TO_LOCAL"
-                ? t(
-                    "已跳过新节点的共享目录校验：系统不会验证新节点写入的是同一份存储。若实际不是，新节点下载的文件会写入其他节点看不到的目录，任务仍会显示成功。",
-                  )
-                : t(
-                    "已跳过新节点的共享目录校验：系统不会验证新节点看到的是同一份存储。若实际不是，可能漏传文件或从错误的副本上传，任务仍会显示成功。",
-                  )}
-            </Alert>
-          )}
-          <Stack
-            direction="row"
-            gap={1.5}
-            alignItems="center"
-            flexWrap="wrap"
+          <Button
+            variant="outlined"
+            size="small"
             sx={{ mt: 1.5 }}
+            disabled={locked || pathMissing || checking}
+            onClick={() => void runPreflight()}
+            startIcon={
+              checking ? (
+                <CircularProgress size={16} color="inherit" />
+              ) : undefined
+            }
           >
-            <Button
-              variant="outlined"
-              size="small"
-              disabled={locked || pathMissing || checking}
-              onClick={() => void runPreflight()}
-              startIcon={
-                checking ? (
-                  <CircularProgress size={16} color="inherit" />
-                ) : undefined
-              }
-            >
-              {t("预检")}
-            </Button>
-            {!preflightPassed && preflight?.fingerprint !== fingerprint && (
-              <Typography variant="caption" color="text.secondary">
-                {t("本地传输需要预检通过后才能提交")}
-              </Typography>
-            )}
-          </Stack>
-          {preflight?.fingerprint === fingerprint && (
+            {t("预检")}
+          </Button>
+          {preflight && (
             // As on the creation page: a verdict, the reasons that concern
             // the whole change, then each node with its path and the
             // Master's note, also when it passed.
@@ -1336,13 +1295,17 @@ export default function TaskNodesDialog({
                         ? t("路径检查通过，共享目录未校验")
                         : t("预检通过")}
                 </Typography>
+                {sharedNote && (
+                  <Typography variant="body2">{sharedNote}</Typography>
+                )}
                 {preflight.errors.map((message) => (
                   <Typography
                     key={message}
+                    component="div"
                     variant="body2"
                     sx={{ overflowWrap: "anywhere" }}
                   >
-                    {message}
+                    <TransferProblem message={message} />
                   </Typography>
                 ))}
               </Alert>
@@ -1374,21 +1337,27 @@ export default function TaskNodesDialog({
                               {binding.localPath}
                             </Typography>
                           )}
-                          {binding.message && (
-                            <Typography
-                              variant="body2"
-                              color={
-                                !binding.valid
-                                  ? "error.main"
-                                  : binding.code === SHARED_CHECK_SKIPPED
-                                    ? "warning.main"
-                                    : "text.secondary"
-                              }
-                              sx={{ overflowWrap: "anywhere" }}
-                            >
-                              {binding.message}
-                            </Typography>
-                          )}
+                          {binding.message &&
+                            !sharedNote &&
+                            !(
+                              hasProbeDetail(binding.message) &&
+                              preflight.errors.includes(binding.message)
+                            ) && (
+                              <Typography
+                                component="div"
+                                variant="body2"
+                                color={
+                                  !binding.valid
+                                    ? "error.main"
+                                    : binding.code === SHARED_CHECK_SKIPPED
+                                      ? "warning.main"
+                                      : "text.secondary"
+                                }
+                                sx={{ overflowWrap: "anywhere" }}
+                              >
+                                <TransferProblem message={binding.message} />
+                              </Typography>
+                            )}
                           {details && (
                             <Typography
                               variant="caption"
@@ -1421,17 +1390,6 @@ export default function TaskNodesDialog({
           )}
         </Box>
       )}
-      <SkipSharedCheckDialog
-        open={skipDialogOpen}
-        direction={view?.direction}
-        scope="join"
-        othersVerified={!view?.sharedCheckSkipped}
-        onCancel={() => setSkipDialogOpen(false)}
-        onConfirm={() => {
-          setSkipDialogOpen(false);
-          setSkipCheck(true);
-        }}
-      />
     </Box>
   );
 

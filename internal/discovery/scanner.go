@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoonWX/oss-transfer/internal/inventory"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -107,7 +108,18 @@ func batchKey(parentID, number int64) string {
 	return fmt.Sprintf("%020d/%020d", parentID, number)
 }
 
+func requireScanSchema(tx *state.Tx, spec Spec) error {
+	if len(spec.Filters) > 0 || spec.Source.Kind == "URL" {
+		return state.RequireSchema(tx, "agent", state.SchemaTaskOptions)
+	}
+	return nil
+}
+
 func validSpec(spec Spec) bool {
+	if _, err := objectfilter.Compile(spec.Filters); err != nil {
+		return false
+	}
+
 	if spec.InventoryID != "" && (!inventory.ValidID(spec.InventoryID) || spec.LegacyManifestID != "" || spec.Prefix != "" || spec.SingleKey != "" || spec.StartKey != "" || spec.EndKey != "" || !spec.ModifiedFrom.IsZero() || !spec.ModifiedUntil.IsZero()) {
 		return false
 	}
@@ -122,6 +134,10 @@ func validSpec(spec Spec) bool {
 		}
 	}
 	switch spec.Source.Kind {
+	case "URL":
+		_, err := transferstore.ParseURLManifest(spec.Source.URLManifest)
+		return err == nil && spec.Source.Ref == "" && spec.Source.Bucket == "" && spec.Source.Root == "" && spec.InventoryID == "" && spec.LegacyManifestID == ""
+
 	case "S3":
 		return spec.Source.Ref != "" && spec.Source.Bucket != "" && spec.Source.Root == ""
 	case "LOCAL":
@@ -132,6 +148,8 @@ func validSpec(spec Spec) bool {
 }
 
 func normalized(spec Spec) Spec {
+	spec.Filters = append([]objectfilter.Rule(nil), spec.Filters...)
+
 	spec.ModifiedFrom = spec.ModifiedFrom.UTC()
 	spec.ModifiedUntil = spec.ModifiedUntil.UTC()
 	return spec
@@ -274,7 +292,12 @@ func (s *Scanner) launchLocked(current State) (State, error) {
 	}
 	current.Error, current.Warning, current.MissingObjects = "", "", 0
 	current.UpdatedAt = time.Now().UTC()
-	if err := s.store.Update(func(tx *state.Tx) error { return tx.Put(states, parentKey(current.Spec.ParentID), current) }); err != nil {
+	if err := s.store.Update(func(tx *state.Tx) error {
+		if err := requireScanSchema(tx, current.Spec); err != nil {
+			return err
+		}
+		return tx.Put(states, parentKey(current.Spec.ParentID), current)
+	}); err != nil {
 		return State{}, err
 	}
 	// The scan ends with its parent's lease, but not with the lease's cause

@@ -448,7 +448,7 @@ func (t *taskRuntime) logUncheckedTakeover(p task.Parent, lost task.Node, candid
 // does, the scan waits. An older Agent could not decode such a checkpoint,
 // and starting over from the root would replay even more of the scan.
 func (t *taskRuntime) moveRetiredScanner(ctx context.Context, p task.Parent, available map[string]bool) (task.Parent, error) {
-	if !p.NodeRetired(p.ScannerNode().ID) || !(p.Status == "RESUMING" || !(p.ScanComplete && p.DispatchedThrough >= p.ScannedBatches)) {
+	if p.Listening() || !p.NodeRetired(p.ScannerNode().ID) || !(p.Status == "RESUMING" || !(p.ScanComplete && p.DispatchedThrough >= p.ScannedBatches)) {
 		t.scanUpgradeWait(p, false)
 		return p, nil
 	}

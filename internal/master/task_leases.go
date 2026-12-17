@@ -248,7 +248,16 @@ func (l *taskLeases) expired(p task.Parent, node task.Node) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	e.mu.Lock()
+	if p.Status == "RUNNING" && p.Listening() {
+		// A renewal can hold the lock through a network timeout. Until it
+		// completes, the old owner may still be writing. Defer that owner's
+		// takeover and let healthy peers work on independent keys.
+		if !e.mu.TryLock() {
+			return false, nil
+		}
+	} else {
+		e.mu.Lock()
+	}
 	defer e.mu.Unlock()
 	// Never reassign work that might predate the lease protocol.
 	return e.record.Armed && !e.safeAfter.IsZero() && !l.now().Before(e.safeAfter), nil

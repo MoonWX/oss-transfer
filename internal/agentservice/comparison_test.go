@@ -195,7 +195,7 @@ func TestComparisonCommandsOverTheAgentChannel(t *testing.T) {
 	defer db.Close()
 	s3 := newComparisonS3(t, comparisonFixtureObjects)
 	s := openComparisonService(t, db, filepath.Join(t.TempDir(), "comparisons"), nil)
-	if s.LeaseCapabilities()["comparisonProtocol"] != comparison.Protocol {
+	if s.LeaseCapabilities()["comparisonProtocol"] != comparison.FilteredProtocol {
 		t.Fatalf("capability missing: %+v", s.LeaseCapabilities())
 	}
 	if _, err := s.Configs.ApplySnapshot(comparisonSnapshotAt(1, s3.server.URL)); err != nil {

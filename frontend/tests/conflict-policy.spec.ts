@@ -25,6 +25,7 @@ test("the wizard describes the selected conflict policy and submits OVERWRITE_CH
   await expect(page.getByRole("option")).toHaveText([
     "跳过同名对象或文件",
     "覆盖有变化的对象",
+    "仅大小不同时覆盖",
     "覆盖同名对象或文件",
   ]);
   await page.getByRole("option", { name: "覆盖同名对象或文件" }).click();
@@ -50,6 +51,34 @@ test("the wizard describes the selected conflict policy and submits OVERWRITE_CH
     overwrite: false,
     conflictPolicy: "OVERWRITE_CHANGED",
   });
+});
+
+test("continuous overwrite guidance follows the selected rule and keyboard focus", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.goto("/create");
+  const policy = page.getByRole("combobox", { name: "目标已存在时" });
+  await select(page, "目标已存在时", "覆盖有变化的对象");
+  await select(page, "执行方式", "持续同步");
+  const hint = page.getByRole("img", { name: "覆盖规则" });
+  const expected =
+    "大小不同、MD5 ETag 不同或源端较新时覆盖。分片对象参考上次同步记录。缺少指纹时可能漏掉同大小改写。";
+  await expect(policy).toHaveAccessibleDescription(expected);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await policy.focus();
+  await page.keyboard.press("Tab");
+  await expect(hint).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText(expected);
+  await page.keyboard.press("Escape");
+  await select(page, "目标已存在时", "仅大小不同时覆盖");
+  await expect(policy).toHaveAccessibleDescription(
+    "大小相同就跳过，内容改动可能漏传。",
+  );
+  await select(page, "执行方式", "一次性迁移");
+  await expect(policy).toHaveAccessibleDescription(
+    /分片上传的 ETag 不参与比较/,
+  );
 });
 
 const finished = {
@@ -82,8 +111,7 @@ async function openTask(page: Page, task: Record<string, unknown>) {
   return panel;
 }
 
-const note =
-  "跳过的对象有两种：目标端已存在的对象只按名称判断，未比较大小或内容，源端修改过的对象在目标端可能仍是旧版本，可用对象比对核对，或使用“覆盖有变化的对象”重新创建任务；扫描后在源端被删除的对象也计为跳过，它们在任务报告中的原因为 SOURCE_DELETED。";
+const note = "同名对象未比较大小或内容，目标端可能仍是旧版本。";
 
 test("a finished SKIP task with skipped objects explains them and links to a prefilled comparison", async ({
   page,
@@ -94,6 +122,15 @@ test("a finished SKIP task with skipped objects explains them and links to a pre
   ).toBeVisible();
   await expect(panel.getByText("SKIP", { exact: true })).toHaveCount(0);
   await expect(panel.getByText(note, { exact: true })).toBeVisible();
+  const details = panel.locator("details").filter({ hasText: "跳过规则" });
+  await expect(details).not.toHaveAttribute("open");
+  await details.locator("summary").click();
+  await expect(details).toContainText(
+    "扫描后在源端删除的对象也会跳过，报告中标记为 SOURCE_DELETED",
+  );
+  await expect(panel.getByRole("link", { name: "比对源和目标" })).toHaveCount(
+    0,
+  );
   const link = panel.getByRole("link", { name: "对象比对", exact: true });
   await expect(link).toHaveAttribute(
     "href",
@@ -152,6 +189,8 @@ test("a local SKIP task explains skipped objects without a comparison link", asy
     failedObjectCount: 0,
   });
   await expect(panel.getByText(note, { exact: true })).toBeVisible();
+  await panel.getByText("跳过规则", { exact: true }).click();
+  await expect(panel).not.toContainText("对象比对");
   await expect(
     panel.getByRole("link", { name: "对象比对", exact: true }),
   ).toHaveCount(0);
@@ -166,9 +205,15 @@ test.describe("English", () => {
     ).toBeVisible();
     await expect(
       panel.getByText(
-        /^Skipped objects are of two kinds\. Objects that already existed at the destination were matched by name only.*deleted at the source after the scan are also counted as skipped.*SOURCE_DELETED\.$/,
+        "Objects with matching names were skipped without comparing size or content. The destination may have older versions.",
       ),
     ).toBeVisible();
+    await panel.getByText("Skip rules", { exact: true }).click();
+    await expect(
+      panel.locator("details").filter({ hasText: "Skip rules" }),
+    ).toContainText(
+      "Objects deleted at the source after the scan are also skipped and marked SOURCE_DELETED in the report.",
+    );
     await expect(
       panel.getByRole("link", { name: "Compare objects", exact: true }),
     ).toBeVisible();

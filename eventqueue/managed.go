@@ -96,7 +96,7 @@ func (m *managedQueue) Open(in q.Launch, res *q.Result) error {
 		return nil
 	}
 	format := binding.Format
-	if binding.Mode == q.Callback {
+	if binding.Mode == q.Callback || binding.Mode == q.Receiver {
 		format = objectevent.Webhook
 	}
 	s := &service{cfg: config{Bucket: r.Bucket, Delivery: &deliveryConfig{Format: format, RuleID: binding.RuleID}}, driver: d, managed: m, slots: make(chan struct{}, 16)}

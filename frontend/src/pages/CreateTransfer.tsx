@@ -448,7 +448,7 @@ function TransferEditor({
     if (inputChanged) submittedDraft.current = false;
   };
   const syncing = tab === 0 && form.mode === "sync";
-  const catalog = useQueueCatalog(syncing ? form.queue : undefined);
+  const catalog = useQueueCatalog(syncing ? form.queue : undefined, form);
   const direct = form.queue?.mode === "direct";
   const needsCallback =
     syncing &&
@@ -464,6 +464,10 @@ function TransferEditor({
   }>();
   const update = (patch: Partial<TransferForm>) => {
     const sourceChanged =
+      ("queue" in patch &&
+        (patch.queue?.mode === "receiver" || form.queue?.mode === "receiver") &&
+        (patch.queue?.receiverId !== form.queue?.receiverId ||
+          patch.queue?.mode !== form.queue?.mode)) ||
       (patch.sourceAlias !== undefined &&
         patch.sourceAlias !== form.sourceAlias) ||
       (patch.sourceBucket !== undefined &&
@@ -484,7 +488,14 @@ function TransferEditor({
   const applyEdit = (patch: Partial<TransferForm>, sourceChanged: boolean) => {
     setForm((current) => {
       const next = { ...current, ...patch };
-      if (sourceChanged) delete next.callbackDraftId;
+      if (sourceChanged) {
+        delete next.callbackDraftId;
+        if (current.queue?.mode === "receiver") {
+          delete next.callbackRuleId;
+          if (!("queue" in patch))
+            next.queue = { connectionId: "", mode: "receiver", channel: "" };
+        }
+      }
       if (patch.direction && patch.direction !== current.direction) {
         next.skipSharedCheck = false;
         // A source directory must never be silently reused as a write
@@ -877,7 +888,7 @@ function TransferEditor({
   function clearConsumedAddress(current: TransferForm) {
     const next = { ...current };
     delete next.callbackDraftId;
-    delete next.callbackProvider;
+    if (next.queue?.mode !== "receiver") delete next.callbackProvider;
     delete next.callbackRuleId;
     return next;
   }
@@ -1601,6 +1612,7 @@ function TransferEditor({
   return (
     <Stack spacing={3}>
       <RemoveDraftDialog
+        receiver={form.queue?.mode === "receiver"}
         id={
           sourceEdit?.id === form.callbackDraftId ? sourceEdit?.id : undefined
         }

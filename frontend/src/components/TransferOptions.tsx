@@ -37,7 +37,7 @@ export function TransferRisk({
       if (catalog?.profile && !queueFields(catalog.profile.type).group)
         risks.push(tr("与其他任务共用队列可能漏收事件。"));
     } else risks.push(tr("源端删除不影响目标。未接入事件时仅定期补漏。"));
-    if (form.queue?.group?.trim())
+    if (form.queue?.mode !== "receiver" && form.queue?.group?.trim())
       risks.push(tr("与其他任务共用消费组可能漏收事件。"));
   }
   return risks.length ? (
@@ -194,6 +194,7 @@ export function TransferOptions({
             form.sourceMode,
             form.sourceSelection,
             form.callbackProvider,
+            form.queue?.receiverId,
           ])}
           form={form}
           onChange={onChange}

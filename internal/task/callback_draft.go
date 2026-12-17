@@ -8,6 +8,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/changes"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 	"github.com/MoonWX/oss-transfer/internal/objectfilter"
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -56,6 +57,10 @@ type draftChange struct {
 }
 
 func (r *Repository) PrepareCallback(source CallbackSource, provider, rule, token string) (CallbackDraft, error) {
+	return r.PrepareReceiverCallback(source, provider, rule, token, "")
+}
+
+func (r *Repository) PrepareReceiverCallback(source CallbackSource, provider, rule, token, receiverID string) (CallbackDraft, error) {
 	if !changes.ValidKey(source.Alias) || !changes.ValidKey(source.Bucket) ||
 		source.Prefix != "" && (!changes.ValidKey(source.Prefix) || source.ObjectKey != "") ||
 		source.ObjectKey != "" && !changes.ValidKey(source.ObjectKey) {
@@ -71,6 +76,21 @@ func (r *Repository) PrepareCallback(source CallbackSource, provider, rule, toke
 		if err != nil {
 			return err
 		}
+		var exclusive bool
+		if receiverID != "" {
+			g, e := q.FindReceiver(tx, receiverID)
+			if e != nil || !g.Matches(source.Alias, source.Bucket, provider, source.Prefix, source.ObjectKey) {
+				return ErrInvalidEvent
+			}
+			info.ReceiverID, info.ReceiverRoute = receiverID, info.ID
+			reservation, err := q.Check(tx, q.Route{ID: info.ReceiverRoute, Binding: g.Queue, Bucket: source.Bucket})
+			if err != nil {
+				return err
+			}
+			// Without a generated, independent consumer group a second
+			// draft would race the first for the same prefetched events.
+			exclusive = g.Queue.Group != "" || reservation.Binding.Group == ""
+		}
 		if err := state.RequireSchema(tx, "master", state.SchemaTaskOptions); err != nil {
 			return err
 		}
@@ -85,6 +105,8 @@ func (r *Repository) PrepareCallback(source CallbackSource, provider, rule, toke
 			}
 			if !saved.ExpiresAt.After(now) {
 				expired = append(expired, id)
+			} else if exclusive && saved.Callback.ReceiverID == receiverID {
+				return q.ErrInUse
 			} else {
 				active++
 			}
@@ -206,6 +228,7 @@ func (r *Repository) RotateCallbackDraft(id, token string) (CallbackDraft, error
 		if err != nil {
 			return err
 		}
+		info.ReceiverID, info.ReceiverRoute = d.Callback.ReceiverID, d.Callback.ReceiverRoute
 		for _, bucket := range []string{callbackDrafts, callbackRoutes} {
 			var existing json.RawMessage
 			if found, err := tx.Get(bucket, info.ID, &existing); err != nil {
@@ -362,6 +385,19 @@ func draftForSpec(tx *state.Tx, id string, s Spec, now time.Time) (*draftRecord,
 	}
 	if !d.matchesSource(s) {
 		return nil, ErrCallbackDraft
+	}
+	var receiverID string
+	if s.Sync.Queue != nil {
+		receiverID = s.Sync.Queue.ReceiverID
+	}
+	if d.Callback.ReceiverID != receiverID {
+		return nil, ErrCallbackDraft
+	}
+	if receiverID != "" {
+		g, err := q.FindReceiver(tx, receiverID)
+		if err != nil || g.Queue != *s.Sync.Queue || !g.Matches(d.Alias, d.Bucket, d.Callback.SourceProvider(), d.Prefix, d.ObjectKey) {
+			return nil, ErrCallbackDraft
+		}
 	}
 	return d, nil
 }

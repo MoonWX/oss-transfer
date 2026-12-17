@@ -1,8 +1,16 @@
 import { useApi } from "./api";
-import { draftPattern, isProvider, validRule, type Provider } from "./callback";
+import {
+  draftPattern,
+  isProvider,
+  validRule,
+  receiverOrigin,
+  type Provider,
+} from "./callback";
+import type { TransferForm } from "./transferDraft";
 import { t as tr } from "./i18n";
 
 export const queuePath = "/api/master/queue-connections";
+export const receiverPath = "/api/master/receivers";
 export const drivers = [
   "kafka",
   "rabbitmq",
@@ -135,7 +143,8 @@ export function queueFields(type: Driver): DriverFields {
 
 export type QueueBinding = {
   connectionId: string;
-  mode: "callback" | "direct";
+  mode: "callback" | "direct" | "receiver";
+  receiverId?: string;
   channel: string;
   group?: string;
   consumer?: string;
@@ -155,6 +164,7 @@ export function newQueue(profile?: QueueProfile): QueueBinding {
 // restoring an older draft, or submit hidden fields from another driver.
 const bindingKeys = new Set<keyof QueueBinding>([
   "connectionId",
+  "receiverId",
   "mode",
   "channel",
   "group",
@@ -171,7 +181,10 @@ export function safeQueue(value: unknown): value is QueueBinding {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const q = value as QueueBinding;
   return (
-    (q.mode === "callback" || q.mode === "direct") &&
+    (q.mode === "callback" || q.mode === "direct" || q.mode === "receiver") &&
+    (q.mode === "receiver"
+      ? q.receiverId === undefined || draftPattern.test(q.receiverId)
+      : !q.receiverId) &&
     (q.connectionId === "" || draftPattern.test(q.connectionId)) &&
     typeof q.channel === "string" &&
     (q.queueType === undefined ||
@@ -188,7 +201,7 @@ export function safeQueue(value: unknown): value is QueueBinding {
 }
 export function fifoGroup(q: QueueBinding) {
   return (
-    (q.mode === "callback" && q.channel.trim().endsWith(".fifo")) ||
+    (q.mode !== "direct" && q.channel.trim().endsWith(".fifo")) ||
     q.quarantine?.trim().endsWith(".fifo")
   );
 }
@@ -199,14 +212,17 @@ export function bindingFor(q: QueueBinding, type: Driver): QueueBinding {
     channel: q.channel.trim(),
     quarantine: q.quarantine?.trim() || undefined,
   };
+  if (q.mode === "receiver") clean.receiverId = q.receiverId;
   if (queueFields(type).group) clean.group = q.group?.trim() || undefined;
   if (type === "redis") {
     clean.field = q.field?.trim() || undefined;
     clean.consumer = q.consumer?.trim() || undefined;
   }
   if (type === "jetstream") clean.subject = q.subject?.trim();
-  if (type === "rabbitmq") clean.queueType = q.queueType ?? "quorum";
-  if (type === "sqs" && fifoGroup(q))
+  if (type === "rabbitmq")
+    clean.queueType =
+      q.mode === "receiver" ? q.queueType : (q.queueType ?? "quorum");
+  if (type === "sqs" && (fifoGroup(q) || q.mode === "receiver"))
     clean.messageGroup = q.messageGroup?.trim();
   if (q.mode === "direct") {
     clean.format = q.format;
@@ -231,11 +247,53 @@ export function queueReady(q: QueueBinding, profile?: QueueProfile) {
   if (profile.type === "sqs" && fifoGroup(b) && !b.messageGroup) return false;
   return (
     b.mode === "callback" ||
+    (b.mode === "receiver" && !!b.receiverId) ||
     (isProvider(b.format) &&
       (b.format !== "jdcloud" || validRule.test(b.ruleId ?? "")))
   );
 }
-export function useQueueCatalog(q?: QueueBinding) {
+export type ReceiverGroup = {
+  id: string;
+  name: string;
+  publicUrl: string;
+  provider: Provider;
+  sourceS3Alias: string;
+  sourceBucket: string;
+  prefix?: string;
+  queue: QueueBinding;
+  replicas: string[];
+  ready: number;
+};
+export type QueuePoint = {
+  at: number;
+  lag: number;
+  end?: number;
+  committed?: number;
+  quarantine?: number;
+};
+export type ReceiverStatus = Pick<
+  ReceiverGroup,
+  "id" | "name" | "publicUrl" | "provider" | "ready"
+> & {
+  replicas: {
+    name: string;
+    state: "ready" | "offline" | "unavailable" | "updating";
+    checkedAt?: number;
+  }[];
+  sample?: QueuePoint;
+  history?: QueuePoint[];
+};
+export function receiverMatches(r: ReceiverGroup, form: TransferForm) {
+  return (
+    r.sourceS3Alias === form.sourceAlias &&
+    r.sourceBucket === form.sourceBucket.trim() &&
+    (form.sourceMode === "all" ? "" : form.sourceSelection).startsWith(
+      r.prefix ?? "",
+    ) &&
+    (!form.callbackProvider || r.provider === form.callbackProvider)
+  );
+}
+export function useQueueCatalog(q?: QueueBinding, form?: TransferForm) {
   const { data, loading, error, refresh } = useApi<{
     data: QueueProfile[];
     available: boolean;
@@ -246,19 +304,68 @@ export function useQueueCatalog(q?: QueueBinding) {
     ) ?? [];
   const profile = profiles.find((p) => p.id === q?.connectionId);
   const available = !!data?.available;
+  const managed = q?.mode === "receiver";
+  const directory = useApi<{ success: boolean; data: ReceiverGroup[] }>(
+    managed ? receiverPath : null,
+    5000,
+  );
+  const receivers = (
+    directory.data?.success && Array.isArray(directory.data.data)
+      ? directory.data.data
+      : []
+  ).filter(
+    (r) =>
+      r &&
+      draftPattern.test(r.id) &&
+      typeof r.name === "string" &&
+      receiverOrigin(r.publicUrl) &&
+      isProvider(r.provider) &&
+      Array.isArray(r.replicas) &&
+      r.replicas.length > 0 &&
+      Number.isSafeInteger(r.ready) &&
+      r.ready >= 0 &&
+      r.ready <= r.replicas.length &&
+      safeQueue(r.queue) &&
+      r.queue.mode === "receiver" &&
+      r.queue.receiverId === r.id &&
+      profiles.some((p) => p.id === r.queue.connectionId),
+  );
+  const receiver = receivers.find((r) => r.id === q?.receiverId);
+  const bound =
+    !!receiver &&
+    !!form &&
+    !!profile &&
+    q?.connectionId === receiver.queue.connectionId &&
+    receiverMatches(receiver, form) &&
+    form.callbackProvider === receiver.provider &&
+    JSON.stringify(bindingFor(q, profile.type)) ===
+      JSON.stringify(bindingFor(receiver.queue, profile.type));
   return {
     profiles,
     profile,
+    receivers,
+    receiver,
+    directory,
+    bound,
     loading,
     error,
     refresh,
     available,
-    ready: !q || (available && !error && queueReady(q, profile)),
+    ready:
+      !q ||
+      (available &&
+        !error &&
+        queueReady(q, profile) &&
+        (!managed || (bound && !directory.error && !!receiver?.ready))),
   };
 }
 export type QueueCatalog = ReturnType<typeof useQueueCatalog>;
 export type QueueStatus = Pick<
   QueueBinding,
-  "channel" | "mode" | "group" | "format"
+  "channel" | "mode" | "group" | "format" | "quarantine" | "subject" | "field"
 > &
-  Pick<QueueProfile, "type" | "name"> & { state: string };
+  Pick<QueueProfile, "type" | "name"> & {
+    state: string;
+    receiverId?: string;
+    receiver?: ReceiverStatus;
+  };

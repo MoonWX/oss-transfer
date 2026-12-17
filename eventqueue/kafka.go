@@ -76,6 +76,7 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	brokers := slices.Clone(o.Brokers)
 	slices.Sort(brokers)
 	return driver{identity: strings.Join(brokers, ",") + "/" + o.Topic,
+		observe: kafkaObserver(base, o.Topic),
 		ready: func(ctx context.Context) error {
 			// v4 is the first Metadata request with the auto-create switch.
 			c, err := kgo.NewClient(append(base, kgo.MinVersions(kversion.V0_11_0()))...)

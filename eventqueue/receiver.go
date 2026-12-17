@@ -60,9 +60,9 @@ func (i *ingressConfig) validAt(now time.Time) bool {
 }
 
 // A receiver never receives the task's credentials or starts a consumer.
-// Its only durable state is in the operator's queue.
+// Event bodies stay in the queue. Managed receivers cache scoped verifiers.
 func configureReceiver(raw []byte) (*service, error) {
-	s, err := configure(raw)
+	s, err := configureMode(raw, true)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +80,13 @@ func configureReceiver(raw []byte) (*service, error) {
 		return nil, errors.New("no receiver health check for this queue")
 	}
 	s.receiver = &receiverHealth{ingress: s.cfg.Ingress, probe: probe}
+	if s.cfg.Console != nil {
+		s.console, err = newReceiverConsole(s.cfg)
+		if err != nil {
+			return nil, err
+		}
+		s.receiver.console = s.console
+	}
 	if s.driver.name == "kafka" {
 		s.driver.groupCommits = true
 	}
@@ -87,13 +94,16 @@ func configureReceiver(raw []byte) (*service, error) {
 }
 
 func runReceiver(args []string) error {
+	if len(args) > 0 && args[0] == "register" {
+		return registerReceiver(args[1:])
+	}
 	flags := flag.NewFlagSet("receiver", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Flag errors can contain pasted credentials.
 	configFile := flags.String("config", "", "Receiver JSON file")
 	check := flags.Bool("check", false, "Validate locally without contacting the queue")
 	probe := flags.Bool("probe", false, "Check queue readiness without writing or consuming")
 	generate := flags.Bool("generate-token", false, "Print a fresh 256-bit base64url secret")
-	const usage = "usage: oss-transfer-queue receiver -config FILE [-check|-probe] | -generate-token"
+	const usage = "usage: oss-transfer-queue receiver -config FILE [-check|-probe] | -generate-token | register -help"
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stdout)
@@ -126,10 +136,17 @@ func runReceiver(args []string) error {
 		return err
 	}
 	format := s.cfg.Ingress.QueueFormat
+	if s.console != nil {
+		format = "receiver"
+	}
 	if format == "" {
 		format = objectevent.Webhook
 	}
 	if *check {
+		if s.console != nil {
+			fmt.Println("Receiver configuration OK. Console managed.")
+			return nil
+		}
 		fmt.Printf("Receiver configuration OK. Use direct consumption, format %s.\n", format)
 		return nil
 	}
@@ -138,6 +155,10 @@ func runReceiver(args []string) error {
 	if *probe {
 		if !s.receiver.refresh(ctx) {
 			return errors.New("receiver queue probe failed")
+		}
+		if s.console != nil {
+			fmt.Println("Receiver queue probe OK. Console managed.")
+			return nil
 		}
 		fmt.Printf("Receiver probe OK. Use direct consumption, format %s.\n", format)
 		return nil
@@ -149,6 +170,7 @@ func runReceiver(args []string) error {
 // Probe on one background worker. Health requests must never create broker
 // traffic, leak a bucket name, join a consumer group or publish a canary.
 type receiverHealth struct {
+	console *receiverConsole
 	ingress *ingressConfig
 	probe   func(context.Context) error
 
@@ -217,12 +239,16 @@ func (h *receiverHealth) watch(ctx context.Context) {
 	}
 }
 
-func (h *receiverHealth) ready() bool {
+func (h *receiverHealth) brokerReady() bool {
 	h.mu.Lock()
 	draining, until := h.draining, h.until
 	h.mu.Unlock()
 	now := time.Now()
 	return !draining && now.Before(until) && h.ingress.validAt(now)
+}
+
+func (h *receiverHealth) ready() bool {
+	return h.brokerReady() && (h.console == nil || h.console.valid(time.Now()))
 }
 
 func (h *receiverHealth) handle(w http.ResponseWriter, r *http.Request) bool {

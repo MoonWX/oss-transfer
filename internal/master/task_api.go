@@ -208,7 +208,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 				queueFailure(w, err)
 				return nil, false
 			}
-			if rows[i].Sync.Queue.Mode == q.Callback && rows[i].CallbackDraftID == "" {
+			if rows[i].Sync.Queue.Mode != q.Direct && rows[i].CallbackDraftID == "" {
 				fail(w, 400, "Generate the callback URL before creating the task")
 				return nil, false
 			}

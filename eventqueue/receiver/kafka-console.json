@@ -1,0 +1,23 @@
+{
+  "bucket": "photos",
+  "ingress": {
+    "listen": "127.0.0.1:9080",
+    "provider": "webhook",
+    "prefix": "incoming/"
+  },
+  "queue": {
+    "type": "kafka",
+    "brokers": ["kafka-a.example.com:9093", "kafka-b.example.com:9093"],
+    "topic": "photos-incoming",
+    "sasl": "scram-sha-512",
+    "username": "oss-receiver",
+    "passwordEnv": "QUEUE_PASSWORD"
+  },
+  "console": {
+    "masterUrl": "https://master.example.com",
+    "receiverId": "00000000000000000000000000000000",
+    "replica": "a",
+    "tokenEnv": "OT_RECEIVER_TOKEN",
+    "stateFile": "/var/lib/oss-transfer-receiver/photos/routes.cache"
+  }
+}

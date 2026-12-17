@@ -804,3 +804,119 @@ for (const phase of ["INITIAL", "STOPPED", "RECONCILING"]) {
     },
   );
 }
+test("receiver status distinguishes backlog, stale observations and task objects", async ({
+  page,
+}) => {
+  await openTask(page, template);
+  const id = "ca".repeat(16);
+  let mode: "ok" | "degraded" | "unknown" | "unreachable" = "ok";
+  const available = () => mode === "ok" || mode === "degraded";
+  const at = Date.now();
+  await page.route(callbackEndpoint, (r) => {
+    if (mode === "unreachable")
+      return r.fulfill({
+        status: 503,
+        json: { success: false, message: "offline" },
+      });
+    const history = [0, 24, 73, 88, 103, 131, 0].map((lag, i) => ({
+      at: at - (6 - i) * 5000,
+      lag,
+      end: 131,
+      committed: 131 - lag,
+      quarantine: 0,
+    }));
+    const receiver = {
+      id,
+      name: "北京测试",
+      publicUrl: "https://events.example.com",
+      provider: "jdcloud",
+      ready: mode === "ok" ? 2 : 1,
+      replicas: [
+        { name: "receiver-a", state: "ready", checkedAt: at },
+        {
+          name: "receiver-b",
+          state: mode === "ok" ? "ready" : "offline",
+          checkedAt: at - 34000,
+        },
+      ],
+      history: available() ? history : undefined,
+      sample: available() ? history[history.length - 1] : undefined,
+    };
+    return r.fulfill({
+      json: {
+        success: true,
+        data: {
+          provider: "jdcloud",
+          sourceBucket: "media-archive",
+          prefix: "2026/photos/",
+          enabled: true,
+          queue: {
+            mode: "receiver",
+            name: "测试环境",
+            type: "kafka",
+            state: "ready",
+            channel: "receiver-photos",
+            group: "transfer-photos",
+            quarantine: "failed-events",
+            receiverId: id,
+            receiver,
+          },
+          callback: {
+            id: "12".repeat(16),
+            provider: "jdcloud",
+            ruleId: "photos",
+            accepted: 1,
+            ignored: 0,
+            receiverId: id,
+          },
+        },
+      },
+    });
+  });
+  const panel = page.getByTestId("sync-summary");
+  await panel.getByRole("button", { name: "事件接入" }).click();
+  const details = panel.getByTestId("receiver-details");
+  await expect(panel).toContainText("待处理对象");
+  await expect(details).toContainText("2/2 就绪");
+  await expect(details.getByTestId("queue-lag")).toContainText("0 条");
+  await expect(details.getByText("峰值 131")).toBeVisible();
+  await expect(details.getByText("transfer-photos")).toBeHidden();
+  await details.getByText("队列详情", { exact: true }).click();
+  await expect(details.getByText("transfer-photos")).toBeVisible();
+  await details.getByText("队列详情", { exact: true }).click();
+  await details.getByText("回调设置", { exact: true }).click();
+  await details.getByRole("button", { name: "重置地址" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "重置回调地址？" }),
+  ).toContainText("24 小时");
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await details.getByText("回调设置", { exact: true }).click();
+  const refresh = details.getByRole("button", { name: "刷新", exact: true });
+  mode = "degraded";
+  await refresh.click();
+  await expect(details).toContainText("1/2 就绪");
+  await expect(
+    details.getByRole("row").filter({ hasText: "receiver-b" }),
+  ).toContainText("离线");
+  await expect(
+    details.getByText("receiver-b 已离线，receiver-a 可接收事件。"),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(
+    await details.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  mode = "unknown";
+  await refresh.click();
+  await expect(details.getByTestId("queue-lag")).toHaveText("—");
+  await expect(details.getByText("暂无有效采样")).toBeVisible();
+  mode = "unreachable";
+  await refresh.click();
+  await expect(details.getByText(/状态更新失败/)).toBeVisible();
+  await expect(details.getByText("状态未知")).toHaveCount(2);
+  await expect(details.getByText("未连接", { exact: true })).toBeVisible();
+  await expect(details.getByText("等待重新连接")).toBeVisible();
+  await expect(details.getByText("1/2 就绪")).toHaveCount(0);
+  mode = "ok";
+  await refresh.click();
+  await expect(details).toContainText("2/2 就绪");
+});

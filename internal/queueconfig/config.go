@@ -21,6 +21,7 @@ import (
 const (
 	Callback = "callback"
 	Direct   = "direct"
+	Receiver = "receiver"
 )
 
 var (
@@ -73,6 +74,7 @@ type Connection struct {
 // references, endpoint overrides or secrets. It may be included in a task.
 type Binding struct {
 	ConnectionID string `json:"connectionId"`
+	ReceiverID   string `json:"receiverId,omitempty"`
 	Mode         string `json:"mode"`
 	Channel      string `json:"channel"`
 	Group        string `json:"group,omitempty"`
@@ -213,6 +215,9 @@ func (c Connection) Validate() error {
 	return nil
 }
 func (b Binding) Validate() error {
+	if b.Mode == Receiver && !ValidID(b.ReceiverID) || b.Mode != Receiver && b.ReceiverID != "" {
+		return ErrBinding
+	}
 	if !ValidID(b.ConnectionID) || b.Channel == "" || !clean(b.Channel, 1024) || !clean(b.Quarantine, 1024) || b.Quarantine == b.Channel {
 		return ErrBinding
 	}
@@ -228,7 +233,7 @@ func (b Binding) Validate() error {
 		}
 	}
 	switch b.Mode {
-	case Callback:
+	case Callback, Receiver:
 		if b.Format != "" || b.RuleID != "" {
 			return ErrBinding
 		}
@@ -304,7 +309,7 @@ func (b Binding) Resolve(c Connection, routeID string) (Binding, error) {
 			if !ok || u.Port() != "" || len(strings.Split(strings.Trim(u.Path, "/"), "/")) != 2 || !(strings.HasSuffix(u.Hostname(), ".amazonaws.com") || strings.HasSuffix(u.Hostname(), ".amazonaws.com.cn")) {
 				return b, ErrBinding
 			}
-			if (b.Mode == Callback || channel != b.Channel) && strings.HasSuffix(channel, ".fifo") != (b.MessageGroup != "") {
+			if (b.Mode == Callback || b.Mode == Receiver || channel != b.Channel) && strings.HasSuffix(channel, ".fifo") != (b.MessageGroup != "") {
 				return b, ErrBinding
 			}
 		case "pubsub":

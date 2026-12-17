@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -49,6 +50,29 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return redis.NewClient(opts)
 	}
 	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true,
+		observe: func(ctx context.Context, grants []q.Grant, dlq string) map[string]q.QueueSample {
+			c := client()
+			defer c.Close()
+			rows, err := c.XInfoGroups(ctx, o.Stream).Result()
+			if err != nil {
+				return nil
+			}
+			var depth *int64
+			if dlq != "" {
+				if n, e := c.XLen(ctx, dlq).Result(); e == nil {
+					depth = &n
+				}
+			}
+			out := make(map[string]q.QueueSample)
+			for _, a := range grants {
+				for _, row := range rows {
+					if row.Name == a.Group && row.Lag >= 0 && row.Pending >= 0 && row.Lag+row.Pending >= 0 {
+						out[a.Route] = q.QueueSample{Lag: row.Lag + row.Pending, Quarantine: depth}
+					}
+				}
+			}
+			return out
+		},
 		probe: func(ctx context.Context) error { c := client(); defer c.Close(); return c.Ping(ctx).Err() },
 		publish: func(ctx context.Context) (*sender, error) {
 			c := client()

@@ -78,6 +78,21 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return ch, closeConn, nil
 	}
 	return driver{identity: u.Host + u.Path + "/" + o.Queue,
+		observe: queueDepth(func(ctx context.Context) (int64, error) {
+			c, err := connect()
+			if err != nil {
+				return 0, err
+			}
+			stop := context.AfterFunc(ctx, func() { _ = c.CloseDeadline(time.Now()) })
+			defer stop()
+			defer func() { _ = c.CloseDeadline(time.Now().Add(time.Second)) }()
+			ch, err := c.Channel()
+			if err != nil {
+				return 0, err
+			}
+			v, err := ch.QueueInspect(o.Queue)
+			return int64(v.Messages), err
+		}),
 		probe: func(ctx context.Context) error {
 			c, err := connect()
 			if err != nil {

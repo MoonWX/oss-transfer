@@ -129,6 +129,7 @@ export function isProvider(p: unknown): p is Provider {
 
 export type CallbackBinding = {
   id: string;
+  receiverId?: string;
   provider?: string;
   ruleId?: string;
   confirmedAt?: string;
@@ -147,6 +148,10 @@ export type CallbackInfo = {
   headerValue?: string;
   path?: string;
   callback?: CallbackBinding;
+  receiverId?: string;
+  receiverOrigin?: string;
+  receiverReady?: number;
+  receiverUpdating?: boolean;
 };
 export type IssuedCallback = {
   provider: Provider;
@@ -180,13 +185,29 @@ export function callbackStatus(b?: CallbackBinding, provider?: Provider) {
   return tr("待验证");
 }
 
-// The server can issue a relative path only. Reject a substituted origin,
-// different provider, unexpected header or mismatched rule before copying.
+export function receiverOrigin(raw: string) {
+  if (typeof raw !== "string" || !/^https?:\/\/[^\\/?#@\s]+$/.test(raw))
+    return false;
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === "https:" ||
+      /^127\.\d+\.\d+\.\d+$/.test(url.hostname) ||
+      url.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Do not use an origin supplied solely by the issuance response. An
+// independent receiver must match the group selected before that request.
 export function issuedCallback(
   data: CallbackInfo,
   provider: Provider,
   rule: string | undefined,
   taskID?: number,
+  receiver?: { id: string; publicUrl: string },
 ): IssuedCallback {
   const invalid = () => new Error(tr("回调设置未确认，请刷新。"));
   const binding = data?.callback;
@@ -200,7 +221,21 @@ export function issuedCallback(
     typeof data.path !== "string"
   )
     throw invalid();
-  const base = "/api/hooks/" + provider + "/" + (taskID || "r" + binding.id);
+  if (
+    receiver
+      ? !draftPattern.test(receiver.id) ||
+        !receiverOrigin(receiver.publicUrl) ||
+        data.receiverOrigin !== receiver.publicUrl ||
+        data.receiverId !== receiver.id ||
+        binding.receiverId !== receiver.id
+      : data.receiverOrigin != null ||
+        data.receiverId != null ||
+        binding.receiverId != null
+  )
+    throw invalid();
+  const base = receiver
+    ? "/events"
+    : "/api/hooks/" + provider + "/" + (taskID || "r" + binding.id);
   const header = callbackSources()[provider].auth === "header";
   if (header) {
     if (
@@ -219,7 +254,7 @@ export function issuedCallback(
   return {
     provider,
     id: binding.id,
-    url: window.location.origin + data.path,
+    url: (receiver?.publicUrl ?? window.location.origin) + data.path,
     secret: data.headerValue,
     source: data.sourceBucket,
     prefix: data.objectKey || data.prefix,

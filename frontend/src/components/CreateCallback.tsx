@@ -31,6 +31,7 @@ import {
   RuleField,
 } from "./CallbackSetup";
 import { QueueDetails, QueueSetup } from "./QueueSetup";
+import { ReceiverAddress, ReceiverWarning } from "./ReceiverSetup";
 import type { QueueCatalog } from "../lib/queues";
 
 type DraftResponse = {
@@ -46,10 +47,12 @@ type DraftResponse = {
 // must go through the same explicit confirmation as the remove button.
 export function RemoveDraftDialog({
   id,
+  receiver,
   onCancel,
   onRemoved,
 }: {
   id?: string;
+  receiver?: boolean;
   onCancel: () => void;
   onRemoved: () => void;
 }) {
@@ -82,9 +85,13 @@ export function RemoveDraftDialog({
     >
       <DialogTitle>{tr("移除回调？")}</DialogTitle>
       <DialogContent>
-        <Alert severity="warning">
-          {tr("旧地址立即失效，暂存的事件将清空。")}
-        </Alert>
+        {receiver ? (
+          <ReceiverWarning reset={false} removeDraft />
+        ) : (
+          <Alert severity="warning">
+            {tr("旧地址立即失效，暂存的事件将清空。")}
+          </Alert>
+        )}
       </DialogContent>
       <DialogActions>
         <Button disabled={pending} onClick={onCancel}>
@@ -107,6 +114,7 @@ export function RemoveDraftDialog({
 function matchesSource(data: CallbackInfo, form: TransferForm) {
   return (
     data.provider === form.callbackProvider &&
+    data.receiverId === form.queue?.receiverId &&
     data.sourceS3Alias === form.sourceAlias &&
     data.sourceBucket === form.sourceBucket.trim() &&
     (data.prefix ?? "") ===
@@ -132,6 +140,8 @@ export function CreateCallback({
   disabled: boolean;
 }) {
   const direct = form.queue?.mode === "direct";
+  const independent = form.queue?.mode === "receiver";
+  const receiver = independent ? catalog.receiver : undefined;
   const provider = form.callbackProvider;
   const id = form.callbackDraftId;
   const rule = form.callbackRuleId ?? "";
@@ -157,7 +167,7 @@ export function CreateCallback({
     refresh,
   } = useApi<DraftResponse>(
     id ? draftPath + "/" + id + "?recover=1" : null,
-    5000,
+    independent ? 2000 : 5000,
   );
   const binding =
     live?.data.callback?.id === id ? live?.data.callback : undefined;
@@ -218,7 +228,7 @@ export function CreateCallback({
       disabled ||
       pending ||
       direct ||
-      (!rotate && !catalog.ready) ||
+      ((!rotate || independent) && !catalog.ready) ||
       (rotate ? !confirm || !id : !!id)
     )
       return;
@@ -241,6 +251,7 @@ export function CreateCallback({
             : {
                 ...source,
                 provider,
+                receiverId: receiver?.id,
                 ruleId: rule || undefined,
               },
         },
@@ -252,7 +263,7 @@ export function CreateCallback({
         (rotate && next.callback?.id === id)
       )
         throw new Error(tr("回调设置未确认，请刷新。"));
-      const address = issuedCallback(next, provider, rule);
+      const address = issuedCallback(next, provider, rule, undefined, receiver);
       // Changing source, leaving sync, or switching tabs unmounts this form.
       // A late response can never attach to the new source.
       if (!alive.current) {
@@ -276,6 +287,41 @@ export function CreateCallback({
       }
     }
   }
+  const generate = !id && (
+    <Button
+      variant="outlined"
+      type="button"
+      loading={pending}
+      disabled={
+        disabledField ||
+        !catalog.ready ||
+        !provider ||
+        !ready ||
+        (!!rule && !validRule.test(rule))
+      }
+      onClick={() => void issue(false)}
+    >
+      {tr("生成回调地址")}
+    </Button>
+  );
+  const safety = (
+    <Stack
+      direction="row"
+      gap={0.75}
+      alignItems="center"
+      sx={{ color: "warning.dark", flex: "1 1 210px" }}
+    >
+      <LockOutlined sx={{ fontSize: 16 }} />
+      <Typography variant="body2">
+        {header
+          ? tr("请勿泄露密钥。未提交的地址 24 小时后失效。")
+          : tr("请勿泄露地址。未提交的地址 24 小时后失效。")}
+        {current &&
+          !current.url.startsWith("https://") &&
+          " " + tr("当前为 HTTP，建议改用 HTTPS。")}
+      </Typography>
+    </Stack>
+  );
   return (
     <Stack
       spacing={1.25}
@@ -287,6 +333,7 @@ export function CreateCallback({
         onChange={onChange}
         disabled={disabled || pending}
         catalog={catalog}
+        receiverAction={generate}
       >
         <ProviderField
           optional={!form.queue}
@@ -319,24 +366,10 @@ export function CreateCallback({
             {tr("重置地址")}
           </Button>
         ) : (
-          <Button
-            variant="outlined"
-            type="button"
-            loading={pending}
-            disabled={
-              disabledField ||
-              !catalog.ready ||
-              !provider ||
-              !ready ||
-              (!!rule && !validRule.test(rule))
-            }
-            onClick={() => void issue(false)}
-          >
-            {tr("生成回调地址")}
-          </Button>
+          generate
         )}
       </QueueSetup>
-      {!direct && provider && !ready && !id && (
+      {!independent && !direct && provider && !ready && !id && (
         <Typography variant="caption" color="text.secondary">
           {!sourceValid || !bucket
             ? tr("请选择源存储连接并填写源存储桶。")
@@ -347,7 +380,32 @@ export function CreateCallback({
       {direct && id && statusError && (
         <Alert severity="warning">{statusError}</Alert>
       )}
-      {!direct && provider && id && (
+      {independent && provider && id && (
+        <>
+          <ReceiverAddress
+            key={id}
+            issued={current}
+            provider={provider}
+            binding={binding}
+            rule={rule}
+            ready={
+              binding &&
+              catalog.bound &&
+              live?.success &&
+              !live.data.receiverUpdating &&
+              matchesSource(live.data, form)
+                ? (live.data.receiverReady ?? 0)
+                : 0
+            }
+            error={statusError || catalog.directory.error || undefined}
+            disabled={disabled || pending}
+            onRotate={() => setConfirm(true)}
+            onRemove={() => setRemoving(true)}
+          />
+          <Stack direction="row">{safety}</Stack>
+        </>
+      )}
+      {!independent && !direct && provider && id && (
         <>
           <Stack
             direction="row"
@@ -385,22 +443,7 @@ export function CreateCallback({
             gap={1}
             flexWrap="wrap"
           >
-            <Stack
-              direction="row"
-              gap={0.75}
-              alignItems="center"
-              sx={{ color: "warning.dark", flex: "1 1 210px" }}
-            >
-              <LockOutlined sx={{ fontSize: 16 }} />
-              <Typography variant="body2">
-                {header
-                  ? tr("请勿泄露密钥。未提交的地址 24 小时后失效。")
-                  : tr("请勿泄露地址。未提交的地址 24 小时后失效。")}
-                {current &&
-                  !current.url.startsWith("https://") &&
-                  " " + tr("当前为 HTTP，建议改用 HTTPS。")}
-              </Typography>
-            </Stack>
+            {safety}
             <Button
               type="button"
               color="error"
@@ -421,13 +464,14 @@ export function CreateCallback({
         disabled={disabled || pending}
       />
       <RemoveDraftDialog
+        receiver={independent}
         id={removing ? id : undefined}
         onCancel={() => setRemoving(false)}
         onRemoved={() => {
           setRemoving(false);
           setIssued(undefined);
           onChange({
-            callbackProvider: undefined,
+            callbackProvider: independent ? provider : undefined,
             callbackDraftId: undefined,
             callbackRuleId: undefined,
           });
@@ -444,11 +488,15 @@ export function CreateCallback({
           <Typography variant="body2" sx={{ mb: 1.5 }}>
             {tr("已收到的事件会保留。")}
           </Typography>
-          <Alert severity="warning">
-            {header
-              ? tr("旧地址和密钥立即失效，请更新源桶通知。")
-              : tr("旧地址立即失效，请更新源桶通知。")}
-          </Alert>
+          {independent ? (
+            <ReceiverWarning reset />
+          ) : (
+            <Alert severity="warning">
+              {header
+                ? tr("旧地址和密钥立即失效，请更新源桶通知。")
+                : tr("旧地址立即失效，请更新源桶通知。")}
+            </Alert>
+          )}
         </DialogContent>
         <DialogActions>
           <Button disabled={pending} onClick={() => setConfirm(false)}>
@@ -456,7 +504,9 @@ export function CreateCallback({
           </Button>
           <Button
             variant="contained"
-            disabled={!confirm || disabled || !id}
+            disabled={
+              !confirm || disabled || !id || (independent && !catalog.ready)
+            }
             loading={pending}
             onClick={() => void issue(true)}
           >

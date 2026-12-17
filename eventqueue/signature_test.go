@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net/http"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
 func TestJDCloudChecksSignatureBeforeQueueing(t *testing.T) {
@@ -85,5 +88,34 @@ func TestJDCloudChecksSignatureBeforeQueueing(t *testing.T) {
 	// request expires. It carries no reusable cloud or task credentials.
 	if raw, err := normalize("webhook", "", "photos", []byte(queued[0])); err != nil || string(raw) != hint {
 		t.Fatal(err)
+	}
+	// Managed mode still validates the signature, then applies the
+	// task-specific rule rather than a shared static rule.
+	s.console = testConsole(t)
+	s.console.report.Provider = "jdcloud"
+	s.console.report.Prefix = ""
+	snap := snapshotFor(s.console, now)
+	a := &snap.Grants[0]
+	a.Rule = "watch"
+	a.ObjectKey = ""
+	if !s.console.acceptable(snap, now) || s.console.update(snap) != nil {
+		t.Fatal("invalid managed setup")
+	}
+	s.cfg.Ingress.RuleID = ""
+	if post("SubscriptionConfirmation", "test", now, true).Code != 403 || s.console.verified[a.ID] {
+		t.Fatal("unverified challenge")
+	}
+	if post("SubscriptionConfirmation", "test", now, false).Code != 200 || !s.console.verified[a.ID] {
+		t.Fatal("missing signed confirmation")
+	}
+	if post("Notification", strings.Replace(record, "watch", "other", 1), now, false).Code != 400 {
+		t.Fatal("wrong rule")
+	}
+	if post("Notification", record, now, false).Code != 200 || len(queued) != 2 {
+		t.Fatal("managed delivery")
+	}
+	var envelope q.Envelope
+	if json.Unmarshal([]byte(queued[1]), &envelope) != nil || envelope.RouteID != a.Route || envelope.CallbackID != a.ID || len(envelope.Keys) != 1 || envelope.Keys[0] != "目录/a +%2F&b" || strings.Contains(queued[1], ingressSecret) {
+		t.Fatal("unexpected managed payload")
 	}
 }

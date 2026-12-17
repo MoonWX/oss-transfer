@@ -3,6 +3,10 @@ package master
 // Exact application messages only. Vendor errors and user values are not rewritten.
 var apiMessages = map[string]struct{ en, zh, ja string }{
 	"Check queue type, address and credentials":                      {"Check queue type, address and credentials", "请检查队列类型、地址和凭据", "キューの種類、接続先と認証情報を確認してください"},
+	"Check the receiver, source, queue and replica settings":         {"Check the receiver, source, queue and replica settings", "请检查接收器、源桶、队列和副本设置", "レシーバー、転送元、キュー、レプリカの設定を確認してください"},
+	"No receiver replica is ready":                                   {"No receiver replica is ready", "暂无就绪的接收器副本", "利用可能なレシーバーのレプリカがありません"},
+	"Invalid receiver credentials":                                   {"Invalid receiver credentials", "接收器凭据无效", "レシーバーの認証情報が無効です"},
+	"Receiver settings do not match":                                 {"Receiver settings do not match", "接收器配置不匹配", "レシーバーの設定が一致しません"},
 	"Enter a unique queue connection name":                           {"Enter a unique queue connection name", "请填写未使用的连接名称", "使用されていない接続名を入力してください"},
 	"Queue connection not found":                                     {"Queue connection not found", "未找到队列连接", "キュー接続が見つかりません"},
 	"Check the queue, subscription and event format":                 {"Check the queue, subscription and event format", "请检查队列、订阅和消息格式", "キュー、サブスクリプション、メッセージ形式を確認してください"},

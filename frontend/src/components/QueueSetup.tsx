@@ -37,6 +37,7 @@ import { CallbackGuide, ProviderField, RuleField } from "./CallbackSetup";
 import { QueueConnectionDialog, testQueue } from "./QueueConnectionDialog";
 import { HelpDetails } from "./Common";
 import SelectField from "./SelectField";
+import { ReceiverPicker, ReceiverOptions } from "./ReceiverSetup";
 
 type Props = {
   form: TransferForm;
@@ -375,7 +376,8 @@ export function QueueSetup({
   catalog,
   disabled,
   children,
-}: Props & { children: ReactNode }) {
+  receiverAction,
+}: Props & { children: ReactNode; receiverAction?: ReactNode }) {
   const { queue: q, callbackDraftId: id } = form;
   const { profile, profiles, error, loading, available, refresh } = catalog;
   const [adding, setAdding] = useState(false);
@@ -411,6 +413,86 @@ export function QueueSetup({
         {children}
       </Columns>
     );
+  const method = (
+    <Box sx={{ position: "relative", minWidth: 0 }}>
+      <SelectField
+        label={tr("接入方式")}
+        value={q.mode}
+        size="small"
+        disabled={disabled}
+        fullWidth
+        sx={
+          q.mode === "receiver"
+            ? undefined
+            : { "& .MuiSelect-select": { pr: "60px !important" } }
+        }
+        onChange={(e) => {
+          const mode = e.target.value as QueueBinding["mode"];
+          if (mode === q.mode) return;
+          if (mode === "receiver" || q.mode === "receiver")
+            onChange({
+              queue: { ...newQueue(), mode },
+              callbackProvider:
+                mode === "receiver"
+                  ? (q.format ?? form.callbackProvider)
+                  : undefined,
+              callbackRuleId: undefined,
+            });
+          else if (mode === "direct" && id) setConfirm(true);
+          else change({ mode });
+        }}
+      >
+        <MenuItem value="callback">{tr("源桶回调")}</MenuItem>
+        <MenuItem value="receiver">{tr("独立接收器")}</MenuItem>
+        <MenuItem value="direct">{tr("队列直读")}</MenuItem>
+      </SelectField>
+      {q.mode !== "receiver" && (
+        <Box
+          sx={{
+            position: "absolute",
+            top: "50%",
+            transform: "translateY(-50%)",
+            right: 34,
+          }}
+        >
+          <Hint
+            label={tr("接入方式")}
+            hint={tr(
+              "源桶回调由 Master 接收。独立接收器可在 Master 离线时接收。已有队列通知时选队列直读。",
+            )}
+          />
+        </Box>
+      )}
+    </Box>
+  );
+  if (q.mode === "receiver")
+    return (
+      <>
+        <Columns template="minmax(186px,1.15fr) minmax(0,1fr) minmax(0,1fr)">
+          <Box sx={{ gridColumn: { sm: "1 / -1", md: "auto" } }}>{toggle}</Box>
+          {method}
+          <ProviderField
+            placeholder={tr("全部来源")}
+            value={form.callbackProvider ?? ""}
+            disabled={disabled}
+            onChange={(provider) =>
+              onChange({
+                queue: { ...newQueue(), mode: "receiver" },
+                callbackProvider: provider || undefined,
+                callbackRuleId: undefined,
+              })
+            }
+          />
+        </Columns>
+        <ReceiverPicker
+          form={form}
+          catalog={catalog}
+          onChange={onChange}
+          disabled={disabled}
+          action={receiverAction}
+        />
+      </>
+    );
   const directCount =
     2 + (q.format === "jdcloud" ? 1 : 0) + (fields?.group ? 1 : 0);
   const bound = profile && { profile, q, change, disabled };
@@ -420,10 +502,11 @@ export function QueueSetup({
         template={
           profile
             ? "minmax(186px,1fr) minmax(0,1.5fr) minmax(0,1fr)"
-            : "minmax(186px,1fr) minmax(0,2.5fr)"
+            : "minmax(186px,1fr) minmax(0,1fr) minmax(0,1.5fr)"
         }
       >
         {toggle}
+        {!profile && method}
         <Stack
           direction="row"
           alignItems="center"
@@ -521,38 +604,7 @@ export function QueueSetup({
               : cols + callbackCols
           }
         >
-          <Box sx={{ position: "relative", minWidth: 0 }}>
-            <SelectField
-              label={tr("接入方式")}
-              value={q.mode}
-              size="small"
-              disabled={disabled}
-              fullWidth
-              sx={{ "& .MuiSelect-select": { pr: "60px !important" } }}
-              onChange={(e) => {
-                if (e.target.value === "direct" && id) setConfirm(true);
-                else change({ mode: e.target.value as QueueBinding["mode"] });
-              }}
-            >
-              <MenuItem value="callback">{tr("源桶回调")}</MenuItem>
-              <MenuItem value="direct">{tr("队列直读")}</MenuItem>
-            </SelectField>
-            <Box
-              sx={{
-                position: "absolute",
-                top: "50%",
-                transform: "translateY(-50%)",
-                right: 34,
-              }}
-            >
-              <Hint
-                label={tr("接入方式")}
-                hint={tr(
-                  "源桶回调先将通知写入队列。源桶已向队列投递时，选择队列直读。",
-                )}
-              />
-            </Box>
-          </Box>
+          {method}
           {direct ? (
             <>
               <ProviderField
@@ -648,6 +700,23 @@ export function QueueDetails({ form, catalog, disabled, onChange }: Props) {
       </Box>
     </HelpDetails>
   );
+  if (q?.mode === "receiver")
+    return catalog.bound && profile ? (
+      <Box
+        sx={{
+          display: "flex",
+          gap: 2,
+          flexWrap: "wrap",
+          alignItems: "start",
+          minWidth: 0,
+        }}
+      >
+        <HelpDetails summary={tr("队列详情")}>
+          <ReceiverOptions queue={q} profile={profile} />
+        </HelpDetails>
+        {help}
+      </Box>
+    ) : null;
   if (!q || !profile) return direct ? null : help;
   return (
     <Box

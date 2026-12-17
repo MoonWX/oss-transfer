@@ -1,0 +1,14 @@
+{
+  "name": "photos",
+  "publicUrl": "https://events.example.com",
+  "sourceS3Alias": "production",
+  "sourceBucket": "photos",
+  "prefix": "incoming/",
+  "provider": "webhook",
+  "replicas": ["a", "b"],
+  "connectionName": "photos-kafka",
+  "queue": {
+    "channel": "photos-incoming",
+    "quarantine": "photos-failed"
+  }
+}

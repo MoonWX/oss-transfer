@@ -28,6 +28,7 @@ type counters struct {
 	published, failed, delivered, retries, rejected, ignored atomic.Uint64
 }
 type service struct {
+	console              *receiverConsole
 	managed              *managedQueue
 	receiver             *receiverHealth
 	cfg                  config
@@ -73,6 +74,12 @@ func (s *service) run(parent context.Context) error {
 		}
 		if s.receiver != nil {
 			workers.Go(func() { s.receiver.watch(ctx) })
+			if s.console != nil {
+				workers.Go(func() { s.console.run(ctx, s) })
+				if s.driver.observe != nil {
+					workers.Go(func() { s.console.sample(ctx, s.driver.observe) })
+				}
+			}
 		}
 		srv := &http.Server{Handler: http.HandlerFunc(s.receive), ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,

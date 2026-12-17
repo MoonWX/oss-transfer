@@ -24,6 +24,7 @@ import (
 // Keep all broker credentials out of arguments, callback URLs and task state.
 // One configuration binds one dedicated queue to a single source bucket.
 type config struct {
+	Console    *consoleConfig  `json:"console,omitempty"`
 	Bucket     string          `json:"bucket"`
 	Queue      json.RawMessage `json:"queue"`
 	Ingress    *ingressConfig  `json:"ingress"`
@@ -44,6 +45,7 @@ type ingressConfig struct {
 	token              string
 	verifier           *jdnotify.Verifier
 	tlsConfig          *tls.Config
+	console            bool
 }
 type deliveryConfig struct {
 	URL      string `json:"url"`
@@ -150,7 +152,11 @@ func (i *ingressConfig) validate() error {
 	if e != nil || !validPort(port) || (i.KeyFile == "") != (i.CertFile == "") || i.KeyFile == "" && !loopback(host) {
 		return errors.New("ingress requires a loopback address or a TLS certificate and key")
 	}
-	if !validateFormat(i.Provider, i.RuleID) {
+	if i.console {
+		if objectevent.Auth(i.Provider) == "" || i.RuleID != "" || i.TokenEnv != "" || i.QueueFormat != "" {
+			return errors.New("console receivers use per-task rules and credentials")
+		}
+	} else if !validateFormat(i.Provider, i.RuleID) {
 		return errors.New("invalid ingress provider or ruleId")
 	}
 	if len(i.Prefix) > 1024 || strings.ContainsRune(i.Prefix, 0) {
@@ -163,7 +169,7 @@ func (i *ingressConfig) validate() error {
 		return errors.New("clientCAFile requires TLS")
 	}
 	i.token, e = secret(i.TokenEnv)
-	if e != nil || !tokenPattern.MatchString(i.token) {
+	if e != nil || !i.console && !tokenPattern.MatchString(i.token) {
 		return errors.New("ingress needs a 43-character base64url secret in tokenEnv")
 	}
 	if i.Provider == objectevent.JDCloud {
@@ -214,9 +220,19 @@ func readLimited(path string) ([]byte, error) {
 	return data, nil
 }
 func configure(raw []byte) (*service, error) {
+	return configureMode(raw, false)
+}
+
+func configureMode(raw []byte, receiver bool) (*service, error) {
 	var c config
 	if len(raw) > 65536 || !strict(raw, &c) || c.Bucket == "" || strings.TrimSpace(c.Bucket) != c.Bucket || len(c.Bucket) > 255 || strings.ContainsRune(c.Bucket, 0) || c.Ingress == nil && c.Delivery == nil {
 		return nil, errors.New("supply a source bucket, queue and at least one of ingress and delivery")
+	}
+	if c.Console != nil {
+		if !receiver || c.Ingress == nil || c.Delivery != nil || c.Quarantine != nil {
+			return nil, errSettings
+		}
+		c.Ingress.console = true
 	}
 	if c.Ingress != nil {
 		if err := c.Ingress.validate(); err != nil {

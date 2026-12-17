@@ -31,6 +31,7 @@ import SelectField from "./SelectField";
 
 export function ProviderField({
   label,
+  placeholder,
   value,
   onChange,
   optional,
@@ -38,6 +39,7 @@ export function ProviderField({
   readOnly,
 }: {
   label?: string;
+  placeholder?: string;
   value: Provider | "";
   onChange: (provider: Provider | "") => void;
   optional?: boolean;
@@ -59,6 +61,7 @@ export function ProviderField({
       }}
       sx={{ minWidth: 0 }}
     >
+      {placeholder && <MenuItem value="">{placeholder}</MenuItem>}
       {optional && <MenuItem value="">{tr("稍后接入")}</MenuItem>}
       {Object.entries(providers).map(([id, p]) => (
         <MenuItem key={id} value={id}>
@@ -191,14 +194,16 @@ function CopyValue({
   value,
   mask,
   button,
+  locked,
 }: {
+  locked?: boolean;
   value: string;
   mask: string;
   button: string;
 }) {
   const [visible, setVisible] = useState(false);
   const notify = useNotify();
-  const label = visible ? tr("隐藏") : tr("显示完整内容");
+  const label = visible && !locked ? tr("隐藏") : tr("显示完整内容");
   return (
     <Stack
       direction="row"
@@ -220,7 +225,7 @@ function CopyValue({
           fontFamily: "monospace",
           fontSize: 13,
           overflowWrap: "anywhere",
-          userSelect: visible || mask === value ? "all" : "none",
+          userSelect: (!locked && visible) || mask === value ? "all" : "none",
           ...(!visible && mask !== value
             ? {
                 display: "-webkit-box",
@@ -231,27 +236,31 @@ function CopyValue({
             : {}),
         }}
       >
-        {visible ? value : mask}
+        {visible && !locked ? value : mask}
       </Typography>
       {mask !== value && (
         <Tooltip title={label}>
-          <IconButton
-            size="small"
-            aria-label={label}
-            type="button"
-            onClick={() => setVisible(!visible)}
-          >
-            {visible ? (
-              <VisibilityOffOutlined fontSize="small" />
-            ) : (
-              <VisibilityOutlined fontSize="small" />
-            )}
-          </IconButton>
+          <span>
+            <IconButton
+              size="small"
+              aria-label={label}
+              disabled={locked}
+              type="button"
+              onClick={() => setVisible(!visible)}
+            >
+              {visible && !locked ? (
+                <VisibilityOffOutlined fontSize="small" />
+              ) : (
+                <VisibilityOutlined fontSize="small" />
+              )}
+            </IconButton>
+          </span>
         </Tooltip>
       )}
       <Button
         size="small"
         type="button"
+        disabled={locked}
         startIcon={<ContentCopyRounded />}
         sx={{ flexShrink: 0, whiteSpace: "nowrap" }}
         onClick={() =>
@@ -270,11 +279,18 @@ function CopyValue({
   );
 }
 
-export function CallbackValues({ issued }: { issued: IssuedCallback }) {
+export function CallbackValues({
+  issued,
+  locked,
+}: {
+  issued: IssuedCallback;
+  locked?: boolean;
+}) {
   return (
     <Stack spacing={1} sx={{ minWidth: 0 }}>
       <CopyValue
         value={issued.url}
+        locked={locked}
         mask={
           issued.secret
             ? issued.url
@@ -293,6 +309,7 @@ export function CallbackValues({ issued }: { issued: IssuedCallback }) {
           </Typography>
           <CopyValue
             value={issued.secret}
+            locked={locked}
             mask="••••••••••••"
             button={tr("复制密钥")}
           />

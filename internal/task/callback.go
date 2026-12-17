@@ -23,14 +23,16 @@ var callbackIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var tokenPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
 
 type CallbackInfo struct {
-	ID           string    `json:"id"`
-	Provider     string    `json:"provider,omitempty"`
-	RuleID       string    `json:"ruleId,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
-	ConfirmedAt  time.Time `json:"confirmedAt,omitzero"`
-	LastReceived time.Time `json:"lastReceived,omitzero"`
-	Accepted     int64     `json:"accepted"`
-	Ignored      int64     `json:"ignored"`
+	ID            string    `json:"id"`
+	ReceiverID    string    `json:"receiverId,omitempty"`
+	ReceiverRoute string    `json:"receiverRoute,omitempty"`
+	Provider      string    `json:"provider,omitempty"`
+	RuleID        string    `json:"ruleId,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
+	ConfirmedAt   time.Time `json:"confirmedAt,omitzero"`
+	LastReceived  time.Time `json:"lastReceived,omitzero"`
+	Accepted      int64     `json:"accepted"`
+	Ignored       int64     `json:"ignored"`
 }
 
 // Pre-existing addresses were all signed JD Cloud notifications.
@@ -97,6 +99,14 @@ func (r *Repository) ReplaceProviderCallback(id int64, expected, provider, rule,
 			return ErrState
 		}
 		current := p.Sync.Callback
+		var receiverID string
+		if p.external() && p.Spec.Sync.Queue.Mode == queueconfig.Receiver {
+			receiverID = p.Spec.Sync.Queue.ReceiverID
+			g, e := queueconfig.FindReceiver(tx, receiverID)
+			if e != nil || g.Provider != provider || current != nil && token != "" && rule != current.RuleID {
+				return ErrState
+			}
+		}
 		if current == nil && expected != "" || current != nil && (current.ID != expected || current.SourceProvider() != provider) {
 			return ErrConflict
 		}
@@ -109,6 +119,12 @@ func (r *Repository) ReplaceProviderCallback(id int64, expected, provider, rule,
 			result, err = newCallback(provider, rule, token, r.now().UTC())
 			if err != nil {
 				return err
+			}
+			if receiverID != "" {
+				result.ReceiverID, result.ReceiverRoute = receiverID, p.Sync.QueueID
+				if err := tx.Put(callbackRoutes, result.ID, p.ID); err != nil {
+					return err
+				}
 			}
 			if err := tx.Put(callbackBucket, callbackKey(id, provider), callbackDigest(token)); err != nil {
 				return err
@@ -182,7 +198,7 @@ func (t CallbackTarget) resolve(tx *state.Tx, now time.Time) (Parent, *draftReco
 }
 
 func (t CallbackTarget) matches(info *CallbackInfo, hash string) bool {
-	return subtle.ConstantTimeCompare([]byte(hash), []byte(callbackDigest(t.Token))) == 1 &&
+	return info.ReceiverID == "" && subtle.ConstantTimeCompare([]byte(hash), []byte(callbackDigest(t.Token))) == 1 &&
 		info.SourceProvider() == t.Provider && (t.DraftID == "" || t.DraftID == info.ID) && (t.RuleID == "" || t.RuleID == info.RuleID)
 }
 

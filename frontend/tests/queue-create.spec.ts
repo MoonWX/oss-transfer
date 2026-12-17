@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mockApi } from "./fixtures";
+import { setLocale } from "../src/lib/i18n";
+import { issuedCallback } from "../src/lib/callback";
 import {
   drivers,
   bindingFor,
@@ -16,9 +18,13 @@ const callback = "/api/master/callback-drafts";
 const marker = "private-queue-test-only";
 const btn = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
-const box = (page: Page, name: string) =>
+const box = (page: Page, name: string | RegExp) =>
   page.getByRole("combobox", { name });
-async function choose(page: Page, name: string, value: string | RegExp) {
+async function choose(
+  page: Page,
+  name: string | RegExp,
+  value: string | RegExp,
+) {
   await box(page, name).click();
   await page
     .getByRole("option", { name: value, exact: typeof value === "string" })
@@ -259,6 +265,8 @@ for (const direct of [false, true]) {
 test("all managed driver forms fit a narrow screen and change credential fields", async ({
   page,
 }) => {
+  // queueFields runs in Node, whose locale may differ from the browser.
+  setLocale("zh-CN");
   await page.setViewportSize({ width: 375, height: 812 });
   await setup(page, true, [profile]);
   await selectExternal(page);
@@ -284,4 +292,252 @@ test("all managed driver forms fit a narrow screen and change credential fields"
       () => document.documentElement.scrollWidth <= innerWidth + 1,
     ),
   ).toBe(true);
+});
+const receiverId = "af".repeat(16);
+const receiverOrigin = "https://events.example.com";
+const receiverPath = "/api/master/receivers";
+const receiverQueue = {
+  connectionId: key,
+  mode: "receiver",
+  receiverId,
+  channel: "ot-events",
+  quarantine: "ot-dead",
+};
+function group(id = receiverId, name = "北京接收组", ready = 2) {
+  return {
+    id,
+    name,
+    ready,
+    publicUrl: receiverOrigin,
+    provider: "jdcloud",
+    sourceS3Alias: "production",
+    sourceBucket: "source",
+    replicas: ["receiver-a", "receiver-b"],
+    queue: { ...receiverQueue, receiverId: id },
+  };
+}
+const recipient = { id: receiverId, publicUrl: receiverOrigin };
+function draftForReceiver(id = draftId) {
+  return {
+    sourceS3Alias: "production",
+    sourceBucket: "source",
+    provider: "jdcloud" as const,
+    receiverId,
+    receiverReady: 2,
+    pending: 0,
+    callback: {
+      id,
+      receiverId,
+      ruleId: "test-photos",
+      accepted: 0,
+      ignored: 0,
+    },
+  };
+}
+test("receiver issuance pins the selected origin and group, including header credentials", () => {
+  const base = {
+    ...draftForReceiver(),
+    path: "/events/" + "a".repeat(43),
+    receiverOrigin,
+  };
+  const parse = (info: typeof base) =>
+    issuedCallback(info, "jdcloud", "", undefined, recipient);
+  expect(parse(base).url).toBe(receiverOrigin + base.path);
+  for (const change of [
+    { receiverOrigin: "https://other.invalid" },
+    { receiverId: key },
+    { callback: { ...base.callback, receiverId: key } },
+    { path: "/api/hooks/jdcloud/r" + draftId + "/" + "a".repeat(43) },
+  ])
+    expect(() => parse({ ...base, ...change })).toThrow();
+  expect(() => issuedCallback(base, "jdcloud", "")).toThrow();
+  for (const bad of [
+    "http://events.example.com",
+    "https://a@b",
+    "https://example.org/path",
+    "https://a\\b",
+    "https://example.org?auth=a",
+  ])
+    expect(() =>
+      issuedCallback(
+        { ...base, receiverOrigin: bad },
+        "jdcloud",
+        "",
+        undefined,
+        { id: receiverId, publicUrl: bad },
+      ),
+    ).toThrow();
+  const header = {
+    ...base,
+    provider: "minio" as const,
+    callback: { ...base.callback, ruleId: undefined },
+    headerName: "X-Oss-Transfer-Token",
+    headerValue: "h".repeat(43),
+    path: "/events",
+  };
+  expect(
+    issuedCallback(header, "minio", "", undefined, recipient).secret,
+  ).toEqual(header.headerValue);
+  expect(() =>
+    issuedCallback(
+      { ...header, path: base.path },
+      "minio",
+      "",
+      undefined,
+      recipient,
+    ),
+  ).toThrow();
+});
+
+test("receiver picker scopes groups, waits for confirmation, rotates and submits only a routing reference", async ({
+  page,
+}) => {
+  const app = await setup(page, true, [profile]);
+  const other = { ...group("f1".repeat(16), "其他前缀"), prefix: "private/" };
+  const groups = [
+    group(),
+    other,
+    group("aa".repeat(16), "未连接", 0),
+    group("ac".repeat(16), "上海接收组", 1),
+  ];
+  await page.route("**" + receiverPath, (r) =>
+    r.fulfill({ json: { success: true, data: groups } }),
+  );
+  const writes: unknown[] = [];
+  let live = draftForReceiver();
+  const secret = "v".repeat(43);
+  await page.route("**" + callback + "**", async (r) => {
+    const request = r.request();
+    if (request.method() === "POST") {
+      writes.push(request.postDataJSON());
+      if (request.url().endsWith("/rotate"))
+        live = draftForReceiver("31".repeat(16));
+      return r.fulfill({
+        json: {
+          success: true,
+          data: {
+            ...live,
+            path: "/events/" + secret,
+            receiverOrigin,
+            receiverReady: 0,
+          },
+        },
+      });
+    }
+    return r.fulfill({ json: { success: true, data: live } });
+  });
+  await btn(page, "外部队列").click();
+  await choose(page, "接入方式", "独立接收器");
+  await choose(page, "事件来源", "京东云 OSS");
+  await box(page, /^接收器/).click();
+  await expect(page.getByRole("option", { name: /其他前缀/ })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: /未连接/ })).toBeDisabled();
+  await page.getByRole("option", { name: /上海接收组/ }).click();
+  await expect(page.getByText(/部分副本不可用/)).toBeVisible();
+  await choose(page, /^接收器/, /北京接收组/);
+  await expect(page.getByTestId("create-callback")).toContainText("2/2 就绪");
+  expect(writes).toHaveLength(0);
+  await btn(page, "生成回调地址").click();
+  await expect(btn(page, "复制地址")).toBeEnabled();
+  await expect(page.getByText("等待验证")).toBeVisible();
+  await expect(page.getByText(/请勿泄露地址/)).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(secret);
+  await btn(page, "显示完整内容").click();
+  await expect(page.getByTestId("create-callback")).toContainText(
+    receiverOrigin + "/events/" + secret,
+  );
+  expect(writes).toEqual([
+    {
+      sourceS3Alias: "production",
+      sourceBucket: "source",
+      provider: "jdcloud",
+      prefix: "",
+      objectKey: "",
+      receiverId,
+    },
+  ]);
+  await btn(page, "回调操作").click();
+  await page.getByRole("menuitem", { name: "重置地址" }).click();
+  await expect(page.getByRole("dialog")).toContainText("离线副本最长 24 小时");
+  await btn(page, "重置地址").click();
+  await expect(btn(page, "复制地址")).toBeEnabled();
+  await expect(page.locator("body")).not.toContainText(secret);
+  await btn(page, "内置队列").click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "已入队的事件不会随新地址同步",
+  );
+  await btn(page, "取消").click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) =>
+          JSON.stringify([
+            localStorage,
+            sessionStorage,
+            localStorage.getItem(key),
+          ]),
+        DRAFT_KEY,
+      ),
+    )
+    .not.toContain(secret);
+  await btn(page, "创建并开始同步").click();
+  await expect.poll(() => app.created().length).toBe(1);
+  expect(app.created()[0].sync.queue).toEqual(receiverQueue);
+  expect(app.created()[0].callbackDraftId).toEqual(live.callback.id);
+  expect(JSON.stringify(app.created())).not.toContain(secret);
+});
+
+test("receiver address remains recoverable in narrow mode when pending and removes only after confirmation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await setup(page, true, [profile]);
+  const list: ReturnType<typeof group>[] = [];
+  await page.route("**" + receiverPath, (r) =>
+    r.fulfill({ json: { success: true, data: list } }),
+  );
+  await btn(page, "外部队列").click();
+  await choose(page, "接入方式", "独立接收器");
+  await expect(page.getByText(/联系管理员注册接收器/)).toBeVisible();
+  await expect(btn(page, "生成回调地址")).toBeDisabled();
+  await btn(page, "内置队列").click();
+  list.push(group());
+  await btn(page, "外部队列").click();
+  await choose(page, "接入方式", "独立接收器");
+  await choose(page, /^接收器/, /北京接收组/);
+  const writes: string[] = [];
+  await page.route("**" + callback + "**", async (r) => {
+    const method = r.request().method();
+    if (method !== "GET") writes.push(method);
+    const row = {
+      ...draftForReceiver(),
+      receiverReady: 1,
+      receiverUpdating: true,
+    };
+    return r.fulfill({
+      json: {
+        success: true,
+        data:
+          method === "POST"
+            ? { ...row, receiverOrigin, path: "/events/" + "w".repeat(43) }
+            : row,
+      },
+    });
+  });
+  await btn(page, "生成回调地址").click();
+  await expect(btn(page, "复制地址")).toBeDisabled();
+  await expect(page.getByText("等待副本就绪")).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  ).toBe(true);
+  await page.reload();
+  await expect(page.getByText(/未保存地址或密钥/)).toBeVisible();
+  await btn(page, "回调操作").click();
+  await page.getByRole("menuitem", { name: "移除回调" }).click();
+  expect(writes).toEqual(["POST"]);
+  await btn(page, "移除回调").click();
+  await expect(btn(page, "生成回调地址")).toBeEnabled();
+  expect(writes).toEqual(["POST", "DELETE"]);
 });

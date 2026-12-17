@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -61,6 +62,28 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return js, c.Close, nil
 	}
 	return driver{identity: u.Host + "/" + o.Stream + "/" + o.Subject,
+		observe: func(ctx context.Context, grants []q.Grant, _ string) map[string]q.QueueSample {
+			js, close, err := connect(ctx)
+			if err != nil {
+				return nil
+			}
+			defer close()
+			out := make(map[string]q.QueueSample)
+			for _, a := range grants {
+				sub, e := js.Consumer(ctx, o.Stream, a.Group)
+				if e != nil {
+					continue
+				}
+				v := sub.CachedInfo()
+				if v.Config.FilterSubject == o.Subject && len(v.Config.FilterSubjects) == 0 {
+					n := int64(v.NumPending) + int64(v.NumAckPending)
+					if n >= 0 {
+						out[a.Route] = q.QueueSample{Lag: n}
+					}
+				}
+			}
+			return out
+		},
 		probe: func(ctx context.Context) error {
 			c, err := nats.Connect(o.URL, opts...)
 			if err != nil {

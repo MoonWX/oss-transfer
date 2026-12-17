@@ -201,12 +201,21 @@ func conflict(kind string, a, b Binding) bool {
 // Reservations for competing consumers are checked and recorded alongside
 // the parent task. Two concurrent requests cannot both pass a stale preflight.
 func Check(tx *state.Tx, r Route) (Route, error) {
+	if r.Binding.Mode == Receiver {
+		g, err := FindReceiver(tx, r.Binding.ReceiverID)
+		if err != nil || g.Queue != r.Binding || g.Bucket != r.Bucket {
+			return Route{}, ErrBinding
+		}
+	}
 	c, err := Find(tx, r.Binding.ConnectionID)
 	if err != nil {
 		return Route{}, err
 	}
 	r.Binding, err = r.Binding.Resolve(c, r.ID)
 	if err != nil {
+		return Route{}, err
+	}
+	if err = receiverRecords(tx, func(g receiverRecord) error { return checkReceiverChannel(tx, c, r.Binding, g.Queue) }); err != nil {
 		return Route{}, err
 	}
 	count := 0
@@ -261,6 +270,14 @@ func Delete(db *state.Store, id string) error {
 		if _, err := Find(tx, id); err != nil {
 			return err
 		}
+		if err := receiverRecords(tx, func(g receiverRecord) error {
+			if g.Queue.ConnectionID == id {
+				return ErrInUse
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 		if err := routes(tx, func(r Route) error {
 			if r.Binding.ConnectionID == id {
 				return ErrInUse
@@ -275,7 +292,7 @@ func Delete(db *state.Store, id string) error {
 
 // PublicError suppresses raw SDK responses, URL parameters and database errors.
 func PublicError(err error) string {
-	for _, e := range []error{ErrConnection, ErrName, ErrMissing, ErrBinding, ErrInUse, ErrUnavailable, ErrProbe, ErrFull} {
+	for _, e := range []error{ErrConnection, ErrName, ErrMissing, ErrBinding, ErrInUse, ErrUnavailable, ErrProbe, ErrFull, ErrReceiver, ErrReceiverOffline} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

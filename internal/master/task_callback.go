@@ -3,10 +3,11 @@ package master
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
-	"github.com/MoonWX/oss-transfer/internal/storageconfig"
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
 
@@ -21,6 +22,31 @@ func issueCallback(data map[string]any, provider, route, token string) {
 		path += "/" + token
 	}
 	data["path"] = path
+}
+
+func (s *Server) issueReceiverCallback(data map[string]any, info *task.CallbackInfo, token string) error {
+	group, err := q.LookupReceiver(s.store, info.ReceiverID)
+	if err != nil {
+		return err
+	}
+	data["receiverId"] = group.ID
+	status := s.queues.receivers.summary(group, info.ID, "", s.options.Now())
+	data["receiverReady"] = status.Ready
+	// A healthy replica without the new grant may still be selected by
+	// the load balancer. Wait for that replica before exposing copy actions.
+	data["receiverUpdating"] = slices.ContainsFunc(status.Replicas, func(p replicaReadout) bool { return p.State == "updating" })
+	if token != "" {
+		data["receiverOrigin"] = group.PublicURL
+		path := "/events"
+		if objectevent.Auth(info.SourceProvider()) == objectevent.Header {
+			data["headerName"] = objectevent.TokenHeader
+			data["headerValue"] = token
+		} else {
+			path += "/" + token
+		}
+		data["path"] = path
+	}
+	return nil
 }
 
 func (s *Server) callbackAdminHTTP(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +124,18 @@ func (s *Server) callbackAdminHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if token != "" {
-			issueCallback(data, info.SourceProvider(), strconv.FormatInt(id, 10), token)
+			if info.ReceiverID != "" {
+				if err = s.issueReceiverCallback(data, info, token); err != nil {
+					queueFailure(w, err)
+					return
+				}
+			} else {
+				issueCallback(data, info.SourceProvider(), strconv.FormatInt(id, 10), token)
+			}
+		}
+		if p.Spec.Sync.Queue != nil && p.Spec.Sync.Queue.Mode == q.Receiver {
+			p.Sync.Callback = info
+			data["queue"] = s.queueSummary(p)
 		}
 	}
 	data["enabled"] = info != nil
@@ -132,8 +169,9 @@ func (s *Server) callbackDraftHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var input struct {
 			task.CallbackSource
-			Provider string `json:"provider"`
-			RuleID   string `json:"ruleId"`
+			Provider   string `json:"provider"`
+			RuleID     string `json:"ruleId"`
+			ReceiverID string `json:"receiverId"`
 		}
 		if !readJSON(w, r, &input) {
 			return
@@ -142,26 +180,24 @@ func (s *Server) callbackDraftHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "Invalid callback settings")
 			return
 		}
-		snapshot, e := storageconfig.NewMaster(s.store).Snapshot()
-		if e != nil {
-			fail(w, 500, "Cannot update callback")
-			return
-		}
-		valid := false
-		for _, conn := range snapshot.Connections {
-			if conn.Alias == input.Alias {
-				_, e := conn.S3Config(input.Bucket)
-				valid = e == nil
-				break
-			}
-		}
-		if !valid {
+		if !s.validReceiverSource(input.Alias, input.Bucket) {
 			fail(w, 400, "Check the source connection and bucket")
 			return
 		}
+		if input.ReceiverID != "" {
+			group, e := q.LookupReceiver(s.store, input.ReceiverID)
+			if e != nil || !group.Matches(input.Alias, input.Bucket, input.Provider, input.Prefix, input.ObjectKey) {
+				queueFailure(w, q.ErrReceiver)
+				return
+			}
+			if s.queues.receivers.summary(group, "", "", s.options.Now()).Ready == 0 {
+				queueFailure(w, q.ErrReceiverOffline)
+				return
+			}
+		}
 		token, err = randomToken()
 		if err == nil {
-			d, err = s.tasks.repo.PrepareCallback(input.CallbackSource, input.Provider, input.RuleID, token)
+			d, err = s.tasks.repo.PrepareReceiverCallback(input.CallbackSource, input.Provider, input.RuleID, token, input.ReceiverID)
 		}
 	case http.MethodGet:
 		d, err = s.tasks.repo.CallbackDraft(id)
@@ -189,6 +225,9 @@ func (s *Server) callbackDraftHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, task.ErrEventCapacity):
 		fail(w, 429, "Too many unused callback addresses")
 		return
+	case errors.Is(err, q.ErrInUse), errors.Is(err, q.ErrFull), errors.Is(err, q.ErrBinding):
+		queueFailure(w, err)
+		return
 	case err != nil:
 		fail(w, 500, "Cannot update callback")
 		return
@@ -205,7 +244,12 @@ func (s *Server) callbackDraftHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data["expiresAt"] = d.ExpiresAt
 	}
-	if token != "" {
+	if d.Callback.ReceiverID != "" {
+		if err = s.issueReceiverCallback(data, &d.Callback, token); err != nil {
+			queueFailure(w, err)
+			return
+		}
+	} else if token != "" {
 		issueCallback(data, provider, "r"+d.Callback.ID, token)
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "data": data})

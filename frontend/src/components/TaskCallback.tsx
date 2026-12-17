@@ -16,6 +16,8 @@ import { api, useApi, useNotify } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { t as tr } from "../lib/i18n";
 import { HelpDetails } from "./Common";
+import { ReceiverDetails } from "./ReceiverDetails";
+import { ReceiverWarning } from "./ReceiverSetup";
 
 import {
   callbackSources,
@@ -88,9 +90,20 @@ function QueueInfo({ queue }: { queue: QueueStatus }) {
 }
 type Action = "create" | "rotate" | "disable";
 
-export function TaskCallback({ id }: { id: number }) {
+export function useTaskCallback(id: number, open: boolean) {
   const path = `/api/master/tasks/${id}/callback`;
-  const { data: result, error, loading, refresh } = useApi<Reply>(path, 5000);
+  const query = useApi<Reply>(open ? path : null, 5000);
+  return { ...query, path };
+}
+
+export function TaskCallback({
+  id,
+  query,
+}: {
+  id: number;
+  query: ReturnType<typeof useTaskCallback>;
+}) {
+  const { path, data: result, error, loading, refresh } = query;
   const notify = useNotify();
   const [rule, setRule] = useState("oss-transfer-" + id);
   const [selected, setSelected] = useState<Provider>("jdcloud");
@@ -107,6 +120,8 @@ export function TaskCallback({ id }: { id: number }) {
   const [issued, setIssued] = useState<IssuedCallback>();
   const data = result?.data;
   const binding = data?.callback;
+  const independent = data?.queue?.mode === "receiver";
+  const receiver = independent ? data.queue?.receiver : undefined;
   const valid =
     result?.success === true &&
     isProvider(data?.provider) &&
@@ -114,8 +129,26 @@ export function TaskCallback({ id }: { id: number }) {
     data.enabled === Boolean(binding) &&
     !data.path &&
     !data.headerValue &&
+    (!independent ||
+      (!!receiver &&
+        receiver.id === data.queue?.receiverId &&
+        isProvider(receiver.provider) &&
+        (!binding ||
+          (binding.receiverId === receiver.id &&
+            receiver.provider === data.provider)))) &&
     (!binding || validBinding(data.provider, binding));
-  const provider = binding && valid ? data.provider : selected;
+  const provider =
+    binding && valid ? data.provider : (receiver?.provider ?? selected);
+  const applied =
+    !independent ||
+    !!(
+      valid &&
+      receiver?.ready &&
+      !receiver.replicas.some((rep) => rep.state === "updating") &&
+      issued?.id === binding?.id &&
+      !error
+    );
+  const cannotIssue = pending || (independent && !receiver?.ready);
   const labels = callbackSources();
   async function change(action: Action, previous?: Binding, source = provider) {
     if (pending) return;
@@ -145,7 +178,7 @@ export function TaskCallback({ id }: { id: number }) {
       if (action === "disable") {
         notify(tr("已停用回调，请移除源桶对应规则。"), "warning");
       } else {
-        setIssued(issuedCallback(next, source, ruleId, id));
+        setIssued(issuedCallback(next, source, ruleId, id, receiver));
       }
     } catch (e) {
       notify(
@@ -159,6 +192,135 @@ export function TaskCallback({ id }: { id: number }) {
     }
   }
 
+  const controls =
+    data?.queue?.mode === "direct" ? (
+      error && <Alert severity="warning">{error}</Alert>
+    ) : (
+      <>
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          {binding || independent ? (
+            <Typography variant="body2" fontWeight={600}>
+              {labels[provider].label}
+            </Typography>
+          ) : valid ? (
+            <Box sx={{ minWidth: 0, flex: "1 1 160px" }}>
+              <ProviderField
+                value={selected}
+                onChange={(s) => s && setSelected(s)}
+                disabled={pending}
+              />
+            </Box>
+          ) : null}
+          {valid && <CallbackStatus binding={binding} provider={provider} />}
+        </Stack>
+        {error || (!valid && !loading) ? (
+          <Alert
+            severity="warning"
+            action={
+              <Button onClick={() => void refresh()}>{tr("刷新")}</Button>
+            }
+          >
+            {error || tr("回调设置未确认，请刷新。")}
+          </Alert>
+        ) : !valid ? (
+          <CircularProgress size={18} />
+        ) : binding ? (
+          <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+            {binding.ruleId ? (
+              <Box sx={{ minWidth: 0, flex: "1 1 140px" }}>
+                <Typography variant="caption" color="text.secondary">
+                  {tr("通知规则 ID")}
+                </Typography>
+                <Typography
+                  component="div"
+                  variant="body2"
+                  sx={{ overflowWrap: "anywhere" }}
+                >
+                  {binding.ruleId}
+                </Typography>
+              </Box>
+            ) : (
+              <Box sx={{ flex: 1 }} />
+            )}
+            <Button
+              size="small"
+              disabled={cannotIssue}
+              onClick={() =>
+                setConfirm({ action: "rotate", binding, provider })
+              }
+            >
+              {tr("重置地址")}
+            </Button>
+            <Button
+              size="small"
+              color="error"
+              disabled={pending}
+              onClick={() =>
+                setConfirm({ action: "disable", binding, provider })
+              }
+            >
+              {tr("停用")}
+            </Button>
+          </Stack>
+        ) : (
+          <>
+            <Stack
+              direction="row"
+              gap={1.5}
+              alignItems="flex-start"
+              flexWrap="wrap"
+              sx={{ pt: 0.5 }}
+            >
+              {provider === "jdcloud" && (
+                <Box sx={{ minWidth: 0, flex: "1 1 175px" }}>
+                  <RuleField
+                    rule={rule}
+                    disabled={pending}
+                    onChange={setRule}
+                  />
+                </Box>
+              )}
+              <Button
+                variant="contained"
+                disabled={
+                  cannotIssue ||
+                  (provider === "jdcloud" && !validRule.test(rule))
+                }
+                loading={pending}
+                onClick={() => void change("create")}
+              >
+                {tr("生成回调地址")}
+              </Button>
+            </Stack>
+            <Stack
+              direction="row"
+              alignItems="center"
+              gap={0.75}
+              sx={{ color: "warning.dark" }}
+            >
+              <LockOutlined sx={{ fontSize: 16 }} />
+              <Typography variant="body2">
+                {tr("地址仅显示一次，请妥善保管。")}
+              </Typography>
+            </Stack>
+          </>
+        )}
+        {valid && (
+          <HelpDetails summary={tr("源桶通知设置")}>
+            <Box sx={{ pt: 1 }}>
+              <CallbackGuide
+                provider={provider}
+                bucket={data.sourceBucket}
+                prefix={data.objectKey || data.prefix}
+                rule={
+                  provider === "jdcloud" ? (binding?.ruleId ?? rule) : undefined
+                }
+              />
+            </Box>
+          </HelpDetails>
+        )}
+      </>
+    );
   return (
     <Stack
       spacing={1.5}
@@ -170,148 +332,33 @@ export function TaskCallback({ id }: { id: number }) {
         minWidth: 0,
       }}
     >
-      {data?.queue && <QueueInfo queue={data.queue} />}
-      {data?.queue?.mode === "direct" ? (
-        error && <Alert severity="warning">{error}</Alert>
+      {!independent && data?.queue && <QueueInfo queue={data.queue} />}
+      {independent && data.queue ? (
+        <ReceiverDetails
+          queue={data.queue}
+          enabled={data.enabled}
+          stale={!!error || !valid}
+          refresh={() => void refresh()}
+        >
+          {controls}
+        </ReceiverDetails>
       ) : (
         <>
-          <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-            {binding ? (
-              <Typography variant="body2" fontWeight={600}>
-                {labels[provider].label}
-              </Typography>
-            ) : valid ? (
-              <Box sx={{ minWidth: 0, flex: "1 1 160px" }}>
-                <ProviderField
-                  value={selected}
-                  onChange={(s) => s && setSelected(s)}
-                  disabled={pending}
-                />
-              </Box>
-            ) : null}
-            {valid && <CallbackStatus binding={binding} provider={provider} />}
-          </Stack>
-          {error || (!valid && !loading) ? (
-            <Alert
-              severity="warning"
-              action={
-                <Button onClick={() => void refresh()}>{tr("刷新")}</Button>
-              }
+          {controls}
+          <HelpDetails summary={tr("其他接入方式")}>
+            <Typography variant="body2" sx={{ mt: 1 }}>
+              {tr("将源桶的新增、更新通知转发到此任务。源端删除不影响目标。")}
+            </Typography>
+            <Box
+              component="pre"
+              sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", my: 1 }}
             >
-              {error || tr("回调设置未确认，请刷新。")}
-            </Alert>
-          ) : !valid ? (
-            <CircularProgress size={18} />
-          ) : binding ? (
-            <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
-              {binding.ruleId ? (
-                <Box sx={{ minWidth: 0, flex: "1 1 140px" }}>
-                  <Typography variant="caption" color="text.secondary">
-                    {tr("通知规则 ID")}
-                  </Typography>
-                  <Typography
-                    component="div"
-                    variant="body2"
-                    sx={{ overflowWrap: "anywhere" }}
-                  >
-                    {binding.ruleId}
-                  </Typography>
-                </Box>
-              ) : (
-                <Box sx={{ flex: 1 }} />
-              )}
-              <Button
-                size="small"
-                disabled={pending}
-                onClick={() =>
-                  setConfirm({ action: "rotate", binding, provider })
-                }
-              >
-                {tr("重置地址")}
-              </Button>
-              <Button
-                size="small"
-                color="error"
-                disabled={pending}
-                onClick={() =>
-                  setConfirm({ action: "disable", binding, provider })
-                }
-              >
-                {tr("停用")}
-              </Button>
-            </Stack>
-          ) : (
-            <>
-              <Stack
-                direction="row"
-                gap={1.5}
-                alignItems="flex-start"
-                flexWrap="wrap"
-                sx={{ pt: 0.5 }}
-              >
-                {provider === "jdcloud" && (
-                  <Box sx={{ minWidth: 0, flex: "1 1 175px" }}>
-                    <RuleField
-                      rule={rule}
-                      disabled={pending}
-                      onChange={setRule}
-                    />
-                  </Box>
-                )}
-                <Button
-                  variant="contained"
-                  disabled={
-                    pending || (provider === "jdcloud" && !validRule.test(rule))
-                  }
-                  loading={pending}
-                  onClick={() => void change("create")}
-                >
-                  {tr("生成回调地址")}
-                </Button>
-              </Stack>
-              <Stack
-                direction="row"
-                alignItems="center"
-                gap={0.75}
-                sx={{ color: "warning.dark" }}
-              >
-                <LockOutlined sx={{ fontSize: 16 }} />
-                <Typography variant="body2">
-                  {tr("地址仅显示一次，请妥善保管。")}
-                </Typography>
-              </Stack>
-            </>
-          )}
-          {valid && (
-            <HelpDetails summary={tr("源桶通知设置")}>
-              <Box sx={{ pt: 1 }}>
-                <CallbackGuide
-                  provider={provider}
-                  bucket={data.sourceBucket}
-                  prefix={data.objectKey || data.prefix}
-                  rule={
-                    provider === "jdcloud"
-                      ? (binding?.ruleId ?? rule)
-                      : undefined
-                  }
-                />
-              </Box>
-            </HelpDetails>
-          )}
+              oss-transfer-cli task events {id} --file -
+            </Box>
+            <Box component="code">POST /api/master/tasks/{id}/events</Box>
+          </HelpDetails>
         </>
       )}
-      <HelpDetails summary={tr("其他接入方式")}>
-        <Typography variant="body2" sx={{ mt: 1 }}>
-          {tr("将源桶的新增、更新通知转发到此任务。源端删除不影响目标。")}
-        </Typography>
-        <Box
-          component="pre"
-          sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", my: 1 }}
-        >
-          oss-transfer-cli task events {id} --file -
-        </Box>
-        <Box component="code">POST /api/master/tasks/{id}/events</Box>
-      </HelpDetails>
       <Dialog
         open={!!confirm}
         onClose={() => !pending && setConfirm(undefined)}
@@ -329,11 +376,15 @@ export function TaskCallback({ id }: { id: number }) {
             {confirm &&
               (confirm.binding.ruleId || labels[confirm.provider].label)}
           </Typography>
-          <Alert severity="warning">
-            {confirm?.action === "rotate"
-              ? tr("旧地址立即失效，请同步更新源桶通知规则。")
-              : tr("不再接收此回调的通知，已入队的事件会保留。")}
-          </Alert>
+          {independent ? (
+            <ReceiverWarning reset={confirm?.action === "rotate"} />
+          ) : (
+            <Alert severity="warning">
+              {confirm?.action === "rotate"
+                ? tr("旧地址立即失效，请同步更新源桶通知规则。")
+                : tr("不再接收此回调的通知，已入队的事件会保留。")}
+            </Alert>
+          )}
         </DialogContent>
         <DialogActions>
           <Button disabled={pending} onClick={() => setConfirm(undefined)}>
@@ -368,7 +419,9 @@ export function TaskCallback({ id }: { id: number }) {
                 {!issued.url.startsWith("https://") &&
                   " " + tr("当前为 HTTP，建议改用 HTTPS。")}
               </Alert>
-              {issued.secret ? (
+              {!applied ? (
+                <Typography variant="body2">{tr("等待副本就绪")}</Typography>
+              ) : issued.secret || independent ? (
                 <CallbackValues issued={issued} />
               ) : (
                 <Box
@@ -394,7 +447,7 @@ export function TaskCallback({ id }: { id: number }) {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setIssued(undefined)}>{tr("关闭")}</Button>
-            {!issued.secret && (
+            {!issued.secret && !independent && (
               <Button
                 variant="contained"
                 startIcon={<ContentCopyRounded />}

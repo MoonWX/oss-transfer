@@ -16,6 +16,7 @@ import (
 // makes new routes available immediately. The periodic pass also reconciles
 // after deletion, restore and restart without scanning the task history.
 type queueRuntime struct {
+	receivers  receiverRegistry
 	server     *Server
 	path       string
 	wake       chan struct{}

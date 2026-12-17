@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
 func init() { drivers["sqs"] = sqsDriver }
@@ -38,6 +40,26 @@ func sqsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return sqs.NewFromConfig(cfg), nil
 	}
 	return driver{identity: u.Host + u.Path,
+		observe: queueDepth(func(ctx context.Context) (int64, error) {
+			c, err := open(ctx)
+			if err != nil {
+				return 0, err
+			}
+			keys := []types.QueueAttributeName{"ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible", "ApproximateNumberOfMessagesDelayed"}
+			r, e := c.GetQueueAttributes(ctx, &sqs.GetQueueAttributesInput{QueueUrl: &o.URL, AttributeNames: keys})
+			if e != nil {
+				return 0, e
+			}
+			var total int64
+			for _, k := range keys {
+				n, e := strconv.ParseInt(r.Attributes[string(k)], 10, 60)
+				if e != nil || n < 0 {
+					return 0, errUnconfirmed
+				}
+				total += n
+			}
+			return total, nil
+		}),
 		ready: func(ctx context.Context) error {
 			c, err := open(ctx)
 			if err != nil {

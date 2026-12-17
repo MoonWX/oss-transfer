@@ -37,7 +37,7 @@ func (r *Repository) CheckQueue(spec Spec, draft string) error {
 	if spec.Sync == nil || spec.Sync.Queue == nil {
 		return nil
 	}
-	if spec.Sync.Queue.Mode == queueconfig.Callback && draft == "" {
+	if spec.Sync.Queue.Mode != queueconfig.Direct && draft == "" {
 		return ErrCallbackDraft
 	}
 	id, err := queueconfig.ID()
@@ -53,6 +53,14 @@ func (r *Repository) CheckQueue(spec Spec, draft string) error {
 func bindQueue(tx *state.Tx, p *Parent) error {
 	if !p.external() {
 		return nil
+	}
+	if p.Spec.Sync.Queue.Mode == queueconfig.Receiver {
+		info := p.Sync.Callback
+		if info == nil || info.ReceiverID != p.Spec.Sync.Queue.ReceiverID || !queueconfig.ValidID(info.ReceiverRoute) {
+			return ErrCallbackDraft
+		}
+		p.Sync.QueueID = info.ReceiverRoute
+		return queueconfig.Register(tx, p.queueRoute())
 	}
 	if p.Spec.Sync.Queue.Mode == queueconfig.Callback {
 		if p.Sync.Callback == nil {
@@ -87,7 +95,7 @@ func requireDelivery(p Parent, routeID, callbackID string) error {
 	if !p.external() || p.Sync.QueueID != routeID {
 		return ErrState
 	}
-	if p.Spec.Sync.Queue.Mode == queueconfig.Callback {
+	if p.Spec.Sync.Queue.Mode != queueconfig.Direct {
 		if !queueconfig.ValidID(callbackID) {
 			return ErrCallback
 		}

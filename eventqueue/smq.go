@@ -42,6 +42,14 @@ func smqDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		return mns.NewMNSQueue(o.Queue, c)
 	}
 	d := smqQueue(o.Endpoint+"/"+o.Queue, open)
+	d.observe = queueDepth(func(ctx context.Context) (int64, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		c := mns.NewAliMNSClientWithConfig(mns.AliMNSClientConfig{EndPoint: o.Endpoint, AccessKeyId: ak, AccessKeySecret: sk, Token: os.Getenv("ALIBABA_CLOUD_SECURITY_TOKEN"), TimeoutSecond: 4})
+		v, err := mns.NewMNSQueueManager(c).GetQueueAttributes(o.Queue)
+		return v.ActiveMessages + v.InactiveMessages + v.DelayMessages, err
+	})
 	d.ready = func(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()

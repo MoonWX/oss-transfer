@@ -11,6 +11,7 @@ import (
 
 func installQueueRoutes(s *Server) {
 	s.queues = newQueueRuntime(s)
+	installReceiverRoutes(s)
 	const root = "/api/master/queue-connections"
 	for _, pattern := range []string{"GET " + root, "POST " + root, "POST " + root + "/test", "POST " + root + "/{id}/test", "DELETE " + root + "/{id}"} {
 		s.mux.HandleFunc(pattern, s.adminOnly(s.queueConnectionsHTTP))
@@ -20,7 +21,7 @@ func installQueueRoutes(s *Server) {
 func queueFailure(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, q.ErrName), errors.Is(err, q.ErrConnection), errors.Is(err, q.ErrBinding):
+	case errors.Is(err, q.ErrName), errors.Is(err, q.ErrConnection), errors.Is(err, q.ErrBinding), errors.Is(err, q.ErrReceiver):
 		status = http.StatusBadRequest
 	case errors.Is(err, q.ErrInUse):
 		status = http.StatusConflict
@@ -28,7 +29,7 @@ func queueFailure(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, q.ErrProbe):
 		status = http.StatusBadGateway
-	case errors.Is(err, q.ErrUnavailable):
+	case errors.Is(err, q.ErrUnavailable), errors.Is(err, q.ErrReceiverOffline):
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, q.ErrFull):
 		status = http.StatusTooManyRequests
@@ -120,6 +121,19 @@ func (s *Server) queueConnectionsHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) queueSummary(p task.Parent) map[string]any {
 	b := p.Spec.Sync.Queue
 	out := map[string]any{"mode": b.Mode, "channel": b.Channel, "format": b.Format, "state": "starting"}
+	if b.Mode == q.Receiver {
+		out["receiverId"] = b.ReceiverID
+		out["quarantine"] = b.Quarantine
+		out["subject"] = b.Subject
+		out["field"] = b.Field
+		if g, err := q.LookupReceiver(s.store, b.ReceiverID); err == nil {
+			var id string
+			if p.Sync.Callback != nil {
+				id = p.Sync.Callback.ID
+			}
+			out["receiver"] = s.queues.receivers.summary(g, id, p.Sync.QueueID, s.options.Now())
+		}
+	}
 	if c, err := q.Lookup(s.store, b.ConnectionID); err == nil {
 		out["name"] = c.Name
 		out["type"] = c.Type

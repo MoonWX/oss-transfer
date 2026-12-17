@@ -16,6 +16,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/jdnotify"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
 const maxMessage = 2 << 20
@@ -27,6 +28,10 @@ func normalize(format, rule, bucket string, raw []byte) ([]byte, error) {
 }
 
 func normalizePrefix(format, rule, bucket, prefix string, raw []byte) ([]byte, error) {
+	return normalizeRoute(format, rule, bucket, prefix, raw, nil)
+}
+
+func normalizeRoute(format, rule, bucket, prefix string, raw []byte, grant *q.Grant) ([]byte, error) {
 	if len(raw) == 0 || len(raw) > maxMessage {
 		return nil, errMalformed
 	}
@@ -52,7 +57,8 @@ func normalizePrefix(format, rule, bucket, prefix string, raw []byte) ([]byte, e
 		if e.Bucket != bucket {
 			return nil, errMalformed
 		}
-		if !e.Removed && !e.Test && !e.SkipProbe && strings.HasPrefix(e.Key, prefix) {
+		if !e.Removed && !e.Test && !e.SkipProbe && strings.HasPrefix(e.Key, prefix) &&
+			(grant == nil || (grant.ObjectKey == "" || e.Key == grant.ObjectKey) && strings.HasPrefix(e.Key, grant.Prefix)) {
 			msg.Keys = append(msg.Keys, e.Key)
 		}
 	}
@@ -62,7 +68,11 @@ func normalizePrefix(format, rule, bucket, prefix string, raw []byte) ([]byte, e
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if enc.Encode(msg) != nil || b.Len()-1 > maxMessage {
+	var payload any = msg
+	if grant != nil {
+		payload = q.Envelope{RouteID: grant.Route, CallbackID: grant.ID, Bucket: bucket, Keys: msg.Keys}
+	}
+	if enc.Encode(payload) != nil || b.Len()-1 > maxMessage {
 		return nil, errMalformed
 	}
 	return b.Bytes()[:b.Len()-1], nil
@@ -79,14 +89,14 @@ func (i *ingressConfig) message(bucket string, raw []byte) ([]byte, error) {
 	return normalizePrefix(i.Provider, i.RuleID, bucket, i.Prefix, raw)
 }
 
-func (i *ingressConfig) authorized(r *http.Request) bool {
+func (i *ingressConfig) credential(r *http.Request) string {
 	if r.Method != http.MethodPost || r.URL.EscapedPath() != r.URL.Path || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Content-Encoding")) != 0 {
-		return false
+		return ""
 	}
 	var token string
 	if objectevent.Auth(i.Provider) == objectevent.Header {
 		if r.URL.Path != "/events" {
-			return false
+			return ""
 		}
 		direct, bearer := r.Header.Values(objectevent.TokenHeader), r.Header.Values("Authorization")
 		switch {
@@ -95,16 +105,16 @@ func (i *ingressConfig) authorized(r *http.Request) bool {
 		case len(direct) == 0 && len(bearer) == 1 && strings.HasPrefix(bearer[0], "Bearer "):
 			token = strings.TrimPrefix(bearer[0], "Bearer ")
 		default:
-			return false
+			return ""
 		}
 	} else {
 		var found bool
 		token, found = strings.CutPrefix(r.URL.Path, "/events/")
 		if !found {
-			return false
+			return ""
 		}
 	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(i.token)) == 1
+	return token
 }
 func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
@@ -115,7 +125,12 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 	if s.receiver != nil && s.receiver.handle(w, r) {
 		return
 	}
-	if !i.authorized(r) {
+	token := i.credential(r)
+	var grant *q.Grant
+	if s.console != nil {
+		grant = s.console.lookup(token, time.Now())
+	}
+	if token == "" || s.console != nil && grant == nil || s.console == nil && subtle.ConstantTimeCompare([]byte(token), []byte(i.token)) != 1 {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -165,6 +180,9 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 	}
 	if challenge {
 		if signed {
+			if grant != nil {
+				s.console.confirm(grant.ID)
+			}
 			_, _ = io.WriteString(w, base64.StdEncoding.EncodeToString(raw))
 			return
 		}
@@ -173,11 +191,19 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if grant != nil {
+			s.console.confirm(grant.ID)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"validationResponse": code})
 		return
 	}
-	body, err := i.message(s.cfg.Bucket, raw)
+	var body []byte
+	if grant != nil {
+		body, err = normalizeRoute(i.Provider, grant.Rule, s.cfg.Bucket, i.Prefix, raw, grant)
+	} else {
+		body, err = i.message(s.cfg.Bucket, raw)
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -211,6 +237,9 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.published.Add(1)
+	if grant != nil {
+		s.console.confirm(grant.ID)
+	}
 	w.WriteHeader(http.StatusOK)
 }
 

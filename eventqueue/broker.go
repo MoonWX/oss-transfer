@@ -24,6 +24,7 @@ type driver struct {
 	// A receiver can check its real destination. A connection-only test
 	// in the Master has no topic and must continue to use probe instead.
 	ready   func(context.Context) error
+	observe queueObserver
 	publish func(context.Context) (*sender, error)
 	consume func(context.Context, deliver) error
 }

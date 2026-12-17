@@ -79,7 +79,10 @@ const SchemaTaskOptions = 13
 // A reader that discards the binding could acknowledge a callback locally.
 const SchemaExternalQueue = 14
 
-const latestSchema = SchemaExternalQueue
+// A receiver credential must never be reinterpreted as a local callback.
+const SchemaReceiver = 15
+
+const latestSchema = SchemaReceiver
 
 type databaseFormat struct {
 	Role          string `json:"role"`

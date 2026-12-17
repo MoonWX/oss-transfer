@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { api, useNotify } from "../lib/api";
-import { TaskCallback } from "./TaskCallback";
+import { TaskCallback, useTaskCallback } from "./TaskCallback";
 import {
   Alert,
   Box,
@@ -210,8 +210,22 @@ export function SyncSummary({
 }: SyncProps) {
   const [showEvents, setShowEvents] = useState(false);
   const panelId = useId();
+  const query = useTaskCallback(id, showEvents);
+  const queue = query.data?.data?.queue;
+  const replicas = queue?.receiver?.replicas;
+  const stale = showEvents && queue?.mode === "receiver" && !!query.error;
+  const offline = Array.isArray(replicas)
+    ? replicas.filter((rep) => rep.state === "offline").length
+    : 0;
+  const health = stale
+    ? tr("数据过期")
+    : offline
+      ? offline === replicas?.length
+        ? tr("全部离线")
+        : tr("部分离线")
+      : "";
   const details = [
-    [tr("待处理"), formatNumber(state.pending)],
+    [tr("待处理对象"), stale ? "—" : formatNumber(state.pending)],
     [tr("上次收到事件"), syncTime(state.lastReceived)],
     [tr("上次核对"), syncTime(state.lastChecked)],
     [tr("下次补漏"), syncTime(state.nextReconcile)],
@@ -237,7 +251,17 @@ export function SyncSummary({
       >
         <SyncRounded fontSize="small" color="primary" />
         <Typography fontWeight={600}>{tr("持续同步")}</Typography>
-        {active && <SyncChip state={state} />}
+        {active &&
+          (health ? (
+            <Chip
+              variant="outlined"
+              size="small"
+              color="warning"
+              label={health}
+            />
+          ) : (
+            <SyncChip state={state} />
+          ))}
         <Stack
           direction="row"
           flexWrap="wrap"
@@ -256,7 +280,7 @@ export function SyncSummary({
                 id={id}
                 generation={generation}
                 state={state}
-                disabled={disabled}
+                disabled={disabled || stale}
                 onRefresh={onRefresh}
               />
             )}
@@ -276,7 +300,7 @@ export function SyncSummary({
           display: "grid",
           gridTemplateColumns: {
             xs: "repeat(2,minmax(0,1fr))",
-            md: "minmax(0,.8fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr)",
+            md: "minmax(0,1.05fr) minmax(0,.88fr) minmax(0,.92fr) minmax(0,1.3fr)",
           },
           pt: 1.5,
           gap: 1.5,
@@ -285,7 +309,14 @@ export function SyncSummary({
         }}
       >
         {details.map(([label, value]) => (
-          <Box key={label}>
+          <Box
+            key={label}
+            sx={{
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+            }}
+          >
             <Typography variant="caption" color="text.secondary">
               {label}
             </Typography>
@@ -305,7 +336,7 @@ export function SyncSummary({
       </Box>
       {showEvents && (
         <Box id={panelId}>
-          <TaskCallback key={id} id={id} />
+          <TaskCallback key={id} id={id} query={query} />
         </Box>
       )}
       {active && !state.lastReceived && (

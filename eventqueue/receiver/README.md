@@ -4,7 +4,41 @@ English | [简体中文](README.zh-CN.md)
 
 Storage notifications pass through a load balancer and a receiver into an external queue. The Master consumes events and Agents transfer objects. While the Master is down, notifications can still enter the queue if the receiver and broker are available. The receiver needs no Master key, database or storage credentials.
 
-## Choose the input and task format
+## Connect through the console
+
+Existing static callbacks and direct subscriptions keep their configuration. To issue callback addresses and monitor replicas and backlog from the console, register a receiver group first. Each group uses one load-balanced origin, one event provider, a source bucket, an allowed prefix and a dedicated queue. Use HTTPS for both the public origin and Master. HTTP is allowed only on loopback IP addresses.
+
+### Register a group
+
+1. Back up the Master database and key. The first registration raises the minimum database reader version. Before downgrading, plan to restore both backups and account for subsequent task changes.
+2. Save the source storage and external queue connections on Master. Create a dedicated topic and, optionally, a quarantine topic. Set the connection name, bucket, prefix, replica names and public origin in the [registration example](register-kafka.json). Supply only the scheme, host and optional port. Tasks receive independent consumer groups automatically. A fixed consumer group or a queue without independent consumer groups supports only one outstanding draft or task at a time.
+3. Extract the queue package and verify `SHA256SUMS` on a trusted administrative host. Run these commands in Bash and enter the Master administrator session token at the prompt. Use this token only during registration. Keep it off the replicas.
+
+```bash
+umask 077
+(
+  set +x
+  read -rs -p 'OSS_TRANSFER_ADMIN_TOKEN: ' OSS_TRANSFER_ADMIN_TOKEN
+  export OSS_TRANSFER_ADMIN_TOKEN
+  ./oss-transfer-queue receiver register -master https://master.example.com \
+    -config receiver/register-kafka.json -out private-replicas
+)
+```
+
+The output directory must be new. Use `id` from `group.json` as the receiver group ID. Each replica gets a distinct credential in `replica-a.env` or `replica-b.env`. The listing cannot recover these secrets. If the response is lost, check `GET /api/master/receivers` as an administrator before retrying. `DELETE /api/master/receivers/<group-id>` removes a group only after all current drafts and task references are gone.
+
+### Start the replicas and create a task
+
+1. Send each host only its own environment file and rename it to `receiver.env`. Use the [managed example](kafka-console.json) as `receiver.json`. Set the group ID, replica name and Master origin. Match the broker list, topic and transport to the saved queue connection. Give the receiver separate write credentials. Kafka backlog monitoring also requires permission to query partition and consumer group offsets. Failed sampling does not block delivery.
+2. For a remote proxy, configure the listener, certificate, private key and client CA as in the [mutual TLS example](kafka-jdcloud.json). For JD Cloud, set the provider to `jdcloud` in both files. The console assigns task credentials and rules. Omit `ingress.tokenEnv`, `ruleId` and `queueFormat`. Use the validation commands and systemd instructions below. For a manual start, first create a dedicated directory for `stateFile` writable only by the service account.
+3. In the creation form select continuous sync, the external queue and **Independent receiver**. Choose a matching group and generate a callback address. Follow the source bucket instructions to enable creation and update notifications. Verify delivery and submit the task. Unclaimed addresses expire after 24 hours. Rotation preserves the route and queued events. Removing the draft and generating another address starts a new route.
+4. Open the event input panel in task details. Replicas normally report to Master every 2 seconds and appear offline after 15 seconds without a report. The chart retains up to 90 samples taken every 5 seconds. Only the newest observation of a shared queue counts. Zero backlog means that the consumer has caught up. Check pending objects, failures and comparison results to verify writes.
+
+Kafka reports the sum of partition offset differences. Redis Streams and JetStream include unacknowledged messages. RabbitMQ counts deliverable messages. SQS and SMQ return estimates. Azure Service Bus counts active messages. RocketMQ, Pulsar, AMQP 1.0 and Pub/Sub currently have no backlog readings. A dash indicates missing data. Other routes on a shared topic also contribute to group lag.
+
+The receiver caches scoped credential hashes and routes in an authenticated local file. If Master is unavailable, each replica can continue receiving until the last authorization expires, at most 24 hours. An offline restart uses the last persisted lease. Keep clocks synchronized. Disconnected replicas can temporarily accept rotated or disabled credentials. If a credential leaks, block old requests at ingress immediately and isolate disconnected replicas. Check upstream retries and backlog after an outage and run reconciliation if needed.
+
+## Static input and task format
 
 | Example | Storage notification | Continuous sync task |
 | --- | --- | --- |
@@ -13,7 +47,7 @@ Storage notifications pass through a load balancer and a receiver into an extern
 
 `ingress.provider` selects the request parser. `ingress.queueFormat` defaults to `webhook`, which keeps only the bucket and literal keys. Only verified JD Cloud notifications can use `jdcloud` to retain the rule ID. `prefix` matches the decoded key literally. Include the trailing `/` for a directory prefix. Delete events never trigger deletions.
 
-## Deploy
+## Deploy a static configuration
 
 1. Provision a dedicated topic, consumer group and quarantine topic. Allow the receiver to describe and write to the topic. Use a separate group per task. Set retention to cover the longest outage plus the time needed to drain the backlog.
 2. Extract the queue package and run these commands in the extracted directory. Generate the token once and distribute it securely to every replica. Protect the environment file and keep tokens out of command lines, tickets and proxy logs.
@@ -56,7 +90,7 @@ systemctl enable --now oss-transfer-receiver@photos
 
 ## Two replicas and acceptance checks
 
-Use separate failure domains and the same token, rule, prefix and queue. The [HAProxy example](haproxy.cfg) exposes only event routes and uses mutual TLS to the backends. Replace addresses, certificate paths and hostnames. Use redundant ingress. On the private network, check liveness at `/healthz` and route traffic only when `/readyz` returns 200. A failed publish, stale probe or shutdown makes readiness return 503.
+Use separate failure domains with the same source, prefix and queue. Static replicas share a callback token and rule. Console-managed replicas use separate control credentials. The [HAProxy example](haproxy.cfg) exposes only event routes and uses mutual TLS to the backends. Replace addresses, certificate paths and hostnames. Use redundant ingress. On the private network, check liveness at `/healthz` and route traffic only when `/readyz` returns 200. A failed publish, stale probe or shutdown makes readiness return 503.
 
 Connect notifications before starting the task. After its initial scan, write to an isolated prefix, stop one replica and briefly stop the Master, then write another batch. Check the backlog. After recovery, check consumer progress, quarantine, object counts and contents. Under load, monitor `publishFailures` in receiver logs, consumer lag and task failures.
 

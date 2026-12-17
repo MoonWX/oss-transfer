@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,13 +176,19 @@ func TestFailoverScannerAndInFlightTransferFinishWithIdenticalBytes(t *testing.T
 		t.Fatal("storage setup", code, body)
 	}
 	p := takeoverParent(t, f, a.node, b.node)
-	runtime := f.master.tasks
-	// Leave room for race-instrumented storage and RPC work on shared runners,
-	// while still proving renewal beyond a full lease and real expiry on loss.
-	runtime.leases.ttl, runtime.leases.margin = 5*time.Second, 500*time.Millisecond
+	tasks := f.master.tasks
+	// Software-emulated FreeBSD arm64 can spend an entire five-second test
+	// lease scheduling unrelated work. Keep the production lease there so the
+	// test still covers a full renewal, disconnection, expiry and fenced retry.
+	limit := time.Minute
+	if runtime.GOOS == "freebsd" && runtime.GOARCH == "arm64" {
+		limit = 4 * time.Minute
+	} else {
+		tasks.leases.ttl, tasks.leases.margin = 5*time.Second, 500*time.Millisecond
+	}
 	var replacementLeaseExpirations atomic.Int64
-	leaseCall := runtime.leases.call
-	runtime.leases.call = func(ctx context.Context, session agenttransport.Session, operation string, mutating bool, payload, result any) error {
+	leaseCall := tasks.leases.call
+	tasks.leases.call = func(ctx context.Context, session agenttransport.Session, operation string, mutating bool, payload, result any) error {
 		err := leaseCall(ctx, session, operation, mutating, payload, result)
 		if session.NodeID == b.node.ID && leasePeerExpired(err) {
 			replacementLeaseExpirations.Add(1)
@@ -202,13 +209,13 @@ func TestFailoverScannerAndInFlightTransferFinishWithIdenticalBytes(t *testing.T
 			t.Logf("replacement Agent child %s: status=%s attempt=%d last error=%q", record.Job.ChildID, record.Status, record.Attempt, record.Error)
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
-	startTakeoverLeaseLoop(t, ctx, runtime)
+	startTakeoverLeaseLoop(t, ctx, tasks)
 	var lastErr error
 	for {
-		lastErr = runtime.step(ctx, p.ID)
-		current, err := runtime.repo.Get(p.ID)
+		lastErr = tasks.step(ctx, p.ID)
+		current, err := tasks.repo.Get(p.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +241,7 @@ func TestFailoverScannerAndInFlightTransferFinishWithIdenticalBytes(t *testing.T
 	}
 	// No scheduler steps run during this interval. The production renewal loop
 	// must keep both blocked S3 requests alive beyond their initial lease.
-	alive := time.NewTimer(runtime.leases.ttl + runtime.leases.margin)
+	alive := time.NewTimer(tasks.leases.ttl + tasks.leases.margin)
 	defer alive.Stop()
 	select {
 	case <-ownerCtx.Done():
@@ -260,7 +267,7 @@ func TestFailoverScannerAndInFlightTransferFinishWithIdenticalBytes(t *testing.T
 		}
 	}
 	for !p.NodeRetired(a.node.ID) {
-		p, err = runtime.reconcileFailover(ctx, p, map[string]bool{b.node.ID: true})
+		p, err = tasks.reconcileFailover(ctx, p, map[string]bool{b.node.ID: true})
 		if err != nil {
 			t.Fatal("takeover preparation", err)
 		}
@@ -273,8 +280,8 @@ func TestFailoverScannerAndInFlightTransferFinishWithIdenticalBytes(t *testing.T
 		t.Fatal("scanner ownership was not transferred", p)
 	}
 	for p.Status != "COMPLETED" {
-		lastErr = runtime.step(ctx, p.ID)
-		p, err = runtime.repo.Get(p.ID)
+		lastErr = tasks.step(ctx, p.ID)
+		p, err = tasks.repo.Get(p.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

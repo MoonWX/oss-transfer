@@ -37,7 +37,7 @@ Linux ARMv7、riscv64 和 loong64 在 QEMU 中执行目标程序，SeaweedFS 测
 gh workflow run ci.yml --ref main -f full_suite=true
 ```
 
-push 和 pull request 运行七个平台：六个原生平台和 FreeBSD amd64。每晚运行和手动完整运行再加上三个 QEMU 平台。FreeBSD ARM64 是可选的，因为它的软件模拟测试套件大约需要十六分钟。它的压缩包仍会和另外十个发布压缩包一起构建和检查。要运行它的完整运行时测试套件，在 CI 中选择 **Run workflow** 并启用 `freebsd_arm64`，或执行：
+推送和拉取请求覆盖六个原生平台与 FreeBSD amd64。每晚验收和手动全量验收另测三个 Linux QEMU 平台。FreeBSD arm64 使用软件模拟，运行时间较长，可单独启动。它的安装包与另外十个包一起构建和校验。要运行完整验收，可在 CI 的 **Run workflow** 中勾选 `freebsd_arm64`，也可执行以下命令。
 
 ```sh
 gh workflow run ci.yml --ref main -f freebsd_arm64=true
@@ -59,9 +59,11 @@ Go 构建缓存和模块缓存按 runner 操作系统、架构、Go 版本和用
 
 六个 Go 测试 job 不需要安装包，所以与打包 job 和测试程序 job 同时开始。[go-unit.py](go-unit.py) 把最慢的 `internal/master` 包拆成并发分片（三个，平台相关范围下为两个），与其余包同时运行；其余包按耗时从长到短运行，最多同时运行两个（CI job 独占 runner，同时运行三个），CLI 模块在旁边同时运行。分片根据 [master-shards.json](master-shards.json) 均衡分配；列表中没有的测试分到负载最轻的分片，如果分片覆盖的测试与 `go test -list` 报告的选中测试不完全一致，运行就会失败。在 QEMU 和 FreeBSD 平台上，`test-binaries.py run` 对预编译的测试程序使用相同的范围和分片，最多同时运行四个（运行测试的机器 CPU 不超过两个时为两个，例如只有两个 CPU 的 FreeBSD ARM64 虚拟机）。两个脚本都会把失败的顶层测试重跑一次；真正的回归会再次失败。
 
-只有两个 Linux 验收 job 需要等待镜像；macOS 和 Windows 在安装包和测试程序就绪后立即开始。QEMU 和 FreeBSD job 等待安装包和测试程序。选择 FreeBSD ARM64 时，运行打包 job、测试程序 job 和一个 FreeBSD ARM64 job。[run-platform.py](run-platform.py) 同时启动一个 job 的所有组：CLI 和清单检查（含安装器源码检查）、安装（Windows 和 macOS amd64 的安装 job 使用 `--install only`，它们的验收 job 使用 `--install separate`）、传输；在 QEMU 和 FreeBSD 平台上还有 Go 测试。原生安装和 Compose 安装依次运行，因为两者都会发现已安装的服务。
+只有 Linux 原生验收需要等待容器镜像。macOS 和 Windows 在安装包和测试程序就绪后开始，Windows 和 macOS amd64 将安装拆到单独的作业中（`--install only` 与 `--install separate`）。原生安装和 Compose 安装会查找本机已有服务，因此依次执行。QEMU 和 FreeBSD 在安装包及测试程序就绪后开始。选择 FreeBSD arm64 时只需打包、编译测试程序和该平台的验收作业。
 
-在完整传输范围下，三个集群并行运行，每个都有自己的 Master、两个 Agent 和 SeaweedFS（FreeBSD 上则是共享宿主机测试服务中各自的存储桶）：`transfer`（初始化、分片上传崩溃恢复和三种传输方向，然后是带宽和按需分配）、`recovery`（停止/重启和崩溃恢复）和 `nodes`（执行节点变更）。每个集群先在其他组运行期间上传自己的测试数据。在测量带宽或注入停止、崩溃之前，每个集群都会等待同一 runner 上的其他所有组通过、退出并完成清理；之后这些测量场景只彼此共享 runner。任何一组失败都不会进入这一独占阶段，并使 job 失败；每次运行都有独立的门控标识。自行启动 SeaweedFS 的集群会在同一时刻预留端口，因此 SeaweedFS 如果因端口冲突启动失败，会换用新的端口和数据目录重试，最多尝试三次。核心传输范围只运行第一个集群的初始化、分片上传和传输方向检查，不做任何测量，所以不需要等待。
+[run-platform.py](run-platform.py) 并行启动命令行与清单检查、安装和传输。完整传输用三个集群分别执行 `transfer`（初始化、分片上传崩溃恢复、三种迁移方向、限速和按需分配）、`recovery`（停止、重启和崩溃恢复）和 `nodes`（执行节点变更）。每个集群有独立的 Master 和两个 Agent。在 FreeBSD 上各用宿主机 SeaweedFS 中的独立桶，其他平台各用独立的 SeaweedFS。端口冲突时会更换端口和测试目录，最多尝试三次。
+
+除 FreeBSD arm64 外，三个集群并行运行，QEMU 和 FreeBSD 的 Go 测试也同时运行。带宽测量及停止、崩溃演练会等待本轮并行的其他检查通过、退出并完成清理，每次运行单独核对放行标识。其他检查失败时，作业失败。核心传输只做初始化、分片上传崩溃恢复和三种迁移方向的检查，无需等待。
 
 某个组失败时，job 日志末尾会附上失败阶段日志的最后 150 行；完整日志在上传的证据中。
 
@@ -69,7 +71,7 @@ FreeBSD 缓存其 Python 环境和依赖；修改 requirements 文件会使缓�
 
 `output/platform/evidence.json` 记录每个阶段的耗时和结果，详细输出在同目录的日志中。集群证据位于 `cluster/`、`cluster-recovery/` 和 `cluster-nodes/`，每个都记录哪些组在其独占传输阶段开始前已经完成。Go 测试 job 上传 `unit-evidence-*`，其中包含测试范围、跳过的包、选中的测试和分片计划、重跑过的测试，以及每条命令的日志（含重跑日志）；安装 job 上传 `install-evidence-*`。
 
-FreeBSD arm64 在 `ubuntu-26.04-arm` 上使用 QEMU 软件模拟，配置两个虚拟 CPU 和 `GOMAXPROCS=2`。能力检查显示这台 ARM 宿主机没有提供 `/dev/kvm`；客户机仍使用 TCG，而不是硬件虚拟化。宿主机和客户机的诊断信息记录 CPU 数量、QEMU 版本和 KVM 虚拟机创建探测结果。下关于速度的结论之前，先比较各阶段耗时。FreeBSD amd64 在 `ubuntu-latest` 上使用默认的虚拟机 CPU 设置。
+FreeBSD arm64 在 `ubuntu-26.04-arm` 上用 QEMU 软件模拟，配置两个虚拟 CPU 和 `GOMAXPROCS=2`。宿主机和虚拟机的诊断记录包含 CPU 数、QEMU 版本和 KVM 探测结果。该宿主机未提供 `/dev/kvm`。虚拟机首次启动和安装依赖可能占用十几分钟，因此该作业的总时限为 90 分钟。三个传输场景依次运行，限速测试仍会同时启动两个任务。之后独立运行完整 Go 测试并单独保存结果，任一阶段失败都会导致作业失败。FreeBSD amd64 在 `ubuntu-latest` 上使用默认虚拟机设置。
 
 发布流程等待对应提交上默认的 push CI，它在最慢的 push job 结束时完成；目前一次 push 运行约需 7 分钟。每晚运行和可选的手动运行（包括 QEMU 平台和 FreeBSD ARM64 验收）是独立的，不阻塞发布。默认 CI 成功并不代表 FreeBSD ARM64 运行时验收通过。只修改 VERSION 的提交可以复用代码完全相同的一次成功 push 运行中的默认测试套件结果；每晚运行和手动运行都不能作为复用基准。构建和发布始终保留[平台列表](../../deploy/native/platforms.json)中的全部十一项。
 

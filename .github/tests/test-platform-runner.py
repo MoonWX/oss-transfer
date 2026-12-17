@@ -460,6 +460,15 @@ class PlatformPlanTests(unittest.TestCase):
                 outputs.add(self.option(command, "--output"))
         self.assertEqual(len(outputs), 3, "each cluster needs its own evidence directory")
 
+    def test_freebsd_arm64_runs_the_same_three_full_scenarios_in_sequence(self):
+        self.args.unit = "none"
+        self.args.platform = "freebsd/amd64"
+        reference = self.plan()
+        self.args.platform = "freebsd/arm64"
+        target = self.plan()
+        self.assertEqual(list(target), ["control", "install", "transfer"])
+        self.assertEqual(target["transfer"], reference["transfer"] + reference["recovery"] + reference["nodes"])
+
     def test_core_transfer_runs_one_cluster_without_a_window(self):
         self.args.transfer = "core"
         groups = self.plan()

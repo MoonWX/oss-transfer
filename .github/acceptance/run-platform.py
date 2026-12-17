@@ -131,6 +131,12 @@ def plan(args, gate, run_id):
         groups["transfer"] = cluster("transfer", "transfer", "cluster", *multipart)
         groups["recovery"] = cluster("recovery", "recovery", "cluster-recovery")
         groups["nodes"] = cluster("nodes", "nodes", "cluster-nodes")
+        # Two software-emulated cores cannot reliably host three active
+        # clusters. Keep all scenarios, limits and evidence folders, but run
+        # one cluster at a time. The bandwidth test still runs two parents.
+        if args.platform == "freebsd/arm64":
+            groups["transfer"].extend(groups.pop("recovery"))
+            groups["transfer"].extend(groups.pop("nodes"))
     return groups
 
 

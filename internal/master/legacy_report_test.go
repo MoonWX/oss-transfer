@@ -135,7 +135,7 @@ func TestRealV4ReportConversion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Exercise the production report writer without releasing the startup fence.
-	s := &Server{tasks: &taskRuntime{repo: task.New(prepared.Master)}, agents: &agentControl{registry: cluster.New(prepared.Master, nil), lastSeen: map[string]time.Time{}}, options: Options{Now: time.Now}}
+	s := &Server{store: prepared.Master, tasks: &taskRuntime{repo: task.New(prepared.Master)}, agents: &agentControl{registry: cluster.New(prepared.Master, nil), lastSeen: map[string]time.Time{}}, options: Options{Now: time.Now}}
 	parents, err := s.tasks.repo.List(0, 100, false)
 	if err != nil {
 		t.Fatal(err)

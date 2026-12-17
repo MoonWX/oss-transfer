@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
@@ -310,7 +312,45 @@ func TestRealV4RecoveryPreparationIsOfflineAndFenced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := Inspect(context.Background(), input)
+	// The interrupted scans in capture-tasks.py stop at different positions
+	// on each run. Derive the exact expected keys from the original export,
+	// including local entries that had not reached the object report yet.
+	keys := map[int64]map[string]bool{7: {}, 8: {}}
+	plan, err := inspectRecords(context.Background(), input, func(key, value []byte) error {
+		fields := strings.SplitN(string(key), ":", 4)
+		if len(fields) < 2 {
+			return nil
+		}
+		if fields[0] == "task" && strings.HasPrefix(fields[1], "-") {
+			var child struct {
+				ParentTaskID     int64
+				LocalFileEntries []struct{ RelativeKey string }
+			}
+			if err := json.Unmarshal(value, &child); err != nil {
+				return err
+			}
+			if child.ParentTaskID == 7 {
+				for _, entry := range child.LocalFileEntries {
+					keys[7][entry.RelativeKey] = true
+				}
+			}
+			return nil
+		}
+		if fields[0] != "completed" && !(len(fields) == 4 && fields[0] == "file-report" && fields[2] == "item") {
+			return nil
+		}
+		var row struct{ LogicalKey string }
+		if err := json.Unmarshal(value, &row); err != nil {
+			return err
+		}
+		switch fields[1] {
+		case "7":
+			keys[7][strings.TrimPrefix(row.LogicalKey, "stopped-upload/")] = true
+		case "8", "9", "10":
+			keys[8][row.LogicalKey] = true
+		}
+		return nil
+	})
 	input.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -328,8 +368,18 @@ func TestRealV4RecoveryPreparationIsOfflineAndFenced(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if prepared.Parents != 2 || prepared.Keys < 388 {
+		if prepared.Parents != 2 || prepared.Keys != int64(len(keys[7])+len(keys[8])) {
 			t.Fatal(prepared)
+		}
+		for id, expected := range keys {
+			if len(expected) == 0 || expected[""] {
+				t.Fatalf("invalid captured keys for parent %d", id)
+			}
+			for key := range expected {
+				if found, err := discovery.LegacyHasKey(p.Agents[plan.Header.Node], id, key); err != nil || !found {
+					t.Fatalf("parent %d missing captured key %q: %v", id, key, err)
+				}
+			}
 		}
 	}
 	repo := task.New(p.Master)

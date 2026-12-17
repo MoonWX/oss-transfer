@@ -20,14 +20,12 @@ import {
   MenuItem,
   Paper,
   Stack,
-  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Tabs,
   TextField,
   Typography,
   useMediaQuery,
@@ -64,7 +62,12 @@ import RefreshControls from "../components/RefreshControls";
 import AgentInvitationDialog from "../components/AgentInvitationDialog";
 import SoftwareUpdates from "../components/SoftwareUpdates";
 import NodeDetailsDialog from "../components/NodeDetailsDialog";
-import { EmptyState, HelpDetails, formatNumber } from "../components/Common";
+import {
+  EmptyState,
+  HelpDetails,
+  PageTabs,
+  formatNumber,
+} from "../components/Common";
 import {
   removeNode,
   saveNode,
@@ -468,38 +471,24 @@ export default function NodesPage() {
             />
           )}
       </Stack>
-      <Tabs
+      <PageTabs
         value={tab}
-        onChange={(_, value) => setTab(value)}
-        aria-label={t("节点视图")}
-        variant={compact ? "fullWidth" : "scrollable"}
-        scrollButtons={compact ? false : "auto"}
-        sx={{
-          borderBottom: 1,
-          borderColor: "divider",
-          ...(compact && { "& .MuiTab-root": { minWidth: 0, px: 0.5 } }),
-        }}
-      >
-        <Tab
-          icon={compact ? undefined : <SpeedRounded fontSize="small" />}
-          iconPosition="start"
-          label={t("实时状态")}
-        />
-        <Tab
-          icon={compact ? undefined : <HistoryRounded fontSize="small" />}
-          iconPosition="start"
-          aria-label={t("限速历史")}
-          label={compact && locale !== "zh-CN" ? t("限速记录") : t("限速历史")}
-        />
-        <Tab
-          icon={
-            compact ? undefined : <SystemUpdateAltRounded fontSize="small" />
-          }
-          iconPosition="start"
-          aria-label={t("版本更新")}
-          label={compact && locale !== "zh-CN" ? t("软件更新") : t("版本更新")}
-        />
-      </Tabs>
+        onChange={setTab}
+        label={t("节点视图")}
+        tabs={[
+          { label: t("实时状态"), icon: <SpeedRounded fontSize="small" /> },
+          {
+            label: t("限速历史"),
+            shortLabel: locale !== "zh-CN" ? t("限速记录") : undefined,
+            icon: <HistoryRounded fontSize="small" />,
+          },
+          {
+            label: t("版本更新"),
+            shortLabel: locale !== "zh-CN" ? t("软件更新") : undefined,
+            icon: <SystemUpdateAltRounded fontSize="small" />,
+          },
+        ]}
+      />
       {tab === 2 && <SoftwareUpdates agentsOnly />}
       {workers.loading && !workers.data && <LinearProgress />}
       {tab === 0 && (

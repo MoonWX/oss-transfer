@@ -198,13 +198,15 @@ test("node tabs and modal scroll locking keep the same content width", async ({
 }) => {
   await mockApi(page);
   await page.setViewportSize({ width: 1440, height: 1100 });
+  // WebKit can defer a dynamically added scrollbar width until the first
+  // scroll unlock. Set the track before layout so both measurements use it.
+  await page.addInitScript(() => {
+    const track = new CSSStyleSheet();
+    track.replaceSync("::-webkit-scrollbar { width: 16px; height: 16px; }");
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, track];
+  });
   await page.goto("/nodes");
   await expect(page.getByRole("tab", { name: "实时状态" })).toBeVisible();
-  // Force a non-overlay scrollbar so macOS/headless Chrome detects the same
-  // width change as browsers with a permanent scrollbar track.
-  await page.addStyleTag({
-    content: "::-webkit-scrollbar { width: 16px; height: 16px; }",
-  });
   await expect(page.locator("html")).toHaveCSS("overflow-y", "scroll");
   const measure = () =>
     page.evaluate(() => {

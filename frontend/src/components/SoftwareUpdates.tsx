@@ -442,10 +442,11 @@ export default function SoftwareUpdates({
           direction="row"
           alignItems="center"
           justifyContent="space-between"
-          gap={2}
+          gap={{ xs: 1, sm: 2 }}
         >
           <Typography variant="h6">{t("版本更新")}</Typography>
           <Button
+            sx={{ flexShrink: 0 }}
             startIcon={<RefreshRounded />}
             disabled={
               checking || !!snapshot?.checking || masterBusy || queueBusy

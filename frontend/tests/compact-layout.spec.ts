@@ -1,6 +1,108 @@
 import { test, expect } from "@playwright/test";
 import { mockApi } from "./fixtures";
 
+for (const [locale, refresh, restore, remove] of [
+  ["zh-CN", "刷新", "还原", "永久删除"],
+  ["en-US", "Refresh", "Restore", "Delete permanently"],
+  ["ja-JP", "更新", "復元", "完全に削除"],
+]) {
+  test(`${locale} recycle actions stay distinct at phone width`, async ({
+    page,
+  }) => {
+    await mockApi(page);
+    await page.addInitScript(
+      (language) => localStorage.setItem("oss-transfer-language", language),
+      locale,
+    );
+    await page.route("**/api/master/deleted-tasks", (route) =>
+      route.fulfill({
+        json: {
+          success: true,
+          complete: true,
+          queriedWorkers: ["10.0.1.12"],
+          deletedTasks: {
+            "10.0.1.12": [
+              {
+                taskIndex: 77,
+                sourceBucket: "source",
+                destBucket: "dest",
+                status: "STOPPED",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await page.setViewportSize({ width: 320, height: 850 });
+    await page.goto("/tools?tab=recycle");
+    const button = (name: string) =>
+      page.getByRole("main").getByRole("button", { name, exact: true });
+    await expect(button(restore)).toBeDisabled();
+    await expect(button(remove)).toBeDisabled();
+    await expect(button(refresh)).toBeEnabled();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 850 });
+      const boxes = [];
+      for (const name of [refresh, restore, remove]) {
+        const action = button(name);
+        await expect(action).toBeInViewport({ ratio: 0.99 });
+        expect(
+          await action.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBeLessThanOrEqual(2);
+        const r = (await action.boundingBox())!;
+        for (const prev of boxes)
+          expect(
+            r.y >= prev.y + prev.height || r.x >= prev.x + prev.width,
+          ).toBe(true);
+        boxes.push(r);
+      }
+    }
+  });
+}
+
+for (const [locale, path, buttons] of [
+  ["en-US", "/tools?tab=updates", ["Check for updates"]],
+  ["en-US", "/tools", ["Refresh"]],
+  ["ja-JP", "/exceptions", ["絞り込む", "リセット"]],
+] as const) {
+  test(`${locale} actions fit ${path} at 320px`, async ({ page }) => {
+    await mockApi(page);
+    await page.addInitScript(
+      (language) => localStorage.setItem("oss-transfer-language", language),
+      locale,
+    );
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(path);
+    const main = page.getByRole("main");
+    for (const name of buttons) {
+      const action = main.getByRole("button", { name, exact: true });
+      await expect(action).toBeVisible();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      await expect
+        .poll(() => action.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(2);
+    }
+    const tabs = main.getByRole("tab");
+    await expect(tabs).toHaveCount(3);
+    for (const tab of await tabs.all()) {
+      await expect(tab).toBeInViewport({ ratio: 0.99 });
+      expect(
+        await tab.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+}
+
 for (const [locale, labels, warning] of [
   ["en-US", ["Live status", "History", "Updates"], "Some nodes unreachable"],
   ["ja-JP", ["現在の状態", "制限履歴", "更新"], "一部のノードが応答なし"],

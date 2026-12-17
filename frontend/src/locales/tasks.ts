@@ -2439,6 +2439,8 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Fallback transfers",
     ja: "フォールバック転送記録",
   },
+  降级传输: { en: "Fallbacks", ja: "代替転送" },
+  本地失败: { en: "Local", ja: "ローカル" },
   本地迁移失败: {
     en: "Local transfer failures",
     ja: "ローカル転送の失敗",
@@ -2517,7 +2519,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   },
   应用筛选: {
     en: "Apply filters",
-    ja: "フィルターを適用",
+    ja: "絞り込む",
   },
   重置: {
     en: "Reset",
@@ -2573,11 +2575,11 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
   },
   导出已加载记录: {
     en: "Export loaded records",
-    ja: "読み込み済みの記録をエクスポート",
+    ja: "読み込み済みをエクスポート",
   },
   导出全部本地任务报告: {
-    en: "Export report of all local tasks",
-    ja: "すべてのローカルタスクのレポートをエクスポート",
+    en: "Report for all local tasks",
+    ja: "全ローカルタスクのレポート",
   },
   清除全部记录: {
     en: "Clear all records",
@@ -2635,10 +2637,6 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Each agent returns up to 1,000 local failure records. Filter by task or agent to narrow the results.",
     ja: "各ノードから最大1,000件のローカル失敗記録を取得します。タスクまたはノードで絞り込んでください。",
   },
-  "请调整筛选条件，或在任务执行后刷新。": {
-    en: "Adjust the filters or refresh after running a task.",
-    ja: "フィルターを変更するか、タスク実行後に更新してください。",
-  },
   第一页: {
     en: "First page",
     ja: "最初のページ",
@@ -2647,10 +2645,19 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "Last page",
     ja: "最後のページ",
   },
-  "报告包含全部本地迁移任务，不受当前筛选条件影响；只有在所有本地迁移都已结束或停止时才能导出，任务总数超过 1 万个时请改用单任务报告。报告是否完整记录在 report-metadata.json 的 complete 中，不完整时（例如有节点不可达或对象未处理）同时列出原因。":
+  "报告包含全部本地任务，不受筛选影响。全部结束或停止后可导出，超过 1 万个请按任务导出。":
     {
-      en: "The report covers every local transfer task; current filters do not apply. It can be exported only when every local transfer has ended or stopped; with more than 10,000 tasks in total, use single-task reports instead. Whether it is complete is recorded as complete in report-metadata.json, which also lists the reasons when it is not (for example an unreachable node or unprocessed objects).",
-      ja: "レポートにはすべてのローカル転送タスクが含まれ、現在のフィルターは適用されません。エクスポートできるのは、すべてのローカル転送が終了または停止している場合のみです。タスクが合計 10,000 件を超える場合は、タスクごとのレポートを使用してください。レポートが完全かどうかは report-metadata.json の complete に記録され、不完全な場合（接続できないノードや未処理のオブジェクトがある場合など）は理由も記載されます。",
+      en: "The report includes all local tasks, regardless of filters. Export once all have finished or stopped. For more than 10,000 tasks, export individual reports.",
+      ja: "フィルターに関係なく全ローカルタスクが対象です。すべて終了または停止してから出力してください。1万件を超える場合はタスクごとに出力してください。",
+    },
+  检查报告完整性: {
+    en: "Check report completeness",
+    ja: "レポートの完全性を確認",
+  },
+  "查看 report-metadata.json 的 complete 字段。报告不完整时，文件会列出原因，例如节点不可达或仍有对象未处理。":
+    {
+      en: "Check the complete field in report-metadata.json. If the report is incomplete, the file lists the reasons, such as unreachable agents or unprocessed objects.",
+      ja: "report-metadata.json の complete を確認してください。レポートが不完全な場合は、接続できないノードや未処理のオブジェクトなどの理由も記載されます。",
     },
   清除全部: {
     en: "Clear all",

@@ -24,14 +24,12 @@ import {
   LinearProgress,
   Paper,
   Stack,
-  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Tabs,
   TextField,
   Typography,
 } from "@mui/material";
@@ -54,6 +52,7 @@ import type { NodeRegistry } from "../lib/nodeRegistry";
 import {
   EmptyState,
   PageHeader,
+  PageTabs,
   StatusChip,
   formatBytes,
   formatNumber,
@@ -178,7 +177,7 @@ function setDeletingSession(token: string | null) {
   deletionListeners.forEach((listener) => listener());
 }
 export default function ToolsPage() {
-  useI18n();
+  const { locale } = useI18n();
   const nodeLabel = useNodeLabels();
   const [params, setParams] = useSearchParams();
   const tab =
@@ -426,6 +425,15 @@ export default function ToolsPage() {
       ...(recycle.data?.unreachableWorkers || []),
     ]),
   ];
+  const emptyRecycleBin =
+    rows.length === 0 &&
+    !recycle.error &&
+    !!recycle.data &&
+    !recycle.data.partial &&
+    recycle.data.complete !== false &&
+    !nodeDiscoveryFailed &&
+    membershipKnown &&
+    missingNodes.length === 0;
   async function deleteTasks() {
     const token = getToken();
     if (!token || deletingSession === token || !confirmedIds.length) return;
@@ -700,37 +708,34 @@ export default function ToolsPage() {
   return (
     <Stack spacing={3}>
       <PageHeader title={t("运维工具")} />
-      <Tabs
+      <PageTabs
+        label={t("运维工具")}
         value={tab}
-        variant="scrollable"
-        scrollButtons="auto"
-        allowScrollButtonsMobile
-        onChange={(_, value) => {
+        onChange={(value) => {
           const next = new URLSearchParams(params);
           if (value === 1) next.set("tab", "recycle");
           else if (value === 2) next.set("tab", "updates");
           else next.delete("tab");
           setParams(next, { replace: true });
         }}
-        aria-label={t("运维工具")}
-        sx={{ borderBottom: 1, borderColor: "divider" }}
-      >
-        <Tab
-          icon={<CompareArrowsRounded fontSize="small" />}
-          iconPosition="start"
-          label={t("对象比对")}
-        />
-        <Tab
-          icon={<DeleteForeverRounded fontSize="small" />}
-          iconPosition="start"
-          label={t("任务回收站")}
-        />
-        <Tab
-          icon={<SystemUpdateAltRounded fontSize="small" />}
-          iconPosition="start"
-          label={t("版本更新")}
-        />
-      </Tabs>
+        tabs={[
+          {
+            label: t("对象比对"),
+            shortLabel: locale !== "zh-CN" ? t("比对") : undefined,
+            icon: <CompareArrowsRounded fontSize="small" />,
+          },
+          {
+            label: t("任务回收站"),
+            shortLabel: t("回收站"),
+            icon: <DeleteForeverRounded fontSize="small" />,
+          },
+          {
+            label: t("版本更新"),
+            shortLabel: locale !== "zh-CN" ? t("软件更新") : undefined,
+            icon: <SystemUpdateAltRounded fontSize="small" />,
+          },
+        ]}
+      />
       {tab === 0 && <ObjectComparison />}
       {tab === 2 && <SoftwareUpdates />}
       {tab === 1 && (
@@ -821,29 +826,38 @@ export default function ToolsPage() {
           {earlierError && <Alert severity="error">{earlierError}</Alert>}
           <Paper variant="outlined" sx={{ overflow: "hidden" }}>
             <Stack
-              direction={{ xs: "column", sm: "row" }}
-              spacing={2}
-              justifyContent="space-between"
-              alignItems={{ sm: "center" }}
+              direction={{ xs: "column", md: "row" }}
+              gap={1.5}
+              alignItems={{ md: "center" }}
+              flexWrap="wrap"
               sx={{ p: 2.5 }}
             >
-              <Box>
-                <Typography variant="h6">{t("已删除任务")}</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {recycle.data
-                    ? t("{value1} 条节点任务记录{value2}", {
-                        value1: formatNumber(rows.length),
-                        value2: activeSelection.length
-                          ? t(" · 已选择 {value1} 个任务 ID", {
-                              value1: activeSelection.length,
-                            })
-                          : "",
-                      })
-                    : t("正在读取回收站")}
-                </Typography>
-              </Box>
-              <Stack direction="row" spacing={1}>
+              <Stack
+                direction="row"
+                alignItems="center"
+                justifyContent="space-between"
+                gap={1}
+                sx={{ flex: 1 }}
+              >
+                <Box>
+                  <Typography variant="h6">{t("已删除任务")}</Typography>
+                  {!emptyRecycleBin && (
+                    <Typography variant="body2" color="text.secondary">
+                      {recycle.data
+                        ? t("{value1} 条节点任务记录{value2}", {
+                            value1: formatNumber(rows.length),
+                            value2: activeSelection.length
+                              ? t(" · 已选择 {value1} 个任务 ID", {
+                                  value1: activeSelection.length,
+                                })
+                              : "",
+                          })
+                        : t("正在读取回收站")}
+                    </Typography>
+                  )}
+                </Box>
                 <Button
+                  sx={{ flexShrink: 0 }}
                   startIcon={<RefreshRounded />}
                   disabled={recycle.loading || deleting}
                   onClick={() => {
@@ -859,37 +873,50 @@ export default function ToolsPage() {
                 >
                   {t("刷新")}
                 </Button>
-                <Button
-                  variant="outlined"
-                  startIcon={<RestoreFromTrashRounded />}
-                  disabled={
-                    !activeSelection.length ||
-                    deleting ||
-                    restoring ||
-                    recycle.loading
-                  }
-                  onClick={() => void restoreTasks()}
-                >
-                  {t("还原")}
-                </Button>
-                <Button
-                  variant="outlined"
-                  color="error"
-                  startIcon={<DeleteForeverRounded />}
-                  disabled={
-                    !activeSelection.length ||
-                    deleting ||
-                    restoring ||
-                    recycle.loading
-                  }
-                  onClick={() => {
-                    setConfirmedIds([...activeSelection]);
-                    setConfirmDelete(true);
+              </Stack>
+              {rows.length > 0 && (
+                <Stack
+                  direction="row"
+                  flexWrap="wrap"
+                  gap={1}
+                  sx={{
+                    "& .MuiButton-root": {
+                      flex: { xs: "1 0 auto", md: "0 0 auto" },
+                    },
                   }}
                 >
-                  {t("永久删除")}
-                </Button>
-              </Stack>
+                  <Button
+                    variant="outlined"
+                    startIcon={<RestoreFromTrashRounded />}
+                    disabled={
+                      !activeSelection.length ||
+                      deleting ||
+                      restoring ||
+                      recycle.loading
+                    }
+                    onClick={() => void restoreTasks()}
+                  >
+                    {t("还原")}
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    color="error"
+                    startIcon={<DeleteForeverRounded />}
+                    disabled={
+                      !activeSelection.length ||
+                      deleting ||
+                      restoring ||
+                      recycle.loading
+                    }
+                    onClick={() => {
+                      setConfirmedIds([...activeSelection]);
+                      setConfirmDelete(true);
+                    }}
+                  >
+                    {t("永久删除")}
+                  </Button>
+                </Stack>
+              )}
             </Stack>
             <Box sx={{ height: 4 }}>
               <LinearProgress
@@ -1047,18 +1074,7 @@ export default function ToolsPage() {
                 />
               </>
             ) : (
-              !recycle.error &&
-              !!recycle.data &&
-              !recycle.data.partial &&
-              recycle.data.complete !== false &&
-              !nodeDiscoveryFailed &&
-              membershipKnown &&
-              missingNodes.length === 0 && (
-                <EmptyState
-                  title={t("暂无已删除任务")}
-                  description={t("从任务列表删除的记录会移入回收站。")}
-                />
-              )
+              emptyRecycleBin && <EmptyState title={t("暂无已删除任务")} />
             )}
           </Paper>
           <Dialog

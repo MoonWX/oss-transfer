@@ -264,6 +264,7 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     en: "Recycle bin",
     ja: "タスクのごみ箱",
   },
+  回收站: { en: "Recycle bin", ja: "ごみ箱" },
   源对象: {
     en: "Source object",
     ja: "転送元オブジェクト",
@@ -442,7 +443,7 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     ja: " · タスク ID を {value1} 件選択中",
   },
   "{value1} 条节点任务记录{value2}": {
-    en: "{value1} node task records{value2}",
+    en: "{value1} node records{value2}",
     ja: "ノード上のタスクレコード {value1} 件{value2}",
   },
   正在读取回收站: {
@@ -516,10 +517,6 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
   暂无已删除任务: {
     en: "No deleted tasks",
     ja: "削除済みタスクなし",
-  },
-  "从任务列表删除的记录会移入回收站。": {
-    en: "Tasks deleted from the task list appear here.",
-    ja: "タスク一覧から削除したレコードがここに表示されます。",
   },
   "永久删除 {count} 个任务？": {
     en: "Permanently delete {count} tasks?",

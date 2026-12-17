@@ -22,6 +22,15 @@ test("successful empty responses from every worker show a normal empty recycle b
   );
   await page.goto("/tools?tab=recycle");
   await expect(page.getByText(emptyState, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "刷新", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: /^(还原|永久删除)$/ }),
+  ).toHaveCount(0);
+  await expect(page.getByText("0 条节点任务记录", { exact: true })).toHaveCount(
+    0,
+  );
   await expect(page.locator(".MuiAlert-standardWarning")).toHaveCount(0);
   await expect(
     page.getByText(/未返回回收站数据|当前列表可能不完整/),
@@ -83,7 +92,7 @@ for (const scenario of [
     await expect(page.getByText(emptyState, { exact: true })).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "永久删除", exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
   });
 }
 

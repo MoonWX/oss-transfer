@@ -1,5 +1,5 @@
 import { t, useI18n, getLocale } from "../lib/i18n";
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   Alert,
   Box,
@@ -7,7 +7,10 @@ import {
   Chip,
   CircularProgress,
   Stack,
+  Tab,
+  Tabs,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
 import InboxOutlined from "@mui/icons-material/InboxOutlined";
 import { radii } from "../theme";
@@ -81,6 +84,54 @@ export function StatusChip({ status }: { status?: string }) {
     />
   );
 }
+// Keep the full name for assistive technology when the phone label is shorter.
+export function PageTabs({
+  label,
+  value,
+  onChange,
+  tabs,
+  disabled,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  tabs: {
+    label: string;
+    shortLabel?: string;
+    icon?: ReactElement;
+    title?: string;
+  }[];
+  disabled?: boolean;
+}) {
+  const compact = useMediaQuery((theme) => theme.breakpoints.down("sm"));
+  return (
+    <Tabs
+      value={value}
+      onChange={(_, next) => onChange(next)}
+      aria-label={label}
+      variant={compact ? "fullWidth" : "scrollable"}
+      scrollButtons={compact ? false : "auto"}
+      sx={{
+        borderBottom: 1,
+        borderColor: "divider",
+        ...(compact && { "& .MuiTab-root": { minWidth: 0, px: 0.5 } }),
+      }}
+    >
+      {tabs.map(({ label, shortLabel, icon, title }) => (
+        <Tab
+          key={label}
+          aria-label={label}
+          title={title}
+          disabled={disabled}
+          label={compact ? (shortLabel ?? label) : label}
+          icon={compact ? undefined : icon}
+          iconPosition="start"
+        />
+      ))}
+    </Tabs>
+  );
+}
+
 export function PageHeader({
   title,
   description,

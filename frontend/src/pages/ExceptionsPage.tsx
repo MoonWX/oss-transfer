@@ -35,18 +35,17 @@ import {
   DialogTitle,
   Divider,
   LinearProgress,
+  Link,
   MenuItem,
   Paper,
   Skeleton,
   Stack,
-  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
-  Tabs,
   TextField,
   Typography,
   useMediaQuery,
@@ -80,7 +79,9 @@ import {
 } from "../lib/taskRecovery";
 import {
   EmptyState,
+  HelpDetails,
   PageHeader,
+  PageTabs,
   StatusChip,
   formatBytes,
   formatNumber,
@@ -230,16 +231,26 @@ function exportRows(rows: Failure[], name: string, resolve: NodeLabels) {
 }
 
 export default function ExceptionsPage() {
-  const labels = [tr("失败对象"), tr("降级迁移记录"), tr("本地迁移失败")];
-  const tabDescriptions = [
-    tr("对象存储之间迁移失败的对象。"),
-    tr(
-      "当前版本不会改用备用传输方式，因此不产生降级记录；从 v4.0.x 转换的任务的降级记录不在此列出。",
-    ),
-    tr("与执行节点本地目录之间迁移失败的文件。"),
-  ];
-
   const { locale } = useI18n();
+  const tabs = [
+    {
+      label: tr("失败对象"),
+      shortLabel: locale !== "zh-CN" ? tr("失败") : undefined,
+      title: tr("对象存储之间迁移失败的对象。"),
+    },
+    {
+      label: tr("降级迁移记录"),
+      shortLabel: tr("降级传输"),
+      title: tr(
+        "当前版本不会改用备用传输方式，因此不产生降级记录；从 v4.0.x 转换的任务的降级记录不在此列出。",
+      ),
+    },
+    {
+      label: tr("本地迁移失败"),
+      shortLabel: tr("本地失败"),
+      title: tr("与执行节点本地目录之间迁移失败的文件。"),
+    },
+  ];
   const notify = useNotify();
   const [params] = useSearchParams();
   const linkedFilters = {
@@ -368,6 +379,11 @@ export default function ExceptionsPage() {
   // to one exact query and can remain visible while that query is refreshed.
   const result = query?.result ?? null;
   const clearableCount = Math.max(0, result?.clearableCount ?? 0);
+  // A filter can hide resolved records without disabling cleanup. The local
+  // report also covers tasks outside the current query.
+  const emptyResult = result?.total === 0 && result.items.length === 0;
+  const showRecordHeader = !emptyResult || isLocal || clearableCount > 0;
+  const paginatedCount = (isLocal ? result?.total : result?.items.length) ?? 0;
   const loading = query?.loading ?? true;
   const error = query?.error ?? null;
   const recordNodeLabel: NodeLabels = (id, display) =>
@@ -1035,9 +1051,11 @@ export default function ExceptionsPage() {
           {retryError}
         </Alert>
       )}
-      <Tabs
+      <PageTabs
         value={tab}
-        onChange={(_, value) => {
+        label={tr("异常记录类型")}
+        disabled={busy}
+        onChange={(value) => {
           setTab(value);
           setPage(0);
           setSelected(null);
@@ -1045,20 +1063,8 @@ export default function ExceptionsPage() {
           setDraft(initialFilters);
           setFilters(initialFilters);
         }}
-        variant="scrollable"
-        scrollButtons="auto"
-        aria-label={tr("异常记录类型")}
-        sx={{ borderBottom: 1, borderColor: "divider" }}
-      >
-        {labels.map((label, index) => (
-          <Tab
-            key={label}
-            label={label}
-            disabled={busy}
-            title={tabDescriptions[index]}
-          />
-        ))}
-      </Tabs>
+        tabs={tabs}
+      />
       <Paper
         variant="outlined"
         component="form"
@@ -1261,79 +1267,86 @@ export default function ExceptionsPage() {
       <Paper
         variant="outlined"
         role="region"
-        aria-label={labels[tab]}
+        aria-label={tabs[tab].label}
         aria-busy={loading}
         sx={{ overflow: "hidden" }}
       >
-        <Stack
-          direction={{ xs: "column", sm: "row" }}
-          spacing={2}
-          justifyContent="space-between"
-          alignItems={{ sm: "center" }}
-          sx={{ p: 2.5 }}
-        >
-          <Box>
-            <Typography variant="h6">{labels[tab]}</Typography>
-            <Typography variant="body2" color="text.secondary">
-              {result
-                ? tr("{value1} 条记录{value2}", {
-                    value1: formatNumber(result.total),
-                    value2: !isLocal
-                      ? tr(" · 已加载 {value1} 条", {
-                          value1: formatNumber(result.items.length),
-                        })
-                      : "",
-                  })
-                : error
-                  ? tr("读取失败")
-                  : tr("正在读取记录")}
-            </Typography>
-          </Box>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-            <Button
-              size="small"
-              startIcon={<DownloadRounded />}
-              disabled={!result?.items.length || loading}
-              onClick={() =>
-                exportRows(
-                  result?.items ?? [],
-                  `${mode}-records.csv`,
-                  recordNodeLabel,
-                )
-              }
-            >
-              {isLocal ? tr("导出当前页") : tr("导出已加载记录")}
-            </Button>
-            {isLocal && (
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<DownloadRounded />}
-                onClick={() => void report()}
-                disabled={busy}
-              >
-                {tr("导出全部本地任务报告")}
-              </Button>
-            )}
-            {mode !== "fallback" && (
-              <Button
-                size="small"
-                color="error"
-                startIcon={<DeleteOutlineRounded />}
-                onClick={() =>
-                  setClearScope({
-                    mode,
-                    filters: { ...filters },
-                    count: clearableCount,
-                  })
-                }
-                disabled={busy || loading || clearableCount === 0}
-              >
-                {tr("清理已处理记录")}
-              </Button>
-            )}
+        {showRecordHeader && (
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            spacing={2}
+            justifyContent="space-between"
+            alignItems={{ sm: "center" }}
+            sx={{ p: 2.5 }}
+          >
+            <Box>
+              <Typography variant="h6">{tabs[tab].label}</Typography>
+              {!emptyResult && (
+                <Typography variant="body2" color="text.secondary">
+                  {result
+                    ? tr("{value1} 条记录{value2}", {
+                        value1: formatNumber(result.total),
+                        value2:
+                          !isLocal && result.items.length < result.total
+                            ? tr(" · 已加载 {value1} 条", {
+                                value1: formatNumber(result.items.length),
+                              })
+                            : "",
+                      })
+                    : error
+                      ? tr("读取失败")
+                      : tr("正在读取记录")}
+                </Typography>
+              )}
+            </Box>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {!emptyResult && (
+                <Button
+                  size="small"
+                  startIcon={<DownloadRounded />}
+                  disabled={!result?.items.length || loading}
+                  onClick={() =>
+                    exportRows(
+                      result?.items ?? [],
+                      `${mode}-records.csv`,
+                      recordNodeLabel,
+                    )
+                  }
+                >
+                  {isLocal ? tr("导出当前页") : tr("导出已加载记录")}
+                </Button>
+              )}
+              {isLocal && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<DownloadRounded />}
+                  onClick={() => void report()}
+                  disabled={busy}
+                >
+                  {tr("导出全部本地任务报告")}
+                </Button>
+              )}
+              {mode !== "fallback" && (!emptyResult || clearableCount > 0) && (
+                <Button
+                  size="small"
+                  color="error"
+                  startIcon={<DeleteOutlineRounded />}
+                  onClick={() =>
+                    setClearScope({
+                      mode,
+                      filters: { ...filters },
+                      count: clearableCount,
+                    })
+                  }
+                  disabled={busy || loading || clearableCount === 0}
+                >
+                  {tr("清理已处理记录")}
+                </Button>
+              )}
+            </Stack>
           </Stack>
-        </Stack>
+        )}
         {actionTaskId !== undefined && (
           <Stack
             role="region"
@@ -1343,11 +1356,19 @@ export default function ExceptionsPage() {
             spacing={1.5}
             flexWrap="wrap"
             useFlexGap
-            sx={{ px: 2.5, pb: 2.5 }}
+            sx={{ px: 2.5, pb: 2.5, pt: showRecordHeader ? 0 : 2.5 }}
           >
-            <Typography variant="body2" fontWeight={600}>
+            <Link
+              component={RouterLink}
+              to={`/tasks?taskId=${actionTaskId}`}
+              title={tr("查看任务")}
+              underline="hover"
+              variant="body2"
+              fontWeight={600}
+              sx={{ py: 1, overflowWrap: "anywhere" }}
+            >
               {tr("任务 #{id}", { id: actionTaskId })}
-            </Typography>
+            </Link>
             {actionSnapshot && <StatusChip status={actionSnapshot.status} />}
             {canRetryRunningFailures(
               actionSnapshot && { ...actionSnapshot, taskIndex: actionTaskId },
@@ -1393,13 +1414,6 @@ export default function ExceptionsPage() {
                 {actionLabel}
               </Button>
             )}
-            <Button
-              size="small"
-              component={RouterLink}
-              to={`/tasks?taskId=${actionTaskId}`}
-            >
-              {tr("查看任务")}
-            </Button>
           </Stack>
         )}
         <Box sx={{ height: 4 }}>
@@ -1498,21 +1512,25 @@ export default function ExceptionsPage() {
                               {item.destinationKey}
                             </Typography>
                           )}
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          title={`${item.sourceBucket || "—"} → ${item.destBucket || item.localPath || "—"}`}
-                          sx={{
-                            overflowWrap: "anywhere",
-                            display: "-webkit-box",
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: "vertical",
-                            overflow: "hidden",
-                          }}
-                        >
-                          {item.sourceBucket || "—"} →{" "}
-                          {item.destBucket || item.localPath || "—"}
-                        </Typography>
+                        {(item.sourceBucket ||
+                          item.destBucket ||
+                          item.localPath) && (
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            title={`${item.sourceBucket || "—"} → ${item.destBucket || item.localPath || "—"}`}
+                            sx={{
+                              overflowWrap: "anywhere",
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                            }}
+                          >
+                            {item.sourceBucket || "—"} →{" "}
+                            {item.destBucket || item.localPath || "—"}
+                          </Typography>
+                        )}
                         {item.objectSize !== undefined && (
                           <Typography
                             variant="caption"
@@ -1567,8 +1585,12 @@ export default function ExceptionsPage() {
                               #{item.parentTaskId ?? item.taskIndex ?? "—"} ·{" "}
                               {item.workerNode || item.executionNodeIp
                                 ? taskNodeLabels(item, recordNodeLabel)
-                                : tr("调度阶段")}{" "}
-                              · {failureTime(item)}
+                                : tr("调度阶段")}
+                              {item.timestamp || item.timestampFormatted ? (
+                                <Box component="span" display="block">
+                                  {failureTime(item)}
+                                </Box>
+                              ) : null}
                             </Typography>
                           </Box>
                         )}
@@ -1774,21 +1796,19 @@ export default function ExceptionsPage() {
                     ? tr(
                         "每个节点最多返回 1,000 条本地失败记录。请按任务或节点缩小筛选范围。",
                       )
-                    : result.fallbackUnsupported
-                      ? undefined
-                      : result.legacyHistorical
-                        ? tr(
-                            "该任务从 v4.0.x 转换而来，其失败对象不在异常记录中列出。请导出该任务的任务报告，在 file-results.csv 和 exception-details.csv 中查看。",
-                          )
-                        : tr("请调整筛选条件，或在任务执行后刷新。")
+                    : !result.fallbackUnsupported && result.legacyHistorical
+                      ? tr(
+                          "该任务从 v4.0.x 转换而来，其失败对象不在异常记录中列出。请导出该任务的任务报告，在 file-results.csv 和 exception-details.csv 中查看。",
+                        )
+                      : undefined
                 }
               />
             )
           )}
         </Box>
-        <Box sx={{ visibility: result ? "visible" : "hidden" }}>
+        {paginatedCount > 0 && (
           <ListPagination
-            count={isLocal ? (result?.total ?? 0) : (result?.items.length ?? 0)}
+            count={paginatedCount}
             page={page}
             pageSize={pageSize}
             onPageChange={setPage}
@@ -1798,14 +1818,25 @@ export default function ExceptionsPage() {
               setPageSize(size);
             }}
           />
-        </Box>
+        )}
       </Paper>
       {isLocal && (
-        <Typography variant="caption" color="text.secondary">
-          {tr(
-            "报告包含全部本地迁移任务，不受当前筛选条件影响；只有在所有本地迁移都已结束或停止时才能导出，任务总数超过 1 万个时请改用单任务报告。报告是否完整记录在 report-metadata.json 的 complete 中，不完整时（例如有节点不可达或对象未处理）同时列出原因。",
-          )}
-        </Typography>
+        <Stack spacing={0.5}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ textWrap: "pretty" }}
+          >
+            {tr(
+              "报告包含全部本地任务，不受筛选影响。全部结束或停止后可导出，超过 1 万个请按任务导出。",
+            )}
+          </Typography>
+          <HelpDetails summary={tr("检查报告完整性")}>
+            {tr(
+              "查看 report-metadata.json 的 complete 字段。报告不完整时，文件会列出原因，例如节点不可达或仍有对象未处理。",
+            )}
+          </HelpDetails>
+        </Stack>
       )}
       <FailedTaskRetryDialog
         open={bulkOpen}

@@ -535,7 +535,10 @@ for (const mode of ["failed", "local"] as const) {
     await cleanup.click();
     await page.getByRole("button", { name: "确认清理", exact: true }).click();
     await expect(table).toHaveCount(0);
-    await expect(cleanup).toBeDisabled();
+    await expect(
+      page.getByRole("heading", { name: "暂无匹配记录" }),
+    ).toBeVisible();
+    await expect(cleanup).toHaveCount(0);
     expect(clearRequests).toBe(1);
     await taskFilter.click();
     await expect(

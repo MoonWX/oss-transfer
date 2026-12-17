@@ -746,6 +746,7 @@ function ComparisonHistory({
           </Stack>
           <Button
             size="small"
+            sx={{ flexShrink: 0 }}
             startIcon={
               loading ? (
                 <CircularProgress size={16} color="inherit" />

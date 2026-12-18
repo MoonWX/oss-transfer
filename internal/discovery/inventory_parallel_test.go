@@ -68,11 +68,9 @@ func TestInventoryMetadataOverlapsHEADButEmitsOriginalOrderAndMissingKeys(t *tes
 		}
 		metadataResponse(w)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	keys := metadataKeys()
 	index := 0
-	err := scanInventoryPage(ctx, source, keys, inventoryMetadataConcurrency, func(object transferstore.Object, missing bool) error {
+	err := scanInventoryPage(t.Context(), source, keys, inventoryMetadataConcurrency, func(object transferstore.Object, missing bool) error {
 		if object.Key != keys[index] || missing != (index == 7) || (!missing && (object.Size != 73 || !transferstore.EqualETag(object.ETag, "pinned-source"))) {
 			t.Errorf("ordered metadata %d: %+v missing=%v", index, object, missing)
 		}
@@ -87,9 +85,17 @@ func TestInventoryMetadataOverlapsHEADButEmitsOriginalOrderAndMissingKeys(t *tes
 func TestInventoryMetadataCallbackFailureCancelsAndJoinsOutstandingHEADs(t *testing.T) {
 	var startedCount, active atomic.Int32
 	started := make(chan struct{})
+	idle := make(chan struct{}, 1)
 	source := metadataTestSource(t, func(w http.ResponseWriter, r *http.Request) {
 		active.Add(1)
-		defer active.Add(-1)
+		defer func() {
+			if active.Add(-1) == 0 {
+				select {
+				case idle <- struct{}{}:
+				default:
+				}
+			}
+		}()
 		if startedCount.Add(1) == inventoryMetadataConcurrency {
 			close(started)
 		}
@@ -104,20 +110,19 @@ func TestInventoryMetadataCallbackFailureCancelsAndJoinsOutstandingHEADs(t *test
 		}
 		<-r.Context().Done()
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	stop := errors.New("consumer stopped")
 	calls := 0
-	err := scanInventoryPage(ctx, source, metadataKeys(), inventoryMetadataConcurrency, func(object transferstore.Object, missing bool) error {
+	err := scanInventoryPage(t.Context(), source, metadataKeys(), inventoryMetadataConcurrency, func(object transferstore.Object, missing bool) error {
 		calls++
 		return stop
 	})
 	if !errors.Is(err, stop) || calls != 1 {
 		t.Fatalf("consumer error lost: calls=%d err=%v", calls, err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for active.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	// The client workers have exited. The server handlers may still be
+	// processing the disconnect, so wait for their last exit notification.
+	for active.Load() != 0 {
+		<-idle
 	}
 	if active.Load() != 0 || startedCount.Load() > inventoryMetadataConcurrency+1 {
 		t.Fatalf("HEADs survived cancellation or read beyond the bounded workers: active=%d started=%d", active.Load(), startedCount.Load())

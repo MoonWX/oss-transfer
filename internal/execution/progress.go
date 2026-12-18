@@ -113,6 +113,9 @@ func (o *objectProgress) Sent(n int64) {
 // readFromSource counts n bytes read from the source.
 func (o *objectProgress) readFromSource(n int64) {
 	o.read.Add(n)
+	if n > 0 && o.slot != nil && o.slot.engine != nil {
+		o.slot.engine.sourceBytes.Add(n)
+	}
 	if !o.targetCounted {
 		o.Sent(n)
 	}

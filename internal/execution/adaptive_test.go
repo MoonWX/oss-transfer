@@ -57,6 +57,50 @@ func TestAdaptiveUploadMemoryBackpressure(t *testing.T) {
 	}
 }
 
+func TestAdaptiveBufferedSourceProgressAndDrain(t *testing.T) {
+	// Reproduce a throttled bucket transfer without sleeping or making
+	// network requests. Most objects are waiting for memory while the
+	// other uploads are reading their first parts.
+	e := &Engine{
+		opts:   Options{MaxConcurrentJobs: 32, WorkersPerJob: 4, AdaptiveConcurrency: true},
+		active: map[string]*activeAttempt{"upload": {}}, adaptiveDone: make(chan struct{}),
+	}
+	e.resetAdmissionLocked()
+	e.activeObjects.Store(64)
+	e.bufferWaiters.Store(48)
+	o := &objectProgress{slot: &objectSlot{engine: e}, targetCounted: true, rate: func(n int64) { e.transferBytes.Add(n) }}
+	now := time.Unix(10, 0)
+	var frame admissionFrame
+	tick := func() TransferStatus {
+		now = now.Add(time.Second)
+		frame = e.sampleAdmission(now, frame, nil)
+		return e.Transfers()
+	}
+	tick()
+	for range 48 {
+		o.readFromSource(4 << 20)
+		s := tick()
+		if s.Limit != 64 || s.Sample.SourceBytesPerSecond != 4<<20 || s.Sample.TransferBytesPerSecond != 0 {
+			t.Fatal("mistook part buffering for stalled writes", s)
+		}
+	}
+	// Stalled reads and writes may still trigger a reduction.
+	tick()
+	if s := tick(); s.Limit != 48 || s.Sample.Reason != "BUFFER_PRESSURE" {
+		t.Fatal("no backpressure", s)
+	}
+	for range 30 {
+		if s := tick(); s.Limit != 48 || s.Sample.Reason != "DRAINING" {
+			t.Fatal("cut again before the first reduction took effect", s)
+		}
+	}
+	e.activeObjects.Store(48)
+	tick()
+	if s := tick(); s.Limit != 36 || s.Sample.Reason != "BUFFER_PRESSURE" {
+		t.Fatal("did not resume sampling", s)
+	}
+}
+
 func TestAdaptiveSustainedSlowdownAtCeiling(t *testing.T) {
 	for _, tc := range []struct {
 		rate int64

@@ -741,7 +741,7 @@ In adaptive mode, all transfers on the node share a variable limit on simultaneo
 
 The Agent samples transfer speed, local disk throughput and the number of objects waiting for finalization every second. When Linux block device counters are available, they include other processes using that device. Without device counters, the Agent estimates throughput from successfully finalized transfers involving local files. Transfers between buckets ignore unrelated disk traffic. The Agent reverses increases that bring little improvement. It reduces concurrency when the finalization queue persists or when many objects wait for upload buffers and throughput falls sharply.
 
-Use `oss-transfer-cli --json node list` to inspect `executionStatus.adaptiveSample`. The `diskSource` field reports `block` for device counters, `localPayload` for the file size estimate or `none` when disk data is unused. The `waitingUploadBuffers` field counts objects waiting for upload buffers.
+Use `oss-transfer-cli --json node list` to inspect `executionStatus.adaptiveSample`. The `diskSource` field reports `block` for device counters, `localPayload` for the file size estimate or `none` when disk data is unused. The `waitingUploadBuffers` field counts objects waiting for upload buffers. Large transfers may need to fill a part buffer before uploading it. While `sourceBytesPerSecond` shows ongoing reads, a pause in outbound traffic alone does not trigger a reduction.
 
 Select **Manual** to restore fixed concurrency. Changing modes does not interrupt active transfers or finalizations and does not change scan, finalization, bandwidth or request limits. The Agent saves the mode and configured limits and resumes sampling after a restart. Upgrade older Agents before changing the mode.
 

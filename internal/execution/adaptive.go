@@ -25,6 +25,7 @@ type TransferStatus struct {
 // AdaptiveSample is the last interval, not a lifetime average. DiskSource
 // distinguishes an actual device counter from a local payload estimate.
 type AdaptiveSample struct {
+	SourceBytesPerSecond   int64   `json:"sourceBytesPerSecond"`
 	TransferBytesPerSecond int64   `json:"transferBytesPerSecond"`
 	DiskBytesPerSecond     int64   `json:"diskBytesPerSecond"`
 	DiskSource             string  `json:"diskSource"`
@@ -100,6 +101,7 @@ type transferPolicy struct {
 	beforeSlowdown float64
 }
 type rateWindow struct {
+	reading              bool
 	buffered             int
 	n                    int
 	transfer, disk, busy float64
@@ -146,6 +148,7 @@ func (p *transferPolicy) step(limit, ceiling int, s AdaptiveSample, waiting int,
 		return limit, "NO_DEMAND"
 	}
 	p.window.n++
+	p.window.reading = p.window.reading || s.SourceBytesPerSecond > 0
 	if bufferPressure {
 		p.window.buffered++
 	}
@@ -165,13 +168,18 @@ func (p *transferPolicy) step(limit, ceiling int, s AdaptiveSample, waiting int,
 	// while its next upload part waits for memory. More open streams
 	// cannot increase throughput if most are waiting for that budget.
 	bufferBound := w.buffered == w.n
-	if bufferBound && (w.transfer == 0 || last.transfer > 0 && w.transfer < last.transfer*.75) {
+	// A large part may spend several windows filling its upload buffer,
+	// particularly with a source bandwidth limit. Zero outbound traffic
+	// during that time is not a stalled upload. Do not count these bytes
+	// as throughput or use them to justify an increase.
+	filling := w.transfer == 0 && w.reading
+	if bufferBound && !filling && (w.transfer == 0 || w.transfer < last.transfer*.75) {
 		*p = transferPolicy{hold: pressureHold}
 		return max(1, limit-max(1, limit/4)), "BUFFER_PRESSURE"
 	}
 	// A busy device alone is not evidence of overload. Cut back when
 	// throughput also degrades, or the device is stuck without progress.
-	if s.DiskSource == "block" && busy >= 80 &&
+	if !filling && s.DiskSource == "block" && busy >= 80 &&
 		(w.transfer == 0 || last.disk > 0 && w.disk < last.disk*.8 && w.transfer < last.transfer*.85) {
 		*p = transferPolicy{hold: pressureHold}
 		return max(1, limit-max(1, limit/4)), "DISK_PRESSURE"
@@ -185,6 +193,10 @@ func (p *transferPolicy) step(limit, ceiling int, s AdaptiveSample, waiting int,
 			*p = transferPolicy{hold: plateauHold}
 			return min(limit, probe.limit), "PLATEAU"
 		}
+	}
+	if filling {
+		p.beforeSlowdown = 0
+		return limit, "READING"
 	}
 	if p.beforeSlowdown > 0 {
 		if w.transfer < p.beforeSlowdown*.65 {
@@ -227,10 +239,10 @@ func (p *transferPolicy) step(limit, ceiling int, s AdaptiveSample, waiting int,
 }
 
 type admissionFrame struct {
-	epoch           uint64
-	at              time.Time
-	transfer, local int64
-	disk            diskCounters
+	epoch                   uint64
+	at                      time.Time
+	source, transfer, local int64
+	disk                    diskCounters
 }
 
 func (e *Engine) monitorAdmission() {
@@ -280,7 +292,7 @@ func (e *Engine) sampleAdmission(now time.Time, prev admissionFrame, read func(m
 			return admissionFrame{}
 		}
 	}
-	frame := admissionFrame{epoch: a.epoch, at: now, transfer: e.transferBytes.Load(), local: e.localBytes.Load()}
+	frame := admissionFrame{epoch: a.epoch, at: now, source: e.sourceBytes.Load(), transfer: e.transferBytes.Load(), local: e.localBytes.Load()}
 	e.mu.Unlock()
 	if len(roots) > 0 {
 		frame.disk = read(roots)
@@ -291,12 +303,16 @@ func (e *Engine) sampleAdmission(now time.Time, prev admissionFrame, read func(m
 		return admissionFrame{}
 	}
 	elapsed := now.Sub(prev.at)
-	if prev.epoch != frame.epoch || elapsed <= 0 || elapsed > 3*time.Second || frame.transfer < prev.transfer || frame.local < prev.local {
+	if prev.epoch != frame.epoch || elapsed <= 0 || elapsed > 3*time.Second || frame.source < prev.source || frame.transfer < prev.transfer || frame.local < prev.local {
 		a.policy = transferPolicy{}
 		return frame
 	}
 	seconds := elapsed.Seconds()
-	s := AdaptiveSample{TransferBytesPerSecond: int64(float64(frame.transfer-prev.transfer) / seconds), DiskSource: "none"}
+	s := AdaptiveSample{
+		SourceBytesPerSecond:   int64(float64(frame.source-prev.source) / seconds),
+		TransferBytesPerSecond: int64(float64(frame.transfer-prev.transfer) / seconds),
+		DiskSource:             "none",
+	}
 	s.WaitingUploadBuffers = max(0, int(e.bufferWaiters.Load()))
 	if a.local {
 		if bytes, busy, ok := frame.disk.delta(prev.disk, elapsed); ok {
@@ -309,7 +325,16 @@ func (e *Engine) sampleAdmission(now time.Time, prev admissionFrame, read func(m
 		}
 	}
 	limit := int(e.objectSlots.Load())
-	next, reason := a.policy.step(limit, e.opts.MaxConcurrentJobs*e.opts.WorkersPerJob, s, e.finalize.pending.Len(), e.transferQueue.Len() > 0 && int(e.activeObjects.Load()) >= limit)
+	active := int(e.activeObjects.Load())
+	if active > limit {
+		// Prior transfers keep their permits. Do not repeatedly cut the
+		// limit based on the same set of still-running objects.
+		a.policy = transferPolicy{hold: a.policy.hold}
+		s.Reason = "DRAINING"
+		a.sample = s
+		return frame
+	}
+	next, reason := a.policy.step(limit, e.opts.MaxConcurrentJobs*e.opts.WorkersPerJob, s, e.finalize.pending.Len(), e.transferQueue.Len() > 0 && active == limit)
 	s.Reason = reason
 	a.sample = s
 	if next != limit {

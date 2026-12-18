@@ -41,6 +41,7 @@ type Engine struct {
 	finalize                  finalizationQueue
 	transferQueue             list.List
 	adaptive                  adaptiveState
+	sourceBytes               atomic.Int64
 	transferBytes, localBytes atomic.Int64
 	bufferWaiters             atomic.Int64
 	adaptiveDone              chan struct{}

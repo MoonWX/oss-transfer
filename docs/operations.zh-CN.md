@@ -739,7 +739,7 @@ sudo systemctl start oss-transfer-master
 
 Agent 每秒采样传输速度、本地磁盘吞吐量和等待确认的对象数。Linux 上能读取对应块设备统计时，磁盘吞吐量包含同一设备上其他进程的读写。没有可用的设备计数器时，Agent 按涉及本地文件的已确认传输量估算吞吐量。桶间传输不受本机无关磁盘负载影响。增加并发后若提速不明显，Agent 会回退。确认持续积压，或大量对象等待上传缓冲区且速度明显下降时，Agent 会降低并发。
 
-用 `oss-transfer-cli --json node list` 查看 `executionStatus.adaptiveSample`。`diskSource` 标记磁盘数据来源，`block` 表示块设备，`localPayload` 表示按文件大小估算，`none` 表示未使用磁盘数据。`waitingUploadBuffers` 是等待上传缓冲区的对象数。
+用 `oss-transfer-cli --json node list` 查看 `executionStatus.adaptiveSample`。`diskSource` 标记磁盘数据来源，`block` 表示块设备，`localPayload` 表示按文件大小估算，`none` 表示未使用磁盘数据。`waitingUploadBuffers` 是等待上传缓冲区的对象数。大文件上传前可能需要先填充分片缓冲区。若 `sourceBytesPerSecond` 显示源端仍在读取，Agent 不会仅因目标端暂时没有写入而降低并发。
 
 切换到 **手动** 可恢复固定并发。变更不打断正在传输或确认的对象，也不改变扫描、确认、带宽和请求速率设置。模式和并发上限会保存，重启后重新采样。旧版 Agent 需要先升级才能切换模式。
 

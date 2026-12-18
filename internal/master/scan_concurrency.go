@@ -12,6 +12,7 @@ import (
 // A node's scan concurrency is how many scans its Agent runs at once
 // (PUT /api/master/nodes/{address}, maxConcurrentScans).
 const (
+	adaptiveUnsupportedMessage        = "Update the Agent before enabling adaptive transfer concurrency"
 	finalizationRangeMessage          = "Finalization concurrency must be 0 (automatic) or 1–128"
 	finalizationUnsupportedMessage    = "Update the Agent before setting finalization concurrency"
 	scanConcurrencyRangeMessage       = "Scan concurrency must be 1–16"
@@ -21,6 +22,7 @@ const (
 // settingCapabilities is what a node's Agent advertises of the node settings
 // it takes. An Agent that predates a protocol advertises nothing for it.
 type settingCapabilities struct {
+	AdaptiveConcurrencyProtocol     int `json:"adaptiveConcurrencyProtocol"`
 	FinalizationConcurrencyProtocol int `json:"finalizationConcurrencyProtocol"`
 	ScanConcurrencyProtocol         int `json:"scanConcurrencyProtocol"`
 	ObjectConcurrencyProtocol       int `json:"objectConcurrencyProtocol"`

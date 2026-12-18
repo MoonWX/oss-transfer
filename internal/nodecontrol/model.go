@@ -124,9 +124,11 @@ type persisted struct {
 	// start, so its scan concurrency is the default again.
 	ScanConcurrency         *int `json:"scanConcurrency,omitempty"`
 	FinalizationConcurrency int  `json:"finalizationConcurrency,omitempty"`
+	AdaptiveConcurrency     bool `json:"adaptiveConcurrency,omitempty"`
 }
 
 type Config struct {
+	AdaptiveConcurrency        bool     `json:"adaptiveConcurrency"`
 	MaxConcurrentFinalizations int      `json:"maxConcurrentFinalizations"`
 	AdvertisedLocalRoots       []string `json:"advertisedLocalRoots"`
 	ConcurrencyConfig
@@ -142,6 +144,8 @@ type ConcurrencyConfig struct {
 
 // ConfigChange preserves settings omitted by older clients and rename-only edits.
 type ConfigChange struct {
+	// Missing on older clients and on edits to unrelated fields.
+	AdaptiveConcurrency *bool `json:"adaptiveConcurrency,omitempty"`
 	// Zero restores automatic capacity. Omission keeps the saved value.
 	MaxConcurrentFinalizations *int      `json:"maxConcurrentFinalizations,omitempty"`
 	AdvertisedLocalRoots       *[]string `json:"advertisedLocalRoots,omitempty"`

@@ -110,6 +110,10 @@ export type Worker = NodeDisplay & {
     activeChildren: number;
     maxConcurrentChildren: number;
     objectsPerChild?: number;
+    adaptiveConcurrencyProtocol?: number;
+    adaptiveConcurrency?: boolean;
+    activeTransfers?: number;
+    transferLimit?: number;
     unfinishedChildren: number;
     maxUnfinishedChildren: number;
     /** Set by Agents whose scan concurrency can be changed. */

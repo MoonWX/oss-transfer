@@ -214,6 +214,7 @@ export type NodeChange = {
   objectsPerChild?: number;
   maxConcurrentScans?: number;
   maxConcurrentFinalizations?: number;
+  adaptiveConcurrency?: boolean;
 };
 export type AgentDownloadSource =
   | { kind: "master" }

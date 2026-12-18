@@ -457,6 +457,9 @@ const ScanConcurrencyProtocol = 1
 // FinalizationConcurrencyProtocol guards the new node_config_set field.
 const FinalizationConcurrencyProtocol = 1
 
+// Older Agents reject an unknown field in node_config_set.
+const AdaptiveConcurrencyProtocol = 1
+
 // ObjectConcurrencyProtocol is advertised by Agents that accept child
 // concurrency × objects per child up to 16384. Older Agents refuse a product
 // above 1024, so the Master checks this before sending one.
@@ -470,6 +473,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 		"scanProtocol": discovery.ScanProtocol}
 	capabilities["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
 	capabilities["finalizationConcurrencyProtocol"] = FinalizationConcurrencyProtocol
+	capabilities["adaptiveConcurrencyProtocol"] = AdaptiveConcurrencyProtocol
 	capabilities["objectConcurrencyProtocol"] = ObjectConcurrencyProtocol
 	if s.maxObjects > 0 {
 		// Above 1024, objects at once within the node's open-file limit.

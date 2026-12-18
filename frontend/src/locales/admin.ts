@@ -1226,6 +1226,17 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     ja: "スキャン並列数",
   },
   子任务并发: { en: "Subtask concurrency", ja: "サブタスク並列数" },
+  传输并发: { en: "Transfer concurrency", ja: "転送並列数" },
+  自适应: { en: "Adaptive", ja: "自動調整" },
+  手动: { en: "Manual", ja: "手動" },
+  "传输并发 · 自适应": {
+    en: "Transfers · Adaptive",
+    ja: "転送並列数 · 自動調整",
+  },
+  "最多 {count} 个对象": {
+    en: "Up to {count} objects",
+    ja: "最大 {count} オブジェクト",
+  },
   节点确认并发: {
     en: "Concurrent finalizations",
     ja: "ノードの確定並列数",

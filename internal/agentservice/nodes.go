@@ -110,6 +110,14 @@ func (s *Service) nodeCommand(ctx context.Context, command agenttransport.Comman
 		scans, maxScans := s.Scanner.Concurrency()
 		execution := map[string]any{"activeScans": scans, "maxConcurrentScans": maxScans, "activeChildren": children, "maxConcurrentChildren": maxChildren, "unfinishedChildren": unfinished, "maxUnfinishedChildren": maxUnfinished}
 		execution["objectsPerChild"] = s.Engine.ObjectConcurrency()
+		transfers := s.Engine.Transfers()
+		execution["adaptiveConcurrencyProtocol"] = AdaptiveConcurrencyProtocol
+		execution["adaptiveConcurrency"] = transfers.Adaptive
+		execution["activeTransfers"] = transfers.Active
+		execution["transferLimit"] = transfers.Limit
+		if transfers.Adaptive {
+			execution["adaptiveSample"] = transfers.Sample
+		}
 		status := s.Engine.Finalizations()
 		execution["finalizationConcurrencyProtocol"] = FinalizationConcurrencyProtocol
 		execution["finalizationConcurrency"] = status.Configured
@@ -148,8 +156,14 @@ func (s *Service) nodeCommand(ctx context.Context, command agenttransport.Comman
 		if err != nil {
 			return respond(nil, err)
 		}
-		if request.MaxConcurrentChildren != nil || request.ObjectsPerChild != nil {
-			if err := s.Engine.SetConcurrencyLimits(config.MaxConcurrentChildren, config.ObjectsPerChild, request.MaxConcurrentFinalizations); err != nil {
+		if request.MaxConcurrentChildren != nil || request.ObjectsPerChild != nil || request.AdaptiveConcurrency != nil {
+			children, objects := config.MaxConcurrentChildren, config.ObjectsPerChild
+			if request.MaxConcurrentChildren == nil && request.ObjectsPerChild == nil {
+				// A mode-only edit retains a reduced open-file budget.
+				_, children = s.Engine.Concurrency()
+				objects = s.Engine.ObjectConcurrency()
+			}
+			if err := s.Engine.SetConcurrencyPolicy(children, objects, request.MaxConcurrentFinalizations, request.AdaptiveConcurrency); err != nil {
 				return respond(nil, err)
 			}
 			s.signal()

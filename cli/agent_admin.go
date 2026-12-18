@@ -46,12 +46,12 @@ func agentShow(client *ApiClient, args []string) (map[string]interface{}, error)
 }
 
 func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, error) {
-	o, err := parseCommandOptions(args, []string{"label", "local-root", "child-concurrency", "object-concurrency", "scan-concurrency", "finalize-concurrency"}, []string{"clear-local-roots"})
+	o, err := parseCommandOptions(args, []string{"label", "local-root", "child-concurrency", "object-concurrency", "scan-concurrency", "finalize-concurrency", "concurrency-mode"}, []string{"clear-local-roots"})
 	if err != nil {
 		return nil, err
 	}
-	if len(o.Positionals) != 1 || len(o.Values["label"]) > 1 || !o.Has("label") && !o.Has("local-root") && !o.Has("clear-local-roots") && !o.Has("child-concurrency") && !o.Has("object-concurrency") && !o.Has("scan-concurrency") && !o.Has("finalize-concurrency") {
-		return nil, cliErrorf("用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--finalize-concurrency 数量|auto] [--local-root 目录 ... | --clear-local-roots]")
+	if len(o.Positionals) != 1 || len(o.Values["label"]) > 1 || !o.Has("label") && !o.Has("local-root") && !o.Has("clear-local-roots") && !o.Has("child-concurrency") && !o.Has("object-concurrency") && !o.Has("scan-concurrency") && !o.Has("finalize-concurrency") && !o.Has("concurrency-mode") {
+		return nil, cliErrorf("用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--finalize-concurrency 数量|auto] [--concurrency-mode adaptive|manual] [--local-root 目录 ... | --clear-local-roots]")
 	}
 	if err := adminNodeAddress(o.Positionals[0]); err != nil {
 		return nil, err
@@ -94,6 +94,13 @@ func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, erro
 		}
 		body[field.key] = value
 	}
+	if o.Has("concurrency-mode") {
+		mode := o.Value("concurrency-mode")
+		if len(o.Values["concurrency-mode"]) != 1 || mode != "adaptive" && mode != "manual" {
+			return nil, cliErrorf("--concurrency-mode 必须是 adaptive 或 manual")
+		}
+		body["adaptiveConcurrency"] = mode == "adaptive"
+	}
 	if o.Has("finalize-concurrency") {
 		raw := o.Value("finalize-concurrency")
 		value, err := strconv.Atoi(raw)
@@ -109,6 +116,9 @@ func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, erro
 	if err == nil {
 		setCLISummary(result, nodeUpdatedSummary(client, o.Positionals[0], body))
 	} else if masterRejectedConcurrency(body, err) {
+		if _, ok := body["adaptiveConcurrency"]; ok {
+			return result, cliErrorf("请升级 Master 后再切换传输并发模式。")
+		}
 		if _, ok := body["maxConcurrentFinalizations"]; ok {
 			return result, cliErrorf("请升级 Master 后再设置确认并发。")
 		}
@@ -127,7 +137,8 @@ func masterRejectedConcurrency(body map[string]interface{}, err error) bool {
 	var problem *apiHTTPError
 	_, scans := body["maxConcurrentScans"]
 	_, confirmations := body["maxConcurrentFinalizations"]
-	if !scans && !confirmations || !errors.As(err, &problem) || problem.Status != http.StatusBadRequest {
+	_, adaptive := body["adaptiveConcurrency"]
+	if !scans && !confirmations && !adaptive || !errors.As(err, &problem) || problem.Status != http.StatusBadRequest {
 		return false
 	}
 	if encoded, encodeErr := json.Marshal(body); encodeErr != nil || len(encoded) > 16*1024 {
@@ -143,13 +154,19 @@ func masterRejectedConcurrency(body map[string]interface{}, err error) bool {
 // nodeUpdatedSummary confirms the fields a node update changed.
 func nodeUpdatedSummary(client *ApiClient, node string, body map[string]interface{}) string {
 	changes := []string{}
-	for _, field := range []struct{ key, label string }{{"address", "节点标识"}, {"label", "名称"}, {"maxConcurrentChildren", "子任务并发"}, {"objectsPerChild", "每个子任务的对象并发"}, {"maxConcurrentScans", "扫描并发"}, {"maxConcurrentFinalizations", "节点确认并发"}, {"advertisedLocalRoots", "登记目录"}} {
+	for _, field := range []struct{ key, label string }{{"address", "节点标识"}, {"label", "名称"}, {"adaptiveConcurrency", "传输并发"}, {"maxConcurrentChildren", "子任务并发"}, {"objectsPerChild", "每个子任务的对象并发"}, {"maxConcurrentScans", "扫描并发"}, {"maxConcurrentFinalizations", "节点确认并发"}, {"advertisedLocalRoots", "登记目录"}} {
 		value, ok := body[field.key]
 		if !ok || field.key == "address" && value == node {
 			continue
 		}
 		text := fmt.Sprint(value)
 		switch v := value.(type) {
+		case bool:
+			if v {
+				text = client.text("自适应")
+			} else {
+				text = client.text("手动")
+			}
 		case int:
 			if field.key == "maxConcurrentFinalizations" && v == 0 {
 				text = client.text("自动")

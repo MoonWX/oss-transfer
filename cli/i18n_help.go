@@ -695,6 +695,7 @@ Usage: oss-transfer-cli node <subcommand> [arguments]
   update <node> [--address new-address] [--label name]
   update <node> --child-concurrency 32 --object-concurrency 4
   update <node> --scan-concurrency 4
+  update <node> --concurrency-mode adaptive  Adaptive mode, or manual for fixed limits
   update <node> --finalize-concurrency 12   1–128 concurrent finalizations, or auto
   remove <node> --yes              Remove the registration
 
@@ -723,6 +724,7 @@ Use --json for queue/raw rate data; use limit list for limits.
   update <ノード> [--address 新アドレス] [--label 名前]
   update <ノード> --child-concurrency 32 --object-concurrency 4
   update <ノード> --scan-concurrency 4
+  update <ノード> --concurrency-mode adaptive  自動調整、manual で手動に切り替え
   update <ノード> --finalize-concurrency 12   確定並列数 1–128、auto で自動設定
   remove <ノード> --yes            登録を解除
 
@@ -752,6 +754,7 @@ Usage: oss-transfer-cli agent <subcommand> [arguments]
   update <node> --clear-local-roots
   update <node> --child-concurrency 32 --object-concurrency 4
   update <node> --scan-concurrency 4
+  update <node> --concurrency-mode adaptive  Adaptive mode, or manual for fixed limits
   update <node> --finalize-concurrency 12   1–128 concurrent finalizations, or auto
   remove <node> --yes              Revoke registration
 
@@ -778,6 +781,7 @@ Removing a node makes the task reports (per-object results) and object compariso
   update <ノード> --clear-local-roots
   update <ノード> --child-concurrency 32 --object-concurrency 4
   update <ノード> --scan-concurrency 4
+  update <ノード> --concurrency-mode adaptive  自動調整、manual で手動に切り替え
   update <ノード> --finalize-concurrency 12   確定並列数 1–128、auto で自動設定
   remove <ノード> --yes            登録を解除
 

@@ -223,6 +223,9 @@ type Options struct {
 	ParentContext     func(int64, uint64) (context.Context, error)
 	MaxConcurrentJobs int
 	WorkersPerJob     int
+	// When enabled, a shared admission limit may be smaller than the
+	// product above. Neither configured limit is changed by the controller.
+	AdaptiveConcurrency bool
 	// Zero selects automatic finalization concurrency. A zero open object
 	// budget means the host has no separate file-descriptor constraint.
 	FinalizationConcurrency int

@@ -129,7 +129,10 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 			return err
 		}
 		if !found {
-			c.data = persisted{Overrides: map[string]float64{}, Effective: map[string]float64{}, Last: map[string]Adjustment{}, Incidents: map[string]string{}, Roots: []string{}}
+			// Only a new node opts in by default. A settings record from
+			// an older Agent, even one with no explicit concurrency, keeps
+			// fixed admission. Never reinterpret an omitted field on load.
+			c.data = persisted{AdaptiveConcurrency: true, Overrides: map[string]float64{}, Effective: map[string]float64{}, Last: map[string]Adjustment{}, Incidents: map[string]string{}, Roots: []string{}}
 		}
 		if c.data.Overrides == nil || c.data.Effective == nil || c.data.Last == nil || c.data.Incidents == nil {
 			return errors.New("invalid saved node configuration")

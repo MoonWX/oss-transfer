@@ -1,4 +1,5 @@
 import { radii } from "../theme";
+import { alpha } from "@mui/material/styles";
 import { t, useI18n, formatDate } from "../lib/i18n";
 import { useState } from "react";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
@@ -27,6 +28,8 @@ import {
   TableHead,
   TableRow,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
   useMediaQuery,
   useTheme,
@@ -77,6 +80,93 @@ import {
 } from "../lib/nodeRegistry";
 import SelectField from "../components/SelectField";
 import { knownRuntimeMessage } from "../lib/runtimeMessages";
+
+function TransferConcurrencyMode({
+  adaptive,
+  childrenLimit,
+  objectsLimit,
+  disabled,
+  onChange,
+}: {
+  adaptive: boolean;
+  childrenLimit: number;
+  objectsLimit: number;
+  disabled: boolean;
+  onChange: (adaptive: boolean) => void;
+}) {
+  const valid =
+    Number.isInteger(childrenLimit) &&
+    childrenLimit >= 1 &&
+    childrenLimit <= 256 &&
+    Number.isInteger(objectsLimit) &&
+    objectsLimit >= 1 &&
+    objectsLimit <= 64;
+  return (
+    <Stack
+      direction={{ xs: "column", sm: "row" }}
+      alignItems={{ xs: "stretch", sm: "center" }}
+      justifyContent="space-between"
+      gap={1}
+    >
+      <Stack
+        direction="row"
+        alignItems="baseline"
+        justifyContent={{ xs: "space-between", sm: "flex-start" }}
+        useFlexGap
+        flexWrap="wrap"
+        columnGap={1.25}
+      >
+        <Typography variant="subtitle2">{t("传输并发")}</Typography>
+        {valid && (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ visibility: adaptive ? "visible" : "hidden" }}
+          >
+            {t("最多 {count} 个对象", {
+              count: formatNumber(childrenLimit * objectsLimit),
+            })}
+          </Typography>
+        )}
+      </Stack>
+      <ToggleButtonGroup
+        aria-label={t("传输并发")}
+        value={adaptive ? "adaptive" : "manual"}
+        disabled={disabled}
+        color="primary"
+        exclusive
+        size="small"
+        onChange={(_, mode: string | null) => {
+          if (mode !== null) onChange(mode === "adaptive");
+        }}
+        sx={{
+          bgcolor: "action.hover",
+          p: 0.375,
+          flexShrink: 0,
+          "& .MuiToggleButtonGroup-grouped": {
+            border: 0,
+            borderRadius: radii.pill,
+            flex: { xs: 1, sm: "none" },
+            m: 0,
+            px: 2,
+            py: 0.5,
+            color: "text.secondary",
+            textTransform: "none",
+            "&.Mui-selected": {
+              color: "primary.main",
+              fontWeight: 600,
+              bgcolor: (theme) => alpha(theme.palette.primary.main, 0.13),
+            },
+          },
+        }}
+      >
+        <ToggleButton value="manual">{t("手动")}</ToggleButton>
+        <ToggleButton value="adaptive">{t("自适应")}</ToggleButton>
+      </ToggleButtonGroup>
+    </Stack>
+  );
+}
+
 /** One node's answer to a rate change, as the Master returns it. */
 type RateResult = NodeDisplay & {
   workerIp: string;
@@ -134,6 +224,8 @@ export default function NodesPage() {
     initialChildren?: number;
     initialObjects?: number;
     concurrencyEditable: boolean;
+    adaptive: boolean;
+    initialAdaptive?: boolean;
     scans: string;
     initialScans?: number;
     /** The node's Agent accepts a scan concurrency. */
@@ -211,6 +303,12 @@ export default function NodesPage() {
       initialChildren: execution?.maxConcurrentChildren,
       initialObjects: execution?.objectsPerChild,
       concurrencyEditable,
+      adaptive: execution?.adaptiveConcurrency === true,
+      initialAdaptive:
+        concurrencyEditable &&
+        (execution?.adaptiveConcurrencyProtocol ?? 0) >= 1
+          ? execution?.adaptiveConcurrency
+          : undefined,
       scans: String(execution?.maxConcurrentScans ?? ""),
       initialScans: execution?.maxConcurrentScans,
       scansEditable:
@@ -286,6 +384,10 @@ export default function NodesPage() {
           ? { maxConcurrentChildren: children, objectsPerChild: objects }
           : {}),
         // Sent only when changed, and only to Agents that accept it.
+        ...(typeof nodeEdit.initialAdaptive === "boolean" &&
+        nodeEdit.adaptive !== nodeEdit.initialAdaptive
+          ? { adaptiveConcurrency: nodeEdit.adaptive }
+          : {}),
         ...(nodeEdit.scansEditable && scans !== nodeEdit.initialScans
           ? { maxConcurrentScans: scans }
           : {}),
@@ -558,6 +660,17 @@ export default function NodesPage() {
                       size: execution.activeChildren,
                       capacity: execution.maxConcurrentChildren,
                     },
+                    ...(execution.adaptiveConcurrency &&
+                    (execution.adaptiveConcurrencyProtocol ?? 0) >= 1
+                      ? [
+                          {
+                            key: "adaptive",
+                            label: t("传输并发 · 自适应"),
+                            size: execution.activeTransfers,
+                            capacity: execution.transferLimit,
+                          },
+                        ]
+                      : []),
                     {
                       key: "unfinished",
                       label: t("未完成子任务"),
@@ -785,7 +898,10 @@ export default function NodesPage() {
                                       variant="determinate"
                                       value={percentage}
                                       color={
-                                        percentage > 85 ? "warning" : "primary"
+                                        queue.key !== "adaptive" &&
+                                        percentage > 85
+                                          ? "warning"
+                                          : "primary"
                                       }
                                       sx={{
                                         height: 5,
@@ -799,7 +915,7 @@ export default function NodesPage() {
                                             })
                                       }
                                     />
-                                    {/* Only a lowered scan concurrency leaves more scans running than it allows. */}
+                                    {/* In-flight work drains naturally after a reduction. */}
                                     {queue.key === "scans" &&
                                       size > capacity && (
                                         <Typography
@@ -1032,6 +1148,17 @@ export default function NodesPage() {
             {nodeEdit?.agent &&
               (nodeEdit.concurrencyEditable ? (
                 <Stack spacing={1.5}>
+                  {typeof nodeEdit.initialAdaptive === "boolean" && (
+                    <TransferConcurrencyMode
+                      adaptive={nodeEdit.adaptive}
+                      childrenLimit={Number(nodeEdit.children)}
+                      objectsLimit={Number(nodeEdit.objects)}
+                      disabled={nodeSaving}
+                      onChange={(adaptive) =>
+                        setNodeEdit((v) => v && { ...v, adaptive })
+                      }
+                    />
+                  )}
                   <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
                     <TextField
                       label={t("子任务并发")}

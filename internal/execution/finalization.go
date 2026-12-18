@@ -26,8 +26,6 @@ type FinalizationStatus struct {
 type finalizationQueue struct {
 	active  int
 	pending list.List
-	// openChanged is allocated only when the open-file budget is exhausted.
-	openChanged chan struct{}
 }
 
 type objectSlot struct {
@@ -130,10 +128,10 @@ func (s *objectSlot) release() {
 	if s.confirming {
 		e.finalize.active--
 		e.dispatchFinalizationsLocked()
+		e.dispatchTransfersLocked()
 	} else {
 		e.releaseTransferLocked(s.attempt)
 	}
-	e.notifyOpenLocked()
 	e.mu.Unlock()
 }
 
@@ -144,10 +142,4 @@ func (s *objectSlot) release() {
 func (e *Engine) openCapacityLocked() bool {
 	limit := e.opts.OpenObjectBudget
 	return limit == 0 || int(e.activeObjects.Load())+e.finalize.active < max(limit, e.opts.MaxConcurrentJobs*e.opts.WorkersPerJob)
-}
-func (e *Engine) notifyOpenLocked() {
-	if e.finalize.openChanged != nil && e.openCapacityLocked() {
-		close(e.finalize.openChanged)
-		e.finalize.openChanged = nil
-	}
 }

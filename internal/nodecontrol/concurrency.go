@@ -70,6 +70,9 @@ func (c *Controller) UpdateConfig(ctx context.Context, change ConfigChange) (Con
 		return Config{}, err
 	}
 	next := clone(c.data)
+	if change.AdaptiveConcurrency != nil {
+		next.AdaptiveConcurrency = *change.AdaptiveConcurrency
+	}
 	if change.AdvertisedLocalRoots != nil {
 		roots, err := validatedRoots(*change.AdvertisedLocalRoots)
 		if err != nil {
@@ -122,5 +125,5 @@ func (c *Controller) config() Config {
 	if c.data.ScanConcurrency != nil {
 		scans = *c.data.ScanConcurrency
 	}
-	return Config{AdvertisedLocalRoots: append([]string{}, c.data.Roots...), ConcurrencyConfig: value, MaxConcurrentScans: scans, MaxConcurrentFinalizations: c.data.FinalizationConcurrency}
+	return Config{AdvertisedLocalRoots: append([]string{}, c.data.Roots...), ConcurrencyConfig: value, MaxConcurrentScans: scans, MaxConcurrentFinalizations: c.data.FinalizationConcurrency, AdaptiveConcurrency: c.data.AdaptiveConcurrency}
 }

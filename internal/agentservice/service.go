@@ -193,6 +193,7 @@ func New(store *state.Store, options Options) (*Service, error) {
 		options.Execution.MaxConcurrentJobs = effective.MaxConcurrentChildren
 		options.Execution.WorkersPerJob = effective.ObjectsPerChild
 	}
+	options.Execution.AdaptiveConcurrency = nodes.Config().AdaptiveConcurrency
 	if limit := nodes.Config().MaxConcurrentFinalizations; limit > 0 {
 		options.Execution.FinalizationConcurrency = limit
 	}

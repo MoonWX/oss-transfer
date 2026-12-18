@@ -255,6 +255,7 @@ async function scanFixture(
     active?: number;
     scans?: number;
     finalizations?: number;
+    adaptive?: boolean;
   } = {},
 ) {
   await mockApi(page);
@@ -263,6 +264,7 @@ async function scanFixture(
   );
   let scans = options.scans ?? 2;
   let finalizations = options.finalizations;
+  let adaptive = options.adaptive;
   const writes: Record<string, unknown>[] = [];
   await page.route("**/api/master/nodes**", async (route) => {
     if (route.request().method() === "PUT") {
@@ -272,6 +274,8 @@ async function scanFixture(
         scans = body.maxConcurrentScans;
       if (body.maxConcurrentFinalizations !== undefined)
         finalizations = body.maxConcurrentFinalizations;
+      if (body.adaptiveConcurrency !== undefined)
+        adaptive = body.adaptiveConcurrency;
     }
     await route.fulfill({
       json: {
@@ -308,6 +312,14 @@ async function scanFixture(
               ...(options.protocol === undefined
                 ? {}
                 : { scanConcurrencyProtocol: options.protocol }),
+              ...(adaptive === undefined
+                ? {}
+                : {
+                    adaptiveConcurrencyProtocol: 1,
+                    adaptiveConcurrency: adaptive,
+                    activeTransfers: 15,
+                    transferLimit: adaptive ? 16 : 128,
+                  }),
               ...(finalizations === undefined
                 ? {}
                 : {
@@ -324,6 +336,52 @@ async function scanFixture(
   return { writes };
 }
 
+test("adaptive concurrency shows the live limit and preserves manual settings", async ({
+  page,
+}) => {
+  const identity = { address: "storage-node", label: "Storage" };
+  const state = await scanFixture(page, {
+    protocol: 1,
+    finalizations: 9,
+    adaptive: false,
+  });
+  await page.goto("/nodes");
+  const edit = page.getByRole("button", { name: "编辑节点", exact: true });
+  const dialog = page.getByRole("dialog", { name: "编辑节点", exact: true });
+  const save = dialog.getByRole("button", { name: "保存节点", exact: true });
+  const adaptive = dialog.getByRole("button", { name: "自适应", exact: true });
+  const manual = dialog.getByRole("button", { name: "手动", exact: true });
+  const load = page.getByRole("progressbar", { name: "传输并发 · 自适应" });
+  await edit.click();
+  await expect(manual).toHaveAttribute("aria-pressed", "true");
+  await adaptive.click();
+  await adaptive.click();
+  await expect(adaptive).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByText("最多 128 个对象")).toBeVisible();
+  const objects = dialog.getByRole("spinbutton", {
+    name: "每个子任务的对象并发",
+  });
+  await objects.fill("8");
+  await expect(dialog.getByText("最多 256 个对象")).toBeVisible();
+  await objects.fill("4");
+  await save.click();
+  await expect(load).toBeVisible();
+  await expect(page.getByText("15 / 16", { exact: true })).toBeVisible();
+  expect(state.writes).toEqual([{ ...identity, adaptiveConcurrency: true }]);
+  await edit.click();
+  await expect(adaptive).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    dialog.getByRole("spinbutton", { name: "节点确认并发" }),
+  ).toHaveValue("9");
+  await expect(objects).toHaveValue("4");
+  await manual.click();
+  await expect(dialog.getByText("最多 128 个对象")).toBeHidden();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(load).toHaveCount(0);
+  expect(state.writes[1]).toEqual({ ...identity, adaptiveConcurrency: false });
+});
+
 test("node finalization concurrency keeps automatic mode separate from its effective limit", async ({
   page,
 }) => {
@@ -334,6 +392,7 @@ test("node finalization concurrency keeps automatic mode separate from its effec
   const limit = dialog.getByRole("spinbutton", { name: "节点确认并发" });
   const save = dialog.getByRole("button", { name: "保存节点", exact: true });
   await edit.click();
+  await expect(dialog.getByRole("group", { name: "传输并发" })).toHaveCount(0);
   await expect(limit).toHaveValue("");
   await expect(limit).toHaveAttribute("placeholder", "自动（64）");
   await expect(dialog.getByText(/确认名额已满/)).toBeVisible();

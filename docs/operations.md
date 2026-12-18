@@ -733,6 +733,18 @@ Changes apply immediately to running work and survive restarts. Reducing a limit
 
 When several tasks use one node at the same time, the node hands out subtask slots in turn: each freed slot goes first to a task not held back by its own limit that currently runs the fewest subtasks on that node, and on a tie to the task that has waited longest. Tasks running together therefore share the node's concurrency and bandwidth, and a task created later does not wait for earlier tasks to finish. On each node, the Master keeps a queue window per task of twice that node's subtask concurrency (64 to 512, or 64 on older nodes), and each node holds at most 16,384 unfinished subtasks (1,024 on execution nodes older than v4.1.50); when a node is full, further subtasks wait until room frees.
 
+### Adaptive transfer concurrency
+
+New nodes default to **Adaptive**. Upgrades preserve the saved mode. Nodes from older versions continue to use manual concurrency. Switch modes under **Agents → Edit node → Transfer concurrency**.
+
+In adaptive mode, all transfers on the node share a variable limit on simultaneous object transfers. The subtask limit and the per-subtask object limit still apply. Their product sets the ceiling. For example, limits of 32 subtasks and 8 objects per subtask allow at most 256 simultaneous object transfers. The node workload shows slots in use and the current limit.
+
+The Agent samples transfer speed, local disk throughput and the number of objects waiting for finalization every second. When Linux block device counters are available, they include other processes using that device. Without device counters, the Agent estimates throughput from successfully finalized transfers involving local files. Transfers between buckets ignore unrelated disk traffic. The Agent reverses increases that bring little improvement. It reduces concurrency when the finalization queue persists or when many objects wait for upload buffers and throughput falls sharply.
+
+Use `oss-transfer-cli --json node list` to inspect `executionStatus.adaptiveSample`. The `diskSource` field reports `block` for device counters, `localPayload` for the file size estimate or `none` when disk data is unused. The `waitingUploadBuffers` field counts objects waiting for upload buffers.
+
+Select **Manual** to restore fixed concurrency. Changing modes does not interrupt active transfers or finalizations and does not change scan, finalization, bandwidth or request limits. The Agent saves the mode and configured limits and resumes sampling after a restart. Upgrade older Agents before changing the mode.
+
 ### Finalization concurrency
 
 In **Execution nodes → Edit node**, set **Concurrent finalizations** for all tasks on that Agent. Leave the field blank to use twice the product of subtask concurrency and objects per subtask, with a minimum of 4 and a maximum of 64. A manual limit can range from 1 to 128. Lowering the limit lets active finalizations finish. The setting survives restarts. Upgrade older Agents before changing it.

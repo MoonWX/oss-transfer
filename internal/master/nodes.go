@@ -199,6 +199,7 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		Objects       *int      `json:"objectsPerChild"`
 		Scans         *int      `json:"maxConcurrentScans"`
 		Finalizations *int      `json:"maxConcurrentFinalizations"`
+		Adaptive      *bool     `json:"adaptiveConcurrency"`
 	}
 	if !readJSON(w, r, &change) {
 		return
@@ -228,7 +229,8 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, finalizationRangeMessage)
 		return
 	}
-	settingsChanged := change.Roots != nil || change.Children != nil || change.Objects != nil || change.Scans != nil || change.Finalizations != nil
+	concurrencyChanged := change.Children != nil || change.Objects != nil || change.Scans != nil || change.Finalizations != nil || change.Adaptive != nil
+	settingsChanged := change.Roots != nil || concurrencyChanged
 	// A change of one of child concurrency and objects per child keeps the
 	// node's saved value of the other: their product is what the node runs.
 	product, checkProduct := 0, change.Children != nil || change.Objects != nil
@@ -254,10 +256,14 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 	// One capabilities query serves every check: an older Agent rejects the
 	// whole change for one field it does not take, so such a change is
 	// refused here, before anything is sent to the node.
-	if change.Scans != nil || change.Finalizations != nil || checkProduct && product > legacyObjectConcurrencyLimit {
+	if change.Scans != nil || change.Finalizations != nil || change.Adaptive != nil || checkProduct && product > legacyObjectConcurrencyLimit {
 		caps, err := s.nodeSettingCapabilities(r.Context(), member)
 		if err != nil {
 			nodeHTTPError(w, err)
+			return
+		}
+		if change.Adaptive != nil && caps.AdaptiveConcurrencyProtocol < agentservice.AdaptiveConcurrencyProtocol {
+			fail(w, 409, adaptiveUnsupportedMessage)
 			return
 		}
 		if change.Finalizations != nil && caps.FinalizationConcurrencyProtocol < agentservice.FinalizationConcurrencyProtocol {
@@ -281,8 +287,8 @@ func (s *Server) updateAgentNode(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		var applied nodecontrol.Config
-		if err := s.agentCall(ctx, member.Session(), "node_config_set", true, nodecontrol.ConfigChange{AdvertisedLocalRoots: change.Roots, MaxConcurrentChildren: change.Children, ObjectsPerChild: change.Objects, MaxConcurrentScans: change.Scans, MaxConcurrentFinalizations: change.Finalizations}, &applied); err != nil {
-			if change.Children == nil && change.Objects == nil && change.Scans == nil && change.Finalizations == nil && genericNodeRejection(err) {
+		if err := s.agentCall(ctx, member.Session(), "node_config_set", true, nodecontrol.ConfigChange{AdvertisedLocalRoots: change.Roots, MaxConcurrentChildren: change.Children, ObjectsPerChild: change.Objects, MaxConcurrentScans: change.Scans, MaxConcurrentFinalizations: change.Finalizations, AdaptiveConcurrency: change.Adaptive}, &applied); err != nil {
+			if !concurrencyChanged && genericNodeRejection(err) {
 				// An Agent up to 4.1.46 names no setting, but only the
 				// recorded directories were sent.
 				err = &AgentError{Status: http.StatusBadRequest, Message: nodecontrol.ErrInvalidRoots.Error(), NodeID: member.ID}

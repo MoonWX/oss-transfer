@@ -19,6 +19,12 @@ func (e *Engine) SetConcurrency(children, objects int) error {
 // SetConcurrencyLimits applies one node edit atomically. An omitted
 // confirmation setting retains its current value, including automatic mode.
 func (e *Engine) SetConcurrencyLimits(children, objects int, confirmations *int) error {
+	return e.SetConcurrencyPolicy(children, objects, confirmations, nil)
+}
+
+// SetConcurrencyPolicy publishes the ceilings and mode in a single admission
+// transaction. Previously granted objects and confirmations keep their slots.
+func (e *Engine) SetConcurrencyPolicy(children, objects int, confirmations *int, adaptive *bool) error {
 	if children < 1 || children > 1024 || objects < 1 || objects > 128 {
 		return errors.New("invalid execution bounds")
 	}
@@ -30,13 +36,20 @@ func (e *Engine) SetConcurrencyLimits(children, objects int, confirmations *int)
 	if e.closed {
 		return ErrClosed
 	}
+	changed := e.opts.MaxConcurrentJobs != children || e.opts.WorkersPerJob != objects
 	e.opts.MaxConcurrentJobs, e.opts.WorkersPerJob = children, objects
 	if confirmations != nil {
 		e.opts.FinalizationConcurrency = *confirmations
 	}
-	e.objectSlots.Store(int64(children * objects))
+	if adaptive != nil && *adaptive != e.opts.AdaptiveConcurrency {
+		changed = true
+		e.opts.AdaptiveConcurrency = *adaptive
+	}
+	if changed {
+		e.resetAdmissionLocked()
+	}
 	e.dispatchFinalizationsLocked()
-	e.notifyOpenLocked()
+	e.dispatchTransfersLocked()
 	e.wakeConcurrency()
 	for _, attempt := range e.active {
 		attempt.wakeObjects()
@@ -44,8 +57,8 @@ func (e *Engine) SetConcurrencyLimits(children, objects int, confirmations *int)
 	return nil
 }
 
-// IdleObjectSlots is node object capacity (children x objects) not currently
-// copying an object. It is lock-free and may be briefly stale.
+// IdleObjectSlots is unused effective capacity. Borrowers must also respect
+// a reduced adaptive limit. It is lock-free and may be briefly stale.
 func (e *Engine) IdleObjectSlots() int {
 	return int(max(0, e.objectSlots.Load()-e.activeObjects.Load()))
 }
@@ -61,6 +74,37 @@ func (e *Engine) wakeConcurrency() {
 	e.changed = make(chan struct{})
 }
 
+// Each child has at most one producer waiting for a transfer slot. Grant
+// slots in arrival order instead of waking every child after each object.
+type transferWaiter struct {
+	attempt *activeAttempt
+	ctx     context.Context
+	ready   chan struct{}
+	granted bool
+}
+
+func (e *Engine) capacityLocked() bool {
+	return (!e.opts.AdaptiveConcurrency || e.activeObjects.Load() < e.objectSlots.Load()) && e.openCapacityLocked()
+}
+
+func (e *Engine) grantTransferLocked(attempt *activeAttempt) {
+	attempt.objects++
+	e.activeObjects.Add(1)
+}
+
+func (e *Engine) dispatchTransfersLocked() {
+	for !e.closed && e.transferQueue.Len() > 0 && e.capacityLocked() {
+		w := e.transferQueue.Remove(e.transferQueue.Front()).(*transferWaiter)
+		// A concurrent configuration edit can lower a per-child limit.
+		// Let that child wait on its own counter without blocking others.
+		if w.ctx.Err() == nil && w.attempt.objects < e.opts.WorkersPerJob {
+			e.grantTransferLocked(w.attempt)
+			w.granted = true
+		}
+		close(w.ready)
+	}
+}
+
 func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) error {
 	for {
 		e.mu.Lock()
@@ -72,22 +116,38 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 			e.mu.Unlock()
 			return ErrClosed
 		}
-		changed := attempt.objectsChanged
-		if attempt.objects < e.opts.WorkersPerJob && !e.openCapacityLocked() {
-			if e.finalize.openChanged == nil {
-				e.finalize.openChanged = make(chan struct{})
+		if attempt.objects >= e.opts.WorkersPerJob {
+			changed := attempt.objectsChanged
+			e.mu.Unlock()
+			select {
+			case <-changed:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			changed = e.finalize.openChanged
-		} else if attempt.objects < e.opts.WorkersPerJob {
-			attempt.objects++
-			e.activeObjects.Add(1)
+		}
+		if e.transferQueue.Len() == 0 && e.capacityLocked() {
+			e.grantTransferLocked(attempt)
 			e.mu.Unlock()
 			return nil
 		}
+		w := &transferWaiter{attempt: attempt, ctx: ctx, ready: make(chan struct{})}
+		elem := e.transferQueue.PushBack(w)
 		e.mu.Unlock()
 		select {
-		case <-changed:
+		case <-w.ready:
+			if w.granted {
+				return nil
+			}
 		case <-ctx.Done():
+			e.mu.Lock()
+			e.transferQueue.Remove(elem)
+			if w.granted {
+				// Cancellation raced a grant. There will be no worker to
+				// return this slot, so return it here.
+				e.releaseTransferLocked(attempt)
+			}
+			e.mu.Unlock()
 			return ctx.Err()
 		}
 	}
@@ -96,13 +156,13 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 func (e *Engine) releaseObject(attempt *activeAttempt) {
 	e.mu.Lock()
 	e.releaseTransferLocked(attempt)
-	e.notifyOpenLocked()
 	e.mu.Unlock()
 }
 func (e *Engine) releaseTransferLocked(attempt *activeAttempt) {
 	attempt.objects--
 	e.activeObjects.Add(-1)
 	attempt.wakeObjects()
+	e.dispatchTransfersLocked()
 }
 
 func (attempt *activeAttempt) wakeObjects() {

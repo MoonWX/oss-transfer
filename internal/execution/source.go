@@ -246,6 +246,9 @@ func (e *Engine) copyResolvedItem(ctx context.Context, record Record, item Item,
 	if object != nil {
 		if result.Status == ItemSucceeded && result.TargetCommitted {
 			result.timing = object.elapsed()
+			if slots[0].attempt.local.present() && item.Source.Size > 0 {
+				e.localBytes.Add(item.Source.Size)
+			}
 		}
 		slots[0].attempt.progress.finish(object, result.Status == ItemSucceeded)
 	}

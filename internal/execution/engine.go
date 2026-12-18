@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ type activeAttempt struct {
 	objects        int
 	objectsChanged chan struct{}
 	progress       *attemptProgress
+	local          localPaths
 	// probe marks the one attempt a probing task runs (see backoff.go).
 	probe bool
 }
@@ -29,19 +31,24 @@ type activeAttempt struct {
 // Engine owns task lifetimes, independently of the short-lived RPC contexts
 // passed to Accept and Start. One Engine may own a given Agent database at a time.
 type Engine struct {
-	repo        *Repository
-	factory     StoreFactory
-	opts        Options
-	ctx         context.Context
-	cancel      context.CancelCauseFunc
-	changed     chan struct{}
-	mu          sync.Mutex
-	finalize    finalizationQueue
-	active      map[string]*activeAttempt
-	lifetimes   sync.Map // child ID -> activeAttempt; cancellation never waits for DB admission.
-	closed      bool
-	cleanupWake chan struct{}
-	cleanupDone chan struct{}
+	repo                      *Repository
+	factory                   StoreFactory
+	opts                      Options
+	ctx                       context.Context
+	cancel                    context.CancelCauseFunc
+	changed                   chan struct{}
+	mu                        sync.Mutex
+	finalize                  finalizationQueue
+	transferQueue             list.List
+	adaptive                  adaptiveState
+	transferBytes, localBytes atomic.Int64
+	bufferWaiters             atomic.Int64
+	adaptiveDone              chan struct{}
+	active                    map[string]*activeAttempt
+	lifetimes                 sync.Map // child ID -> activeAttempt; cancellation never waits for DB admission.
+	closed                    bool
+	cleanupWake               chan struct{}
+	cleanupDone               chan struct{}
 	// Mirrors of admission state for IdleObjectSlots, which storage consults
 	// per borrowed part and must never wait behind e.mu.
 	objectSlots, activeObjects atomic.Int64
@@ -108,7 +115,7 @@ func NewEngine(repo *Repository, factory StoreFactory, opts Options) (*Engine, e
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	e := &Engine{repo: repo, factory: factory, opts: opts, ctx: ctx, cancel: cancel, changed: make(chan struct{}), active: make(map[string]*activeAttempt), cleanupWake: make(chan struct{}, 1), cleanupDone: make(chan struct{}), running: map[int64]int{}, holds: map[string]*childHold{}, parentHolds: map[int64]*parentHold{}}
-	e.objectSlots.Store(int64(opts.MaxConcurrentJobs * opts.WorkersPerJob))
+	e.resetAdmissionLocked()
 	go e.cleanupLoop()
 	return e, nil
 }
@@ -308,14 +315,20 @@ func (e *Engine) launch(record Record, parentCtx context.Context) {
 	}
 	cancel := func(cause error) { stopLease(); cancelIO(cause) }
 	attempt := &activeAttempt{parentID: record.Job.ParentID, generation: generation, cancel: cancel, done: make(chan struct{}), objectsChanged: make(chan struct{}), probe: e.probing(record.Job.ParentID)}
-	var rate func(int64)
-	if count := e.opts.CountTransferred; count != nil {
-		// Retain identifiers only, not the full manifest.
-		job := Job{ParentID: record.Job.ParentID, Generation: record.Job.Generation, ChildID: record.Job.ChildID}
-		rate = func(n int64) { count(job, n) }
+	attempt.local = pathsFor(record.Job)
+	// Retain identifiers only, not the full manifest. Count the same
+	// destination bytes as the chart, even across a mode change mid-file.
+	job := Job{ParentID: record.Job.ParentID, Generation: record.Job.Generation, ChildID: record.Job.ChildID}
+	count := e.opts.CountTransferred
+	rate := func(n int64) {
+		e.transferBytes.Add(n)
+		if count != nil {
+			count(job, n)
+		}
 	}
 	attempt.progress = newAttemptProgress(ioCtx, record, rate)
 	e.active[child] = attempt
+	e.observeWorkloadLocked(attempt.local)
 	e.running[attempt.parentID]++
 	e.lifetimes.Store(child, attempt)
 	go e.runAttempt(ioCtx, record, attempt)
@@ -563,6 +576,7 @@ func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Lock()
 	e.closed = true
 	e.cancel(transferstore.ErrInterrupted)
+	adaptiveDone := e.adaptiveDone
 	pending := make([]chan struct{}, 0, len(e.active))
 	for _, a := range e.active {
 		pending = append(pending, a.done)
@@ -570,6 +584,11 @@ func (e *Engine) Close(ctx context.Context) error {
 	e.mu.Unlock()
 	for _, done := range pending {
 		if err := wait(ctx, done); err != nil {
+			return err
+		}
+	}
+	if adaptiveDone != nil {
+		if err := wait(ctx, adaptiveDone); err != nil {
 			return err
 		}
 	}

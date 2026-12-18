@@ -136,7 +136,18 @@ func (o *objectProgress) Phase(phase transferstore.WritePhase, delta int) {
 	case transferstore.PhaseRequestLimit:
 		counter = &o.admitting
 	case transferstore.PhaseUploadBuffer:
-		counter = &o.buffering
+		// Several parts of one object may queue concurrently. Count the
+		// object once, not every pending allocation, for admission control.
+		n := o.buffering.Add(int32(delta))
+		if o.slot != nil && o.slot.engine != nil {
+			switch {
+			case delta > 0 && n == int32(delta):
+				o.slot.engine.bufferWaiters.Add(1)
+			case delta < 0 && n == 0:
+				o.slot.engine.bufferWaiters.Add(-1)
+			}
+		}
+		return
 	default:
 		return
 	}

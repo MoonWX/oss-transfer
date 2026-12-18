@@ -147,3 +147,36 @@ func TestS3StopWaitsForPublication(t *testing.T) {
 		})
 	}
 }
+
+// The request and its caller both have a deadline. The outcome must not
+// depend on which timer fires first while the PUT is waiting for admission.
+func TestS3PublicationPreservesDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waiting := make(chan struct{})
+		transport := replayRoundTripper(func(r *http.Request) (*http.Response, error) {
+			if r.Body != nil {
+				defer r.Body.Close()
+			}
+			close(waiting)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		store := meterStore(t, transport, func(c *S3Config) { c.RetryMaxAttempts = 1 })
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := store.Write(ctx, "object", bytes.NewReader([]byte("x")), WriteOptions{Size: 1, Overwrite: true})
+			done <- err
+		}()
+		select {
+		case <-waiting:
+		case err := <-done:
+			t.Fatalf("request ended before admission: %v", err)
+		}
+		time.Sleep(time.Second) // Only the synctest clock advances.
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("PUT lost the caller deadline: %v", err)
+		}
+	})
+}

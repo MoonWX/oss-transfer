@@ -38,7 +38,8 @@ func (s3PublicationGuard) HandleFinalize(ctx context.Context, in middleware.Fina
 		sent.Store(info.Err == nil)
 	}}
 	base := context.WithoutCancel(ctx)
-	if deadline, ok := ctx.Deadline(); ok {
+	deadline, hasDeadline := ctx.Deadline()
+	if hasDeadline {
 		var release context.CancelFunc
 		base, release = context.WithDeadline(base, deadline)
 		defer release()
@@ -46,6 +47,12 @@ func (s3PublicationGuard) HandleFinalize(ctx context.Context, in middleware.Fina
 	attempt, cancel := context.WithCancelCause(base)
 	defer cancel(nil)
 	stop := context.AfterFunc(ctx, func() {
+		// The attempt has its own timer for the same deadline. Calling
+		// cancel(DeadlineExceeded) first would make Err report Canceled
+		// to HTTP admission and the SDK, even though Cause is correct.
+		if hasDeadline && ctx.Err() == context.DeadlineExceeded {
+			return
+		}
 		cause := context.Cause(ctx)
 		if sent.Load() && errors.Is(cause, ErrStopRequested) {
 			// Only an explicit stop drains an already transmitted request.

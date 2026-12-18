@@ -129,6 +129,51 @@ test("the local report button names its scope, not completeness", async ({
   await expect(metadata).toBeVisible();
 });
 
+test("local exports and cleanup stay together and unavailable status stays by the task", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem("oss-transfer-language", "en-US"),
+  );
+  await page.setViewportSize({ width: 768, height: 1000 });
+  await page.goto("/exceptions?type=local");
+  const records = page.getByRole("region", { name: "Local transfer failures" });
+  const tools = records.getByRole("button", {
+    name: /^(Export current page|Report for all local tasks|Clear resolved records)$/,
+  });
+  await expect(tools).toHaveCount(3);
+  const task = records.getByRole("region", { name: "Task actions" });
+  const status = task.getByRole("button", { name: "Status unavailable" });
+  await expect(status).toBeDisabled();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const positions = () =>
+    tools.evaluateAll((items) =>
+      items.map((item) => {
+        const { x, y, width, height } = item.getBoundingClientRect();
+        return { x, center: y + height / 2, width };
+      }),
+    );
+  const tablet = await positions();
+  for (const item of tablet)
+    expect(Math.abs(item.center - tablet[0].center)).toBeLessThan(2);
+
+  await page.setViewportSize({ width: 320, height: 850 });
+  const mobile = await positions();
+  for (const item of mobile) {
+    expect(item.x).toBe(mobile[0].x);
+    expect(item.width).toBe(mobile[0].width);
+  }
+  const link = await task
+    .getByRole("link", { name: "Task #1046" })
+    .boundingBox();
+  const state = await status.boundingBox();
+  expect(link).toBeTruthy();
+  expect(state).toBeTruthy();
+  expect(state!.y).toBeLessThan(link!.y + link!.height);
+  expect(state!.x).toBeGreaterThanOrEqual(link!.x + link!.width);
+});
+
 test("an empty local filter still offers the report for all tasks", async ({
   page,
 }) => {

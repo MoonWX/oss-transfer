@@ -960,6 +960,7 @@ export default function ExceptionsPage() {
     actionTaskId === undefined ? undefined : visibleTasks.tasks[actionTaskId];
   const actionPhase =
     actionTaskId === undefined ? undefined : retryPhase(actionTaskId);
+  const statusUnavailable = actionPhase === "unavailable";
   const actionLabel =
     actionPhase === "submitting"
       ? tr("提交中…")
@@ -967,7 +968,7 @@ export default function ExceptionsPage() {
         ? tr("任务已完成")
         : actionPhase === "loading"
           ? tr("检查状态…")
-          : actionPhase === "unavailable"
+          : statusUnavailable
             ? tr("状态暂不可用")
             : actionPhase === "running"
               ? tr("暂无可重试的对象")
@@ -1273,11 +1274,13 @@ export default function ExceptionsPage() {
       >
         {showRecordHeader && (
           <Stack
-            direction={{ xs: "column", sm: "row" }}
+            direction="row"
             spacing={2}
+            useFlexGap
+            flexWrap="wrap"
             justifyContent="space-between"
-            alignItems={{ sm: "center" }}
-            sx={{ p: 2.5 }}
+            alignItems="center"
+            sx={{ p: 2.5, containerType: "inline-size" }}
           >
             <Box>
               <Typography variant="h6">{tabs[tab].label}</Typography>
@@ -1299,7 +1302,22 @@ export default function ExceptionsPage() {
                 </Typography>
               )}
             </Box>
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              sx={{
+                maxWidth: "100%",
+                alignItems: "center",
+                // Keep the actions together when they move below the title.
+                // Local failures have a third, all-tasks report action.
+                [`@container (max-width: ${isLocal ? 660 : 460}px)`]: {
+                  flexDirection: "column",
+                  alignItems: "stretch",
+                },
+                "@container (max-width: 410px)": { width: "100%" },
+              }}
+            >
               {!emptyResult && (
                 <Button
                   size="small"
@@ -1394,13 +1412,16 @@ export default function ExceptionsPage() {
             ) : (
               <Button
                 size="small"
-                variant="contained"
+                variant={statusUnavailable ? "text" : "contained"}
+                sx={
+                  statusUnavailable
+                    ? { px: 0, "&.Mui-disabled": { color: "text.secondary" } }
+                    : undefined
+                }
                 startIcon={
-                  actionPhase === "completed" ? (
+                  statusUnavailable ? null : actionPhase === "completed" ? (
                     <CheckCircleOutlineRounded />
-                  ) : actionPhase &&
-                    actionPhase !== "unavailable" &&
-                    actionPhase !== "running" ? (
+                  ) : actionPhase && actionPhase !== "running" ? (
                     <CircularProgress size={16} color="inherit" />
                   ) : actionSnapshot?.status === "STOPPED" ? (
                     <PlayArrowRounded />

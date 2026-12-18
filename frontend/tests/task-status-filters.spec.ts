@@ -1,9 +1,20 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApi, tasks } from "./fixtures";
 
-async function select(page: Page, field: string, value: string) {
+async function openFilter(page: Page, field: string) {
   await page.getByRole("combobox", { name: field }).click();
+  // A menu opening above the field can move between pointerdown and pointerup.
+  const list = page.getByRole("listbox", { name: field, exact: true });
+  await expect(page.locator(".MuiMenu-paper").filter({ has: list })).toHaveCSS(
+    "transform",
+    "none",
+  );
+}
+
+async function select(page: Page, field: string, value: string) {
+  await openFilter(page, field);
   await page.getByRole("option", { name: value, exact: true }).click();
+  await expect(page.getByRole("listbox", { name: field })).toBeHidden();
 }
 
 test("parent lifecycle filters keep scanning within running and omit child-only states", async ({
@@ -35,7 +46,7 @@ test("parent lifecycle filters keep scanning within running and omit child-only 
     route.fulfill({ json: { tasks: rows } }),
   );
   await page.goto("/tasks");
-  await page.getByRole("combobox", { name: "任务状态", exact: true }).click();
+  await openFilter(page, "任务状态");
   await expect(page.getByRole("option")).toHaveText([
     "全部状态",
     "执行中",
@@ -94,7 +105,7 @@ test("legacy status aliases share one filter and retained nodes filter by exact 
   );
   await page.goto("/tasks");
   const table = page.getByRole("table", { name: "迁移任务列表" });
-  await page.getByRole("combobox", { name: "任务状态", exact: true }).click();
+  await openFilter(page, "任务状态");
   await expect(
     page.getByRole("option", { name: "排队中", exact: true }),
   ).toHaveCount(1);
@@ -103,7 +114,7 @@ test("legacy status aliases share one filter and retained nodes filter by exact 
   ).toHaveCount(0);
   await page.getByRole("option", { name: "排队中", exact: true }).click();
   await expect(table.getByRole("row")).toHaveCount(3);
-  await page.getByRole("combobox", { name: "执行节点", exact: true }).click();
+  await openFilter(page, "执行节点");
   await expect(
     page.getByRole("option", { name: "远端节点", exact: true }),
   ).toBeVisible();

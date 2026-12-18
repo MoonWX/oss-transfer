@@ -46,6 +46,32 @@ func progressMasterFixture(t *testing.T, nodes int) (*agentHTTPFixture, task.Par
 	return f, p
 }
 
+func TestClosingProgressKeepsSharedSample(t *testing.T) {
+	f, p := progressMasterFixture(t, 1)
+	rt := f.master.tasks
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rt.sampleRates(ctx, p)
+	if len(rt.transferHistory(p)) != 0 {
+		t.Fatal("cancelled step recorded an artificial gap")
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	serveProgressAgent(t, f, p.Spec.Nodes[0], func(cmd agenttransport.Command) (any, error) {
+		if cmd.Operation != "task_metrics" {
+			return nil, fmt.Errorf("unexpected operation %s", cmd.Operation)
+		}
+		cancel() // operator closed the file drawer while the Agent was replying
+		return agentservice.TaskRateSnapshot{ParentID: p.ID, Generation: p.Generation, BytesPerSecond: 1024}, nil
+	})
+	r := httptest.NewRequest("GET", "/api/master/tasks/1/progress", nil).WithContext(ctx)
+	r.SetPathValue("id", fmt.Sprint(p.ID))
+	f.master.taskProgressHTTP(httptest.NewRecorder(), r)
+	if points := rt.transferHistory(p); len(points) != 1 || points[0].Speed == nil || *points[0].Speed != 1024 {
+		t.Fatalf("cancelled file view spoiled shared sample: %v", points)
+	}
+}
+
 func assignProgressChild(t *testing.T, f *agentHTTPFixture, p task.Parent, number int, objects []transferstore.Object) task.Child {
 	t.Helper()
 	c, err := f.master.tasks.repo.Assign(p.ID, p.Generation, number, objects)

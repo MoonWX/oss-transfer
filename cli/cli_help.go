@@ -218,6 +218,7 @@ OSS 间迁移
         预检会改为抽样比对最多 16 个文件的大小及首尾各 64 KiB。这弱于测试文件校验，
         内容相同的不同副本也能通过。
   下载：--prefix <前缀> 或 --object-key <Key>
+        --mapping 用法同上，目标为绑定目录内的相对路径
         --target-relative-path <相对路径> 仅用于单对象下载
         --ranged-download auto|off 默认 auto：单个 Agent 内 128 MiB 及以上的对象按字节范围
             并发读取并按顺序写入文件；off 为每个对象单流顺序下载，仅在目标存储或网络

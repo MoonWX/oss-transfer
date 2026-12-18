@@ -37,7 +37,11 @@ import {
   ShieldOutlined,
 } from "@mui/icons-material";
 import { api, ApiError, useApi, useNotify } from "../lib/api";
-import { autoPathStyle, validEndpoint } from "../lib/storageAddressing";
+import {
+  autoPathStyle,
+  storageEndpoint,
+  validEndpoint,
+} from "../lib/storageAddressing";
 import { EmptyState, HelpDetails, PageHeader } from "../components/Common";
 import SelectField from "../components/SelectField";
 import BucketPermissionCheck from "../components/BucketPermissionCheck";
@@ -315,7 +319,7 @@ export default function StoragePage() {
           body: {
             ...form,
             alias: form.alias.trim(),
-            endpoint: form.endpoint.trim(),
+            endpoint: storageEndpoint(form.endpoint),
           },
         },
       );
@@ -405,13 +409,11 @@ export default function StoragePage() {
         });
     }
   };
-  const endpointRule = t(
-    "Endpoint 需以 http:// 或 https:// 开头，且只包含主机和可选端口，例如 https://s3.example.com 或 http://10.0.0.5:9000",
-  );
+  const endpointRule = t("Endpoint 只需主机名或 IP，可带端口。");
   const endpointInvalid =
     form.endpoint.trim() !== "" && !validEndpoint(form.endpoint);
   const formAuto = validEndpoint(form.endpoint)
-    ? autoPathStyle(form.endpoint)
+    ? autoPathStyle(storageEndpoint(form.endpoint))
     : undefined;
   const closeBuckets = () => {
     bucketRequest.current += 1;
@@ -749,6 +751,14 @@ export default function StoragePage() {
               error={endpointInvalid}
               helperText={endpointInvalid ? endpointRule : undefined}
               onChange={(e) => setForm({ ...form, endpoint: e.target.value })}
+              onBlur={() => {
+                if (validEndpoint(form.endpoint)) {
+                  setForm((prev) => ({
+                    ...prev,
+                    endpoint: storageEndpoint(prev.endpoint),
+                  }));
+                }
+              }}
             />
             <TextField
               required={!editing || Boolean(form.secretKey)}

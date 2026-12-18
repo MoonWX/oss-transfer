@@ -1,6 +1,41 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApi, storageConfigs } from "./fixtures";
-import { autoPathStyle } from "../src/lib/storageAddressing";
+import {
+  autoPathStyle,
+  storageEndpoint,
+  validEndpoint,
+} from "../src/lib/storageAddressing";
+
+test("storage endpoints infer only missing schemes and preserve explicit ports", () => {
+  for (const [bare, full] of [
+    ["  s3.example.com  ", "https://s3.example.com"],
+    ["host:443", "https://host:443"],
+    ["[::1]:80/", "http://[::1]:80/"],
+    ["https://host:80", "https://host:80"],
+    ["http://host:9000", "http://host:9000"],
+  ]) {
+    expect(storageEndpoint(bare)).toBe(full);
+    expect(validEndpoint(bare)).toBeTruthy();
+  }
+  for (const value of [
+    "",
+    "https://",
+    "http:/bad",
+    "http://u:p@host",
+    "host/path",
+    "host?query",
+    "host#f",
+    "s3://host",
+    "host:",
+    "host:0",
+    "host:65536",
+    "host\\path",
+    "//host",
+    "a b",
+  ]) {
+    expect(validEndpoint(value), value).toBeFalsy();
+  }
+});
 
 async function select(page: Page, label: string, option: string) {
   await page.getByRole("dialog").getByLabel(label).click();
@@ -34,15 +69,20 @@ test("the endpoint is checked in the form and automatic addressing says what it 
   const help = dialog.getByTestId("addressing-help");
   await expect(help).toHaveCount(0);
   await endpoint.fill("host.docker.internal:18333");
+  await expect(help).toContainText("Path-style");
+  await endpoint.blur();
+  await expect(endpoint).toHaveValue("https://host.docker.internal:18333");
+  await endpoint.fill("10.0.0.5:80");
+  await endpoint.blur();
+  await expect(endpoint).toHaveValue("http://10.0.0.5:80");
+  await endpoint.fill("ftp://s3.example.com/path");
   await expect(help).toHaveCount(0);
   await expect(
-    dialog.getByText(
-      "Endpoint 需以 http:// 或 https:// 开头，且只包含主机和可选端口，例如 https://s3.example.com 或 http://10.0.0.5:9000",
-    ),
+    dialog.getByText("Endpoint 只需主机名或 IP，可带端口。"),
   ).toBeVisible();
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText(
-    "Endpoint 需以 http:// 或 https:// 开头",
+    "Endpoint 只需主机名或 IP，可带端口。",
   );
   expect(requests.filter((request) => request.method === "POST")).toHaveLength(
     0,
@@ -102,7 +142,7 @@ test("a failed check shows the short cause, the original error on request and sw
   });
   await page.goto("/storage");
   const dialog = await openAdd(page);
-  await dialog.getByLabel("Endpoint").fill("https://seaweed.example.com");
+  await dialog.getByLabel("Endpoint").fill("seaweed.example.com");
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   const failure = dialog.getByRole("alert");
   await expect(failure).toContainText(
@@ -117,6 +157,9 @@ test("a failed check shows the short cause, the original error on request and sw
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(bodies.map((body) => body.pathStyleEnable)).toEqual([null, true]);
+  expect(
+    bodies.every((body) => body.endpoint === "https://seaweed.example.com"),
+  ).toBeTruthy();
   const result = page.getByRole("alert").filter({ hasText: "连接添加完成" });
   await expect(result).toContainText("该凭据无权列举存储桶");
   await expect(result).toHaveClass(/MuiAlert-standardWarning/);

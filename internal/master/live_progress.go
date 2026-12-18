@@ -265,7 +265,16 @@ func (s *Server) taskProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		write()
 		return
 	}
-	s.tasks.sampleRates(r.Context(), p)
+	// This observation is shared by the scheduler, list and history. Closing
+	// the file drawer must not cancel it for all the other consumers. The
+	// sample still has its own per-node and overall budgets and stops with Master.
+	if r.Context().Err() != nil {
+		return
+	}
+	s.tasks.sampleRates(s.tasks.ctx, p)
+	if r.Context().Err() != nil {
+		return
+	}
 	entry, fresh := s.tasks.progressSnapshot(p)
 	if !fresh {
 		data["partial"] = true

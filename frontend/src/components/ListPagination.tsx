@@ -68,13 +68,10 @@ export default function ListPagination({
     >
       <Stack
         direction="row"
-        spacing={2}
+        spacing={1.75}
         alignItems="center"
-        sx={
-          pages === 1
-            ? { width: "100%", justifyContent: "space-between" }
-            : undefined
-        }
+        useFlexGap
+        sx={{ flexWrap: "wrap", minWidth: 0 }}
       >
         <Typography
           variant="body2"
@@ -88,7 +85,8 @@ export default function ListPagination({
           label={t("每页")}
           value={pageSize}
           onChange={(event) => onPageSizeChange(Number(event.target.value))}
-          sx={{ minWidth: 88 }}
+          fullWidth={false}
+          sx={{ width: 96, flexShrink: 0 }}
         >
           {listPageSizes.map((size) => (
             <MenuItem key={size} value={size}>

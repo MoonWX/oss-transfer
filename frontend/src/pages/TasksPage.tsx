@@ -86,12 +86,15 @@ import { useTaskChildren, type ChildView } from "../lib/useTaskChildren";
 import { downloadTaskReport } from "../lib/taskReport";
 import {
   currentSpeedText,
+  etaText,
+  speedBasisNote,
+  speedText,
   shownProgress,
   speedHint,
   unreportedNodeNames,
 } from "../lib/taskProgress";
 import {
-  keyMappingLabels,
+  mappingLabel,
   mapDestinationKey,
   mappingExample,
   type OssKeyMappingMode,
@@ -537,6 +540,43 @@ function Metrics({ data }: { data: any }) {
     </Box>
   );
 }
+function TaskPace({ task }: { task: Task }) {
+  const speed = task.currentSpeedBytesPerSecond;
+  if (
+    task.status !== "RUNNING" ||
+    !Number.isFinite(speed) ||
+    speed < 0 ||
+    task.liveProgress === "PARTIAL" ||
+    (task.syncState?.ready &&
+      !task.syncState.pending &&
+      !task.inFlightObjectCount &&
+      !speed)
+  )
+    return null;
+  const eta = etaText(task);
+  return (
+    <Tooltip title={speedBasisNote(task) ?? speedHint(task) ?? ""}>
+      <Typography
+        data-testid="task-pace"
+        component="div"
+        variant="caption"
+        color="text.secondary"
+        sx={{ mt: 0.625, fontVariantNumeric: "tabular-nums", lineHeight: 1.45 }}
+      >
+        <Box component="span" sx={{ whiteSpace: "nowrap" }}>
+          {speedText(speed, formatBytes)}
+        </Box>
+        {eta && (
+          <Box component="span" sx={{ whiteSpace: "nowrap" }}>
+            {" "}
+            · {tr("剩余约 {duration}", { duration: eta })}
+          </Box>
+        )}
+      </Typography>
+    </Tooltip>
+  );
+}
+
 function TaskDetail({
   task,
   detail,
@@ -851,6 +891,8 @@ function TaskDetail({
     ).length > 0;
   const childId = view?.childId;
   const childNode = view?.childNode;
+  const download = current?.direction === "OSS_TO_LOCAL";
+  const showMapping = !local || download;
   const sourceObjectKey =
     current?.objectKey || current?.sourceEndpoint?.objectKey;
   const sourcePrefix =
@@ -1538,6 +1580,12 @@ function TaskDetail({
           <TransferHistory
             key={`${current.taskIndex}:${current.generation}`}
             points={attentionTask?.transferHistory}
+            taskId={current.taskIndex}
+            generation={current.generation}
+            active={
+              current.status === "RUNNING" || current.status === "STOPPING"
+            }
+            refreshMs={refreshMs}
           />
           <ScanProgress activity={current.scanActivity} />
           {showSkipNote && <SkippedNotCompared comparison={comparisonLink} />}
@@ -1639,6 +1687,7 @@ function TaskDetail({
                 currentSpeedText(current, formatBytes),
                 speedHint(current),
               ],
+              [tr("预计剩余"), etaText(current)],
               [
                 tr("平均速度"),
                 current.averageSpeedBytesPerSecond == null
@@ -1672,31 +1721,34 @@ function TaskDetail({
               [tr("耗时"), current.duration],
               [tr("起始 Key"), current.startKey],
               [tr("结束 Key"), current.endKey],
-              [tr("源对象 Key"), !local ? sourceObjectKey : null],
-              [tr("源前缀"), !local ? sourcePrefix : null],
+              [tr("源对象 Key"), showMapping ? sourceObjectKey : null],
+              [tr("源前缀"), showMapping ? sourcePrefix : null],
               [
                 tr("目标命名"),
-                !local
-                  ? keyMappingLabels[
+                showMapping
+                  ? mappingLabel(
                       (current.keyMapping?.mode ||
-                        "PRESERVE") as OssKeyMappingMode
-                    ] || current.keyMapping?.mode
+                        "PRESERVE") as OssKeyMappingMode,
+                      download,
+                    ) || current.keyMapping?.mode
                   : null,
               ],
               [
                 tr("目标前缀"),
-                !local && current.keyMapping?.targetPrefix != null
+                showMapping && current.keyMapping?.targetPrefix != null
                   ? JSON.stringify(current.keyMapping.targetPrefix)
                   : null,
               ],
               [
-                tr("目标对象 Key"),
-                !local ? current.keyMapping?.targetKey : null,
+                download ? tr("目标相对路径") : tr("目标对象 Key"),
+                showMapping
+                  ? current.keyMapping?.targetKey || current.targetRelativePath
+                  : null,
               ],
               [
                 sourceObjectKey ? tr("Key 映射") : tr("Key 示例"),
                 // Keeping every key needs no example.
-                !local &&
+                showMapping &&
                 current.keyMapping &&
                 (sourceObjectKey || current.keyMapping.mode !== "PRESERVE")
                   ? mappingExample(
@@ -2518,6 +2570,7 @@ export default function TasksPage({
           <Typography variant="caption" color="text.secondary">
             {tr("待处理 {n}", { n: formatNumber(task.syncState.pending) })}
           </Typography>
+          <TaskPace task={task} />
         </Box>
       );
     }
@@ -2609,6 +2662,7 @@ export default function TasksPage({
             bgcolor: "action.hover",
           }}
         />
+        <TaskPace task={task} />
       </Box>
     );
   };

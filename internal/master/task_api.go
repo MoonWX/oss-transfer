@@ -179,7 +179,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 					return nil, false
 				}
 			}
-			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory") {
+			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond estimatedRemainingSeconds averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory") {
 				delete(fields, name)
 			}
 			for _, name := range []string{"inventoryManifestId", "localFileEntries", "localPath", "nodeBindings", "listQpsLimit", "headQpsLimit", "putQpsLimit", "bandwidthBitsPerSecond"} {
@@ -294,8 +294,10 @@ func normalizeLocalTaskExport(fields map[string]json.RawMessage) error {
 			}
 			delete(fields, "objectKey")
 		}
-	} else if row.TargetRelativePath != "" {
-		expected.Mode, expected.TargetKey = "EXACT_KEY", row.TargetRelativePath
+	} else {
+		// Downloads carry their naming rule in keyMapping. Validate it with
+		// the source selection and any legacy path in applyDownloadMapping.
+		return nil
 	}
 	if row.KeyMapping != nil && *row.KeyMapping != expected {
 		return errors.New("keyMapping conflicts with local transfer endpoints")
@@ -513,7 +515,7 @@ func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []task
 		if row.SourceEndpoint == nil || row.DestinationEndpoint == nil {
 			return spec, nil, nil, errors.New("sourceEndpoint and destinationEndpoint are required")
 		}
-		if row.KeyMapping != nil {
+		if row.KeyMapping != nil && row.Direction != "OSS_TO_LOCAL" {
 			return spec, nil, nil, errors.New("local transfers use destination prefix/objectKey or targetRelativePath")
 		}
 		var local, oss *taskEndpoint
@@ -593,15 +595,8 @@ func normalizeTaskRequest(row taskCreateRequest, kind string) (task.Spec, []task
 			if err != nil {
 				return spec, nil, nil, err
 			}
-			spec.TargetKey = row.TargetRelativePath
-			if spec.TargetKey != "" {
-				if spec.ObjectKey == "" {
-					return spec, nil, nil, errors.New("targetRelativePath requires a single source object")
-				}
-				if !safeRelative(spec.TargetKey) {
-					return spec, nil, nil, errors.New("targetRelativePath must stay inside the local root")
-				}
-				spec.MappingMode = "EXACT_KEY"
+			if err := applyDownloadMapping(&spec, row.KeyMapping, row.TargetRelativePath); err != nil {
+				return spec, nil, nil, err
 			}
 		}
 		if spec.Prefix != "" && spec.ObjectKey != "" {
@@ -660,6 +655,33 @@ func applyTaskMapping(spec *task.Spec, mapping *taskMapping) error {
 	}
 	return nil
 }
+func applyDownloadMapping(spec *task.Spec, mapping *taskMapping, legacy string) error {
+	if legacy != "" {
+		if spec.ObjectKey == "" {
+			return errors.New("targetRelativePath requires a single source object")
+		}
+		named := taskMapping{Mode: "EXACT_KEY", TargetKey: legacy}
+		if mapping != nil && *mapping != named {
+			return errors.New("keyMapping conflicts with local transfer endpoints")
+		}
+		mapping = &named
+	}
+	if err := applyTaskMapping(spec, mapping); err != nil {
+		return err
+	}
+	if spec.TargetPrefix != "" && !safeRelative(strings.TrimSuffix(spec.TargetPrefix, "/")) {
+		return errors.New("targetRelativePath must stay inside the local root")
+	}
+	// The Agent validates each resolved file again before opening it.
+	if spec.ObjectKey != "" && spec.MappingMode != "PRESERVE" {
+		dst, err := spec.KeyMapping().Target(spec.ObjectKey)
+		if err != nil || !safeRelative(dst) {
+			return errors.New("targetRelativePath must stay inside the local root")
+		}
+	}
+	return nil
+}
+
 func safeRelative(value string) bool {
 	if value == "" || strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\\x00") || len(value) > 1 && value[1] == ':' {
 		return false
@@ -1294,7 +1316,18 @@ func (s *Server) taskDetailHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := s.taskView(p)
-	if points := s.tasks.transferHistory(p); len(points) > 0 {
+	window := transferWindow
+	if raw := r.URL.Query().Get("historyMinutes"); raw != "" {
+		switch raw {
+		case "1", "5", "10", "30", "60", "360", "1440":
+			minutes, _ := strconv.Atoi(raw)
+			window = time.Duration(minutes) * time.Minute
+		default:
+			fail(w, http.StatusBadRequest, "Invalid transfer history range")
+			return
+		}
+	}
+	if points := s.tasks.transferHistoryFor(p, window); len(points) > 0 {
 		row["transferHistory"] = points
 	}
 	s.addTaskAttention(r.Context(), row, p)

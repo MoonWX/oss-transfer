@@ -133,7 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh
 
 ### 6. 查看进度
 
-在 **迁移任务** 中打开任务详情，可以停止、继续或调整限速。**传输统计** 下方可切换传输速度、已迁移对象和请求速率，查看最近 10 分钟的采样。历史保存在 Master 内存中，重启后重新采样。
+**迁移任务** 列表显示当前速度。扫描完成且进度稳定后，列表和详情会显示预计剩余时间。打开任务详情，可停止、继续、调整限速，或在 **传输统计** 下查看速度、已迁移对象数和请求速率。曲线可回看最近 24 小时，Master 重启后保留已保存的记录。
 
 <p align="center"><img src="docs/images/task-detail.zh-CN.png" width="480" alt="任务详情与传输趋势"></p>
 

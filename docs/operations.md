@@ -25,6 +25,8 @@ Start from what you see. Messages in the console and the CLI give a short cause 
 
 ### A storage connection check fails
 
+A storage endpoint accepts a hostname or IP address with an optional port. The default scheme is HTTPS, or HTTP for port `80`. An explicit `http://` or `https://` takes precedence. A failed HTTPS connection never triggers an automatic downgrade to HTTP.
+
 Saving a connection with **Validate access when saving**, **Test connection**, the bucket list in **Create transfer**, `storage test` and `storage buckets` all run the same check. The check is carried out by an online Agent, not by the Master itself, so it is the Agent that must be able to reach the endpoint, and the Agent resolves the host name with its own DNS.
 
 The check has two steps:
@@ -85,6 +87,8 @@ Steps to investigate:
 While an Agent is offline, child tasks assigned to it wait. In a task with several nodes, its unfinished child tasks move to the other nodes after about 70 seconds, provided the nodes support it (see [Disconnected nodes](#disconnected-nodes) for details).
 
 ### A task is stuck or slow
+
+Task speed measures bytes sent to the destination during the last five complete seconds. For a local download, the Agent counts bytes as it writes them to a temporary file. Synchronizing and publishing that file can take additional time. If several tasks on one node drop to zero together, compare source reads, local writes and request rates on that node. Check storage latency, disk queues and network retransmissions. Change one concurrency setting at a time and compare the bytes transferred over equal intervals.
 
 Open the task details (or run `oss-transfer-cli task show ID`) and check in this order:
 
@@ -290,7 +294,7 @@ URL lists are source-only. For imports to a bucket, put a public HTTP(S) address
 | **Replace source prefix** (requires a source prefix) | `--mapping replace-prefix --prefix logs/ --target-prefix archive/` | `archive/2026/a.txt` |
 | **Set destination key** (single object) | `--mapping exact-key --object-key K --target-key T` | `T` |
 
-**Add destination prefix** appends a `/` when the prefix does not end with one. **Replace source prefix** replaces the text literally and adds nothing, so end both prefixes with `/` when they represent directories. Uploads use `--target-prefix` or `--target-key`; for downloads the destination is the bound local directory (`--target-relative-path` for a single object).
+**Add destination prefix** appends a missing `/`. **Replace source prefix** replaces text literally. End both prefixes with `/` for directories. Local downloads support keeping paths, adding a prefix, replacing a prefix and naming a single file. Use `--mapping` on the command line or `--target-relative-path` for a single object. Paths must stay inside the bound directory. Replacing `photos/` with `archive/` saves `photos/01.jpg` as `archive/01.jpg`. Uploads still use `--target-prefix` or `--target-key`.
 
 ### Execution nodes and distribution
 
@@ -347,7 +351,9 @@ When some execution nodes do not report their progress within one second, the ta
 
 In the progress and migrated bytes of tasks and child tasks, the part still in transfer is measured at the destination. For uploads to object storage it counts the bytes the destination has confirmed plus the bytes the current requests have handed to the network, and a failed request's bytes are withdrawn; for downloads to a local directory it counts the bytes written to the temporary file. Until the destination has confirmed all of an object's data, that object's progress shows at most 99.9%. Some of the bytes handed to the network may still sit in local send buffers; the destination's confirmation is what counts in the end. The current speed is the rate sent to the destination, including bytes sent again after a failed request, while the bandwidth on the **Execution nodes** page is the rate read from the source, so the two can differ. Execution nodes older than v4.1.47 still count source reads for speed and progress, and the task details say so.
 
-Under **Transfer statistics**, switch between transfer speed, cumulative objects copied and request rate. Hover, tap or use the arrow keys to inspect a sample. Gaps indicate missing readings. The final count reflects the completed task record. The Master keeps up to ten minutes of samples for each of up to 256 tasks in memory. A new run, a restart or eviction can discard older samples.
+Under **Transfer statistics**, view transfer speed, cumulative objects copied and request rate. Hover, tap or use the arrow keys to inspect a sample. The latest ten minutes retain the original samples with a choice of five-second or 30-second averages. Longer views use minute summaries for up to 24 hours. Missing readings leave gaps. The final count comes from the completed task record.
+
+The Master stores charts in the database for the latest run of up to 256 recently sampled tasks. It normally saves batches every five seconds and writes the final batch on a normal shutdown. An abrupt exit can lose unsaved samples. Charts are for display only. After scanning finishes, the estimate uses remaining bytes and net progress over up to 30 seconds. It stays hidden when progress is insufficient, nodes miss reports or continuous synchronization has entered listening mode.
 
 ## Task reports
 

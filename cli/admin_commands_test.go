@@ -207,7 +207,7 @@ func TestAdminStorageCredentialsAndOptions(t *testing.T) {
 		}
 		adminTestJSON(t, w, map[string]interface{}{"success": true, "partial": true, "failedCount": 1})
 	})
-	result, err := runAdminCommand(client, "storage", []string{"add", "source", "--endpoint", "https://oss.example", "--region", "cn-north-1", "--access-key-env", "CLI_TEST_ACCESS", "--secret-key-file", secretFile, "--session-token-env", "CLI_TEST_SESSION", "--v2-signer", "false", "--path-style", "inherit"})
+	result, err := runAdminCommand(client, "storage", []string{"add", "source", "--endpoint", "oss.example", "--region", "cn-north-1", "--access-key-env", "CLI_TEST_ACCESS", "--secret-key-file", secretFile, "--session-token-env", "CLI_TEST_SESSION", "--v2-signer", "false", "--path-style", "inherit"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -65,10 +65,15 @@ func (entry taskRateCache) missed(node task.Node) bool {
 // would conceal an unreachable node that is still transferring. The nodes
 // that did reply keep their data (see taskRateCache).
 func (t *taskRuntime) sampleRates(ctx context.Context, p task.Parent) {
+	// A deferred sampler can run after its scheduling step was cancelled.
+	// Do not turn an RPC that never started into a missing Agent report.
+	if ctx.Err() != nil {
+		return
+	}
 	now := time.Now()
 	t.mu.Lock()
 	last := t.rates[p.ID]
-	if last.generation == p.Generation && now.Sub(last.attempted) < time.Second {
+	if t.closed || last.generation > p.Generation || (last.generation == p.Generation && now.Sub(last.attempted) < time.Second) {
 		t.mu.Unlock()
 		return
 	}
@@ -275,6 +280,7 @@ func (s *Server) taskView(p task.Parent, sets ...nodeDisplaySet) map[string]any 
 	row["executionMembership"] = s.membershipSummary(p, displays)
 	s.addTaskRate(row, p, nil)
 	s.addLiveProgress(row, p, nil, displays)
+	s.tasks.estimateRemaining(p, row)
 	s.addRequestRates(row, p)
 	if activity := s.scanActivityView(p); activity != nil {
 		row["scanActivity"] = activity

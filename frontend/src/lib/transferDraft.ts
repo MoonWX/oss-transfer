@@ -35,7 +35,6 @@ export type TransferForm = {
   ossMappingMode: OssKeyMappingMode;
   ossTargetPrefix: string;
   ossTargetKey: string;
-  targetRelativePath: string;
   bindings: Binding[];
   eligibleWorkerNodes: string[] | null;
   conflictPolicy: ConflictPolicy;
@@ -89,7 +88,6 @@ export const freshForm = (): TransferForm => ({
   ossMappingMode: "PRESERVE",
   ossTargetPrefix: "",
   ossTargetKey: "",
-  targetRelativePath: "",
   bindings: [{ executionNodeIp: "", localPath: "" }],
   eligibleWorkerNodes: null,
   conflictPolicy: "SKIP",
@@ -127,7 +125,7 @@ export function cleanMappingFields(form: TransferForm): TransferForm {
     delete next.onceConflictPolicy;
   }
   if (
-    !["OSS_TO_OSS", "URL_TO_OSS"].includes(next.direction) ||
+    next.direction === "LOCAL_TO_OSS" ||
     !mappingModes(next.sourceMode).includes(next.ossMappingMode)
   )
     next.ossMappingMode = "PRESERVE";
@@ -216,11 +214,23 @@ export function readDraft(storageKey: string): Draft | null {
     )
       return null;
     const baseline = freshForm();
-    const { dateAfter, dateBefore, ...current } = draft.form as TransferForm & {
-      dateAfter?: string;
-      dateBefore?: string;
-    };
+    const { dateAfter, dateBefore, targetRelativePath, ...current } =
+      draft.form as TransferForm & {
+        targetRelativePath?: string;
+        dateAfter?: string;
+        dateBefore?: string;
+      };
     const form = { ...baseline, ...current };
+    if (
+      form.direction === "OSS_TO_LOCAL" &&
+      form.sourceMode === "object" &&
+      typeof targetRelativePath === "string" &&
+      targetRelativePath.trim() &&
+      form.ossMappingMode === "PRESERVE"
+    ) {
+      form.ossMappingMode = "EXACT_KEY";
+      form.ossTargetKey = targetRelativePath.trim();
+    }
     if (!current.criteria) {
       if (dateAfter) form.criteria.push(timeRule("AFTER", dateAfter));
       if (dateBefore) form.criteria.push(timeRule("BEFORE", dateBefore));
@@ -394,10 +404,10 @@ export function copyDraft(template?: TaskTemplate): Draft | null {
         ? "prefix"
         : "original",
     destinationKey: dst?.objectKey ?? dst?.prefix ?? "",
-    ossMappingMode: r.keyMapping?.mode ?? "PRESERVE",
+    ossMappingMode:
+      r.keyMapping?.mode ?? (r.targetRelativePath ? "EXACT_KEY" : "PRESERVE"),
     ossTargetPrefix: r.keyMapping?.targetPrefix ?? "",
-    ossTargetKey: r.keyMapping?.targetKey ?? "",
-    targetRelativePath: r.targetRelativePath ?? "",
+    ossTargetKey: r.keyMapping?.targetKey ?? r.targetRelativePath ?? "",
     eligibleWorkerNodes: local ? null : (r.eligibleWorkerNodes ?? []),
     bindings: local
       ? bindings!.map(({ executionNodeIp, localPath }) => ({

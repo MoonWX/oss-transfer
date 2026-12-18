@@ -224,6 +224,45 @@ test("shared download shows every missing destination as failed", async ({
   ).toHaveLength(0);
 });
 
+test("a download maps the prefix for both preflight and submission, and rejects traversal", async ({
+  page,
+}) => {
+  const requests = await mockApi(page);
+  await fillOssToLocal(page);
+  await select(page, "迁移范围", "按对象前缀筛选");
+  await page.getByLabel("源对象前缀").fill("photos/");
+  await select(page, "目标文件命名", "替换源前缀");
+  await page.getByRole("textbox", { name: "目标前缀" }).fill("../unsafe/");
+  await page.getByRole("button", { name: "运行预检" }).click();
+  await expect(
+    page.getByText(/请填写目标目录内的相对路径/).first(),
+  ).toBeVisible();
+  expect(
+    requests.filter((r) => r.path === "/api/master/local-transfers/validate"),
+  ).toHaveLength(0);
+  await page.getByRole("textbox", { name: "目标前缀" }).fill("archive/");
+  await page.reload();
+  await expect(page.getByText("photos/01.jpg → archive/01.jpg")).toBeVisible();
+  await page.getByRole("button", { name: "运行预检" }).click();
+  await expect(page.getByText("节点预检通过", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "创建迁移任务", exact: true }).click();
+  await expect(
+    page.getByText("迁移任务已提交", { exact: true }).first(),
+  ).toBeVisible();
+  const submitted = requests.filter(
+    (r) =>
+      r.path.startsWith("/api/master/local-transfers") && r.method === "POST",
+  );
+  expect(submitted).toHaveLength(2);
+  expect(submitted[0].body).toEqual(submitted[1].body);
+  expect(submitted[0].body[0].keyMapping).toEqual({
+    mode: "REPLACE_PREFIX",
+    sourcePrefix: "photos/",
+    targetPrefix: "archive/",
+  });
+  expect(submitted[0].body[0].targetRelativePath).toBeUndefined();
+});
+
 test("shared local migration prechecks and submits all bindings without a storage ID", async ({
   page,
 }) => {
@@ -294,7 +333,8 @@ test("shared local migration prechecks and submits all bindings without a storag
   await page.reload();
   await expect(page.getByLabel("共享存储 ID")).toHaveCount(0);
   await expect(page.getByText(/节点提供的根目录|展示目录/)).toHaveCount(0);
-  await page.getByLabel("目标相对路径（可选）").fill("photos/renamed.jpg");
+  await select(page, "目标文件命名", "指定目标文件");
+  await page.getByLabel("目标相对路径").fill("photos/renamed.jpg");
   await page.getByRole("button", { name: /迁移选项/ }).click();
   await select(page, "节点分发方式", "均衡分发");
   await page.getByRole("button", { name: "运行预检" }).click();

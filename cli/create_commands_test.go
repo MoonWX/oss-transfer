@@ -166,6 +166,22 @@ func TestCreateDownloadPrechecksAndUsesNodeBindings(t *testing.T) {
 	}
 }
 
+func TestCreateDownloadMapping(t *testing.T) {
+	client := creationTestClient(t, creationExchange{
+		method: "POST", path: "/local-transfers/validate", response: `{"success":true,"data":{"valid":true,"nodeBindings":[{"valid":true,"pathType":"DIRECTORY"}]}}`,
+		inspect: func(rows []map[string]interface{}) {
+			want := map[string]interface{}{"mode": "REPLACE_PREFIX", "sourcePrefix": "photos/", "targetPrefix": "saved/"}
+			if !reflect.DeepEqual(rows[0]["keyMapping"], want) {
+				t.Fatal(rows)
+			}
+		},
+	})
+	_, err := runTaskCreate(client, []string{"oss-to-local", "source/src", "--prefix", "photos/", "--binding", "10.0.0.1=/mnt/data", "--mapping", "replace-prefix", "--target-prefix", "saved/", "--validate-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateUploadDerivesDistributionAndValidatesOnly(t *testing.T) {
 	client := creationTestClient(t, creationExchange{
 		method: "POST", path: "/local-transfers/validate", response: `{"success":true,"data":{"valid":true,"nodeBindings":[{"valid":true,"pathType":"DIRECTORY"},{"valid":true,"pathType":"DIRECTORY"}]}}`,
@@ -214,6 +230,9 @@ func TestCreateLocalValidationBeforeNetwork(t *testing.T) {
 		{"local-to-oss", "target/dst", "--binding", "10.0.0.1=/mnt/data", "--target-prefix", "x", "--target-key", "x"},
 		{"local-to-oss", "target/dst", "--binding", "10.0.0.1=/mnt/data", "--prefix", "x"},
 		{"oss-to-local", "source/src", "--binding", "10.0.0.1=/mnt/data", "--target-relative-path", "file"},
+		{"oss-to-local", "source/src", "--binding", "10.0.0.1=/mnt/data", "--mapping", "add-prefix", "--target-prefix", "../bad"},
+		{"oss-to-local", "source/src", "--binding", "10.0.0.1=/mnt/data", "--mapping", "exact-key", "--object-key", "x", "--target-key", "x/../bad"},
+		{"oss-to-local", "source/src", "--binding", "10.0.0.1=/mnt/data", "--mapping", "exact-key", "--object-key", "x", "--target-key", "safe", "--target-relative-path", "other"},
 		{"oss-to-local", "source/src", "--binding", "10.0.0.1=/mnt/data", "--object-key", "x", "--target-relative-path", "../file"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

@@ -1,46 +1,107 @@
-import { useId, useMemo, useState } from "react";
-import { alpha, Box, ToggleButton, ToggleButtonGroup } from "@mui/material";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useApi } from "../lib/api";
+import {
+  alpha,
+  Box,
+  MenuItem,
+  Select,
+  ToggleButton,
+  ToggleButtonGroup,
+} from "@mui/material";
 import { formatDate, formatNumber, t, useI18n } from "../lib/i18n";
-import { speedBasisNote } from "../lib/taskProgress";
+import { speedBasisNote, speedText } from "../lib/taskProgress";
 import {
   type Metric,
   type TransferPoint,
   plotTransfer,
+  smoothTransfer,
   reading,
 } from "../lib/transferChart";
 import { formatBytes } from "./Common";
 
-const time = (at: number) =>
-  formatDate(at, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const time = (at: number, withDate = false, seconds = true) =>
+  formatDate(at, {
+    ...(withDate ? { month: "2-digit", day: "2-digit" } : {}),
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(seconds ? { second: "2-digit" } : {}),
+  });
+const ranges = [1, 5, 10, 30, 60, 360, 1440];
+const rangeLabel = (m: number) =>
+  m < 60 ? t("最近 {n} 分钟", { n: m }) : t("最近 {n} 小时", { n: m / 60 });
+const menuStyle = {
+  fontSize: 12.5,
+  color: "primary.main",
+  "& .MuiSelect-icon": { color: "inherit", fontSize: 20 },
+  "& .MuiSelect-select": { py: 0.75, pl: 0.5 },
+};
 const count = (n: number) => formatNumber(n, { maximumFractionDigits: 1 });
 
 function label(metric: Metric, value?: number) {
   if (value == null) return "—";
   if (metric === "objects") return t("{n} 个", { n: formatNumber(value) });
   if (metric === "requests") return t("{n} 次/秒", { n: count(value) });
-  return value > 0 && value < 1
-    ? count(value) + " B/s"
-    : formatBytes(value) + "/s";
+  return speedText(value, formatBytes);
 }
 
-export default function TransferHistory({
-  points,
-}: {
+type HistoryProps = {
   points?: TransferPoint[];
-}) {
+  taskId: number;
+  generation?: number;
+  refreshMs: number;
+  active: boolean;
+};
+export default function TransferHistory({ points, ...props }: HistoryProps) {
   if (
     !points ||
     points.length < 2 ||
     points[0].at >= points[points.length - 1].at
   )
     return null;
-  return <Trends points={points} />;
+  return <Trends points={points} {...props} />;
 }
 
-function Trends({ points }: { points: TransferPoint[] }) {
+function Trends({
+  points: raw,
+  taskId,
+  generation,
+  active: running,
+  refreshMs,
+}: HistoryProps & { points: TransferPoint[] }) {
   useI18n();
   const [selected, setSelected] = useState<Metric>("speed");
   const [at, setAt] = useState<number>();
+  const [range, setRange] = useState(10);
+  const [average, setAverage] = useState(5);
+  // The usual detail request already carries ten minutes. Fetch aggregates
+  // only for a longer range, at most once a minute, never for a list row.
+  const extended = useApi<{
+    data: {
+      taskIndex: number;
+      generation?: number;
+      transferHistory?: TransferPoint[];
+    };
+  }>(
+    range > 10 ? `/api/master/tasks/${taskId}?historyMinutes=${range}` : null,
+    running && refreshMs ? Math.max(refreshMs, 60_000) : 0,
+  );
+  // Reconcile a completed run immediately instead of leaving the last
+  // minute frozen at the previous poll after refresh stops.
+  const previouslyActive = useRef(running);
+  const refreshLong = extended.refresh;
+  useEffect(() => {
+    if (previouslyActive.current && !running && range > 10) void refreshLong();
+    previouslyActive.current = running;
+  }, [running, range, refreshLong]);
+  const series = extended.data?.data;
+  const archived =
+    range > 10 &&
+    series?.taskIndex === taskId &&
+    (generation == null || generation === series.generation)
+      ? series.transferHistory
+      : undefined;
+  const minutes = !!archived?.length;
+  const source = minutes ? archived! : raw;
   const fill = useId();
   const options = [
     ["speed", t("传输速度")],
@@ -48,19 +109,34 @@ function Trends({ points }: { points: TransferPoint[] }) {
     ["requests", t("请求速率")],
   ] as const;
   const available = options.filter(([key]) =>
-    points.some((p) => reading(p, key) != null),
+    source.some((p) => reading(p, key) != null),
   );
   const metric =
     available.find(([key]) => key === selected)?.[0] ??
     available[0]?.[0] ??
     "speed";
-  const { top, coordinates, segments } = useMemo(
-    () => plotTransfer(points, metric),
-    [points, metric],
+  const points = useMemo(() => {
+    if (minutes) return source;
+    const data = average === 30 ? smoothTransfer(source, metric) : source;
+    const cutoff = data[data.length - 1].at - range * 60_000;
+    return data.filter((v) => v.at >= cutoff);
+  }, [source, average, metric, range, minutes]);
+  const { top, divisions, order, unit, coordinates, segments } = useMemo(
+    () => plotTransfer(points, metric, minutes),
+    [points, metric, minutes],
   );
+  const ticks = Array.from({ length: divisions + 1 }, (_, index) => index);
+  const unitLabel =
+    metric === "speed"
+      ? ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"][order]
+      : metric === "requests"
+        ? t("次/秒")
+        : "";
   if (!available.length) return null;
   const first = points[0],
     last = points[points.length - 1];
+  const showDate =
+    minutes && new Date(first.at).getDate() !== new Date(last.at).getDate();
   const active = at == null ? -1 : points.findIndex((p) => p.at === at);
   const focus = points[active],
     cross = coordinates[active];
@@ -127,7 +203,73 @@ function Trends({ points }: { points: TransferPoint[] }) {
       </ToggleButtonGroup>
       <Box
         sx={{
-          mt: 2.75,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          mt: 0.75,
+          mb: 1.25,
+          gap: 0.5,
+        }}
+      >
+        {metric === "objects" ? null : range > 10 ? (
+          <Box
+            component="span"
+            sx={{ color: "text.secondary", fontSize: 12.5, pl: 0.5 }}
+          >
+            {t("1 分钟均值")}
+          </Box>
+        ) : (
+          <Select
+            size="small"
+            variant="standard"
+            disableUnderline
+            inputProps={{ "aria-label": t("平均时长") }}
+            value={average}
+            onChange={(e) => {
+              setAt(undefined);
+              setAverage(Number(e.target.value));
+            }}
+            sx={menuStyle}
+          >
+            {[5, 30].map((value) => (
+              <MenuItem key={value} value={value}>
+                {t("{n} 秒均值", { n: value })}
+              </MenuItem>
+            ))}
+          </Select>
+        )}
+        <Select
+          size="small"
+          variant="standard"
+          disableUnderline
+          inputProps={{ "aria-label": t("时间范围") }}
+          value={range}
+          sx={{ ...menuStyle, ml: "auto" }}
+          onChange={(e) => {
+            setAt(undefined);
+            setRange(Number(e.target.value));
+          }}
+        >
+          {ranges.map((m) => (
+            <MenuItem key={m} value={m}>
+              {rangeLabel(m)}
+            </MenuItem>
+          ))}
+        </Select>
+      </Box>
+      {range > 10 && extended.error && (
+        <Box
+          role="alert"
+          sx={{ typography: "caption", color: "error.main", mb: 1 }}
+        >
+          {extended.error}
+        </Box>
+      )}
+      <Box
+        aria-busy={range > 10 && !minutes && extended.loading}
+        sx={{
+          visibility: range > 10 && !minutes ? "hidden" : "visible",
           display: "grid",
           gridTemplateColumns: "max-content minmax(0,1fr)",
           columnGap: 1.25,
@@ -149,9 +291,17 @@ function Trends({ points }: { points: TransferPoint[] }) {
             minWidth: 50,
           }}
         >
-          <span>{top ? label(metric, top) : ""}</span>
-          <span>{top ? label(metric, top / 2) : ""}</span>
-          <span>0</span>
+          {ticks.map((i) => (
+            <span key={i}>
+              {i === divisions
+                ? "0"
+                : !top
+                  ? ""
+                  : formatNumber((top * (divisions - i)) / divisions / unit, {
+                      maximumSignificantDigits: 5,
+                    }) + (i === 0 && unitLabel ? " " + unitLabel : "")}
+            </span>
+          ))}
         </Box>
         <Box
           role="slider"
@@ -161,7 +311,7 @@ function Trends({ points }: { points: TransferPoint[] }) {
           aria-valuemax={points.length - 1}
           aria-valuenow={active >= 0 ? active : points.length - 1}
           aria-valuetext={
-            time((focus ?? last).at) +
+            time((focus ?? last).at, showDate) +
             " " +
             (detail ?? label(metric, coordinates.at(-1)?.value))
           }
@@ -204,7 +354,7 @@ function Trends({ points }: { points: TransferPoint[] }) {
             event.preventDefault();
           }}
           sx={{
-            height: 105,
+            height: 150,
             mr: 0.5,
             position: "relative",
             touchAction: "pan-y",
@@ -229,7 +379,9 @@ function Trends({ points }: { points: TransferPoint[] }) {
             </defs>
             <Box
               component="path"
-              d="M0 0H100 M0 50H100 M0 100H100"
+              d={ticks
+                .map((i) => "M0 " + (100 * i) / divisions + "H100")
+                .join(" ")}
               vectorEffect="non-scaling-stroke"
               strokeDasharray="4 3"
               sx={{ stroke: (theme) => theme.palette.divider }}
@@ -302,7 +454,9 @@ function Trends({ points }: { points: TransferPoint[] }) {
                   overflowWrap: "anywhere",
                 }}
               >
-                <Box sx={{ color: "text.secondary" }}>{time(focus.at)}</Box>
+                <Box sx={{ color: "text.secondary" }}>
+                  {time(focus.at, showDate)}
+                </Box>
                 <Box sx={{ fontWeight: 600 }}>{detail}</Box>
                 {note}
                 {metric === "requests" &&
@@ -328,19 +482,50 @@ function Trends({ points }: { points: TransferPoint[] }) {
           aria-hidden
           sx={{
             gridColumn: 2,
+            position: "relative",
+            minHeight: 14,
             display: "flex",
             justifyContent: "space-between",
             mr: 0.5,
           }}
         >
-          <span>{time(first.at)}</span>
-          <Box
-            component="span"
-            sx={{ "@container (max-width: 340px)": { display: "none" } }}
-          >
-            {time((first.at + last.at) / 2)}
-          </Box>
-          <span>{time(last.at)}</span>
+          {last.at === first.at ? (
+            <Box component="span" sx={{ ml: "auto" }}>
+              {time(last.at)}
+            </Box>
+          ) : (
+            [0, 1, 2, 3, 4].map((i) => (
+              <Box
+                key={i}
+                component="span"
+                sx={{
+                  position: "absolute",
+                  left: 25 * i + "%",
+                  transform:
+                    i === 0
+                      ? "none"
+                      : i === 4
+                        ? "translateX(-100%)"
+                        : "translateX(-50%)",
+                  whiteSpace: "nowrap",
+                  ...(i % 2 === 1
+                    ? { "@container (max-width: 430px)": { display: "none" } }
+                    : i === 2
+                      ? { "@container (max-width: 326px)": { display: "none" } }
+                      : {}),
+                  ...(last.at - first.at < 4000 && i > 0 && i < 4
+                    ? { display: "none" }
+                    : {}),
+                }}
+              >
+                {time(
+                  first.at + ((last.at - first.at) * i) / 4,
+                  showDate && (i === 0 || i === 4),
+                  !minutes || last.at - first.at < 240000,
+                )}
+              </Box>
+            ))
+          )}
         </Box>
       </Box>
     </Box>

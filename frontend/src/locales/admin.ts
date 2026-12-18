@@ -663,11 +663,10 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
       en: "Path-style applies to endpoints with a port, IP addresses, localhost, single-label hosts and domains ending in .internal, .local or .lan. Other endpoints use Virtual-hosted.",
       ja: "ポート指定がある場合、またはホストが IP アドレス、localhost、ドットのない名前、.internal・.local・.lan で終わるドメインの場合は Path-style、それ以外は Virtual-hosted を使用します。",
     },
-  "Endpoint 需以 http:// 或 https:// 开头，且只包含主机和可选端口，例如 https://s3.example.com 或 http://10.0.0.5:9000":
-    {
-      en: "The endpoint must start with http:// or https:// and contain only a host and an optional port, for example https://s3.example.com or http://10.0.0.5:9000",
-      ja: "エンドポイントは http:// または https:// で始め、ホストと任意のポートのみを指定してください（例：https://s3.example.com、http://10.0.0.5:9000）",
-    },
+  "Endpoint 只需主机名或 IP，可带端口。": {
+    en: "Enter a hostname or IP address with an optional port.",
+    ja: "ホスト名または IP アドレスを入力してください。ポートは任意です。",
+  },
   "寻址方式：{style}。": {
     en: "Addressing: {style}.",
     ja: "アドレス指定：{style}。",

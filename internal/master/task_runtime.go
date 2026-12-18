@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ type taskRuntime struct {
 	sharedProofs map[int64]string
 	rates        map[int64]taskRateCache
 	history      map[int64]*transferSeries
+	historyClear map[int64]bool
 	// The latest scan_start reply per task, and tasks whose scan checkpoint
 	// waits for a member that speaks its scan protocol (see scan_activity.go).
 	scans        map[int64]scanSample
@@ -76,6 +78,9 @@ func newTaskRuntime(s *Server) *taskRuntime {
 	t := &taskRuntime{repo: task.New(s.store), server: s, ctx: ctx, cancel: cancel, active: map[int64]*taskRun{}, sharedProofs: map[int64]string{}, rates: map[int64]taskRateCache{}, observeAfter: map[int64]int{}, stopProgress: map[int64]*stopObservation{}, wake: make(chan struct{}, 1), now: time.Now}
 	t.leases = newTaskLeases(t)
 	t.cleanup = newTaskCleanupRuntime(t)
+	if err := t.restoreHistory(); err != nil {
+		log.Printf("restore transfer charts: %v", err)
+	}
 	return t
 }
 
@@ -91,6 +96,7 @@ func (s *Server) Start() {
 		return
 	}
 	t.started = true
+	t.workers.Go(t.historyLoop)
 	if s.queues != nil {
 		t.workers.Go(func() { s.queues.run(t.ctx) })
 	}
@@ -107,6 +113,9 @@ func (t *taskRuntime) close() {
 	t.cancel()
 	t.mu.Unlock()
 	t.workers.Wait()
+	if err := t.flushHistory(); err != nil {
+		log.Printf("save transfer charts on shutdown: %v", err)
+	}
 }
 func (t *taskRuntime) loop() {
 	defer t.workers.Done()

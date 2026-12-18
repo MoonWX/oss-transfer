@@ -263,10 +263,10 @@ func TestStorageCheckFallsBackToBucketListingOnOlderAgents(t *testing.T) {
 
 func TestStorageEndpointValidationIsLocalized(t *testing.T) {
 	f := newAgentHTTPFixture(t)
-	config := storageCheckConfig("host.docker.internal:18333", nil)
+	config := storageCheckConfig("ftp://host.docker.internal:18333", nil)
 	code, _, body, err := localizedRequest(f.http.Client(), "POST", f.http.URL+"/api/master/s3-config", f.admin, "zh-CN", config)
-	if err != nil || code != 400 || !strings.HasPrefix(fmt.Sprint(body["message"]), "Endpoint 需以 http:// 或 https:// 开头") {
-		t.Fatalf("endpoint without scheme: HTTP %d %v %v", code, body, err)
+	if err != nil || code != 400 || body["message"] != "Endpoint 只需主机名或 IP，可带端口。" {
+		t.Fatalf("unsupported endpoint scheme: HTTP %d %v %v", code, body, err)
 	}
 }
 

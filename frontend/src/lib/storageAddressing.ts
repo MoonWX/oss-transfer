@@ -1,3 +1,12 @@
+/** Preserve explicit schemes and ports, including the default port, which
+ * affects automatic addressing. Never retry failed TLS over cleartext. */
+export function storageEndpoint(input: string) {
+  const address = input.trim();
+  if (!address || address.includes("://")) return address;
+  const scheme = /:80\/?$/.test(address) ? "http" : "https";
+  return scheme + "://" + address;
+}
+
 /**
  * Automatic addressing, as the Agent resolves it (transferstore.AutoPathStyle):
  * path-style when the endpoint has an explicit port, or its host is an IP
@@ -47,13 +56,15 @@ function ipv4(host: string) {
  * without credentials, path, query or fragment, like the Master requires.
  */
 export function validEndpoint(endpoint: string) {
-  const value = endpoint.trim();
-  if (!/^https?:\/\/[^/?#\s]+\/?$/i.test(value)) return false;
+  const value = storageEndpoint(endpoint);
+  if (!/^https?:\/\/[^/?#\s@\\]+\/?$/i.test(value) || /:\/?$/.test(value))
+    return false;
   try {
     const url = new URL(value);
     return (
       (url.protocol === "http:" || url.protocol === "https:") &&
       url.hostname !== "" &&
+      url.port !== "0" &&
       !url.username &&
       !url.password
     );

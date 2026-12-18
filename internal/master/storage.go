@@ -267,6 +267,20 @@ func redactStorageError(err error, configs []storageconfig.Config) error {
 	}
 	return redactedStorageError{error: err, message: strings.NewReplacer(pairs...).Replace(err.Error())}
 }
+
+// Only storage connections accept a bare authority. Do not downgrade TLS
+// on a failed connection or change an operator's explicit scheme or port.
+func storageEndpoint(input string) string {
+	v := strings.TrimSpace(input)
+	if v == "" || strings.Contains(v, "://") {
+		return v
+	}
+	if strings.HasSuffix(strings.TrimSuffix(v, "/"), ":80") {
+		return "http://" + v
+	}
+	return "https://" + v
+}
+
 func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		storageconfig.Config
@@ -311,6 +325,7 @@ func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 	if request.SessionToken != nil {
 		request.Config.SessionToken = *request.SessionToken
 	}
+	request.Config.Endpoint = storageEndpoint(request.Config.Endpoint)
 	if err := storageconfig.Validate(request.Config); err != nil {
 		fail(w, 400, err.Error())
 		return

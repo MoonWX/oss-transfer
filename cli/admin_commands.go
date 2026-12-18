@@ -267,6 +267,19 @@ func invitationMasterURL(client *ApiClient, o commandOptions) (string, error) {
 	return strings.TrimSuffix(client.baseUrl, "/api/master"), nil
 }
 
+// Only storage connections accept a bare authority. Do not downgrade TLS
+// on a failed connection or change an operator's explicit scheme or port.
+func storageEndpoint(input string) string {
+	v := strings.TrimSpace(input)
+	if v == "" || strings.Contains(v, "://") {
+		return v
+	}
+	if strings.HasSuffix(strings.TrimSuffix(v, "/"), ":80") {
+		return "http://" + v
+	}
+	return "https://" + v
+}
+
 func runStorageAdmin(client *ApiClient, action string, args []string) (map[string]interface{}, error) {
 	switch action {
 	case "list":
@@ -400,7 +413,7 @@ func runStorageAdmin(client *ApiClient, action string, args []string) (map[strin
 			}
 		}
 		if o.Has("endpoint") {
-			body["endpoint"] = strings.TrimSpace(o.Value("endpoint"))
+			body["endpoint"] = storageEndpoint(o.Value("endpoint"))
 		}
 		if o.Has("region") {
 			body["region"] = strings.TrimSpace(o.Value("region"))
@@ -456,7 +469,7 @@ func runStorageAdmin(client *ApiClient, action string, args []string) (map[strin
 			}
 		}
 		endpoint, err := url.Parse(body["endpoint"].(string))
-		if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
+		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || strings.Contains(body["endpoint"].(string), "#") || strings.HasSuffix(endpoint.Host, ":") || (endpoint.EscapedPath() != "" && endpoint.EscapedPath() != "/") {
 			return nil, cliErrorf("Endpoint 必须是 http:// 或 https:// 地址，且不得包含用户名或密码，例如 https://s3.example.com 或 http://10.0.0.5:9000")
 		}
 		var result map[string]interface{}

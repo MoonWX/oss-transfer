@@ -3,6 +3,7 @@ export type TransferPoint = {
   objects: number;
   bytesPerSecond?: number;
   basis?: string;
+  breakBefore?: boolean;
   requests?: Record<"list" | "get" | "head" | "put", number>;
 };
 export type Metric = "speed" | "objects" | "requests";
@@ -18,31 +19,94 @@ export function reading(point: TransferPoint, metric: Metric) {
   return n != null && Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
-// Use a common unit and two equal divisions. An all-zero series belongs at
-// the baseline, with no invented upper reading. The object axis is integral.
-function ceiling(peak: number, metric: Metric) {
-  if (peak === 0) return 0;
-  const unit =
-    metric === "speed"
-      ? 1024 ** Math.max(0, Math.floor(Math.log2(peak) / 10))
-      : 1;
-  const power = Math.pow(10, Math.floor(Math.log10(peak / unit / 2)));
-  const step = unit * Math.max(power, metric === "objects" ? 1 : 0.1);
-  return Math.ceil(peak / (step * 2)) * step * 2;
+// Choose a shared unit and readable 1/2/2.5/5 ticks. Keep the true zero
+// baseline and never clip an outlier or invent fractional object counts.
+export function transferScale(peak: number, metric: Metric) {
+  const order =
+    metric === "speed" && peak >= 1024
+      ? Math.min(5, Math.floor(Math.log2(peak) / 10))
+      : 0;
+  const unit = 1024 ** order;
+  if (!peak) return { top: 0, divisions: 1, unit, order };
+  const goal = peak / unit / 5;
+  const power = 10 ** Math.floor(Math.log10(goal));
+  const step =
+    [1, 2, 2.5, 5, 10]
+      .map((factor) => factor * power)
+      .find(
+        (n) => n >= goal && (metric !== "objects" || Number.isInteger(n)),
+      ) ?? 1;
+  const divisions = Math.max(1, Math.ceil(peak / unit / step - 1e-10));
+  return { top: divisions * step * unit, divisions, unit, order };
 }
 
-export function plotTransfer(points: TransferPoint[], metric: Metric) {
-  const first = points[0].at,
-    span = points[points.length - 1].at - first;
+function separated(
+  a: TransferPoint,
+  b: TransferPoint,
+  metric: Metric,
+  minutes: boolean,
+) {
+  return (
+    b.breakBefore ||
+    b.at - a.at > (minutes ? 120_000 : 10_000) ||
+    (metric === "speed" && a.basis !== b.basis)
+  );
+}
+
+// Weight the trailing window by elapsed time. A delayed refresh should not
+// count like several consecutive observations, nor bridge a missing sample.
+export function smoothTransfer(points: TransferPoint[], metric: Metric) {
+  if (metric === "objects") return points;
+  return points.map((p, i) => {
+    if (reading(p, metric) == null) return p;
+    let weight = 0,
+      speed = 0;
+    const requests = { list: 0, get: 0, head: 0, put: 0 };
+    const start = p.at - 30_000;
+    for (let j = i; j >= 0 && points[j].at > start; j--) {
+      const v = points[j];
+      if (reading(v, metric) == null) break;
+      const prev = points[j - 1];
+      const boundary =
+        !prev ||
+        separated(prev, v, metric, false) ||
+        reading(prev, metric) == null;
+      const elapsed = boundary
+        ? Math.min(1000, v.at - start)
+        : v.at - Math.max(prev.at, start);
+      weight += elapsed;
+      if (metric === "speed") speed += v.bytesPerSecond! * elapsed;
+      else if (v.requests) {
+        for (const key of ["list", "get", "head", "put"] as const)
+          requests[key] += v.requests[key] * elapsed;
+      }
+      if (boundary) break;
+    }
+    if (!weight) return p;
+    if (metric === "speed") return { ...p, bytesPerSecond: speed / weight };
+    for (const key of ["list", "get", "head", "put"] as const)
+      requests[key] /= weight;
+    return { ...p, requests };
+  });
+}
+
+export function plotTransfer(
+  points: TransferPoint[],
+  metric: Metric,
+  minutes = false,
+) {
+  const first = points[0]?.at ?? 0,
+    span = (points.at(-1)?.at ?? first) - first;
   const values = points.map((p) => reading(p, metric));
-  const top = ceiling(
+  const scale = transferScale(
     values.reduce<number>((a, b) => Math.max(a, b ?? 0), 0),
     metric,
   );
+  const { top } = scale;
   const coordinates = points.map((p, i) => {
     const value = values[i];
     return {
-      x: ((p.at - first) * 100) / span,
+      x: span ? ((p.at - first) * 100) / span : 100,
       y: value == null ? undefined : top ? 100 - (value / top) * 100 : 100,
       value,
     };
@@ -56,11 +120,7 @@ export function plotTransfer(points: TransferPoint[], metric: Metric) {
     }
     // An idle sync task stops polling. Never interpolate across a missing
     // reading, an expired sample, or a change from source to target bytes.
-    if (
-      prev == null ||
-      points[i].at - points[prev].at > 10_000 ||
-      (metric === "speed" && points[i].basis !== points[prev].basis)
-    ) {
+    if (prev == null || separated(points[prev], points[i], metric, minutes)) {
       segments.push({ start: i, end: i, path: `M${x} ${y}` });
     } else {
       const last = segments[segments.length - 1];
@@ -69,5 +129,5 @@ export function plotTransfer(points: TransferPoint[], metric: Metric) {
     }
     prev = i;
   }
-  return { top, coordinates, segments };
+  return { ...scale, coordinates, segments };
 }

@@ -134,7 +134,7 @@ When uploading local files, the Agent needs read permission on the source direct
 
 ### 6. Follow progress
 
-Open a task in **Transfer tasks** to stop, resume or change its limits. Under **Transfer statistics**, switch between throughput, copied objects and request rate for the last ten minutes of samples. The Master keeps the series in memory and starts collecting again after a restart.
+**Transfer tasks** shows current speeds. After scanning finishes and progress stabilizes, the list and details show the estimated time remaining. Open a task to stop it, resume it or change its limits. Under **Transfer statistics**, view speed, copied objects and request rates for up to 24 hours. Saved samples survive a Master restart.
 
 <p align="center"><img src="docs/images/task-detail.en.png" width="480" alt="Task details and transfer history"></p>
 

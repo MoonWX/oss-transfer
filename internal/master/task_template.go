@@ -57,6 +57,8 @@ func taskTemplate(p task.Parent) (string, map[string]any, error) {
 			row["destinationEndpoint"] = local
 			if s.TargetKey != "" {
 				row["targetRelativePath"] = s.TargetKey
+			} else if s.MappingMode == "ADD_PREFIX" || s.MappingMode == "REPLACE_PREFIX" {
+				row["keyMapping"] = taskMapping{Mode: s.MappingMode, SourcePrefix: s.ReplaceSourcePrefix, TargetPrefix: s.TargetPrefix}
 			}
 			if s.RangedDownload != "" {
 				row["rangedDownload"] = s.RangedDownload

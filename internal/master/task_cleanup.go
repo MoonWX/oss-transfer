@@ -263,6 +263,9 @@ func (c *taskCleanupRuntime) step(ctx context.Context, id int64) error {
 	if p.Cleanup.Phase == "MASTER" {
 		_, done, err := c.tasks.repo.PurgePage(ctx, id)
 		if done {
+			c.tasks.mu.Lock()
+			c.tasks.dropTransferLocked(id)
+			c.tasks.mu.Unlock()
 			c.forget(id)
 		}
 		return err

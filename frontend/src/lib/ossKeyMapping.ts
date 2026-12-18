@@ -24,6 +24,12 @@ export const keyMappingLabels: Record<OssKeyMappingMode, string> = {
   },
 };
 
+export function mappingLabel(mode: OssKeyMappingMode, local = false) {
+  if (local && mode === "PRESERVE") return tr("保留原路径");
+  if (local && mode === "EXACT_KEY") return tr("指定目标文件");
+  return keyMappingLabels[mode];
+}
+
 export function mappingModes(sourceMode: OssSourceMode): OssKeyMappingMode[] {
   return [
     "PRESERVE",
@@ -90,9 +96,31 @@ export function mappingExample(
   return `${JSON.stringify(sourceKey)} → ${JSON.stringify(mapDestinationKey(sourceKey, mapping))}`;
 }
 
+// Local targets must be portable relative paths. Keep literal spaces and
+// the distinction between a replacement string and an added directory.
+export function validateDownloadMapping(
+  mapping?: OssKeyMapping,
+  sourceKey?: string,
+) {
+  if (!mapping || mapping.mode === "PRESERVE") return;
+  const name = mapping.targetPrefix
+    ? mapping.targetPrefix.replace(/\/$/, "")
+    : mapping.targetKey;
+  if (name == null) return; // An empty replacement removes the source prefix.
+  const invalid = (path: string) =>
+    /^.:/.test(path) ||
+    /[\\\0]/.test(path) ||
+    path.split("/").some((part) => !part || part === "." || part === "..");
+  if (
+    invalid(name) ||
+    (sourceKey && invalid(mapDestinationKey(sourceKey, mapping)))
+  )
+    throw new Error(tr("请填写目标目录内的相对路径，不能包含 .. 或反斜杠。"));
+}
+
 export function validateOssKeyMapping(
   row: Record<string, unknown>,
-  kind: "buckets" | "tasks" = "buckets",
+  kind: "buckets" | "tasks" | "local" = "buckets",
 ) {
   const optionalString = (value: unknown, field: string) => {
     if (value != null && typeof value !== "string")
@@ -131,6 +159,17 @@ export function validateOssKeyMapping(
   const objectKey = row.objectKey || endpoint?.objectKey;
   if (objectKey && prefix)
     throw new Error(tr("objectKey 与 prefix 不能同时填写。"));
+  if (
+    kind === "local" &&
+    row.direction === "OSS_TO_LOCAL" &&
+    row.targetRelativePath
+  ) {
+    optionalString(row.targetRelativePath, "targetRelativePath");
+    validateDownloadMapping({
+      mode: "EXACT_KEY",
+      targetKey: row.targetRelativePath as string,
+    });
+  }
   if (row.keyMapping == null) return;
   if (typeof row.keyMapping !== "object" || Array.isArray(row.keyMapping))
     throw new Error(tr("keyMapping 必须是对象。"));
@@ -149,6 +188,14 @@ export function validateOssKeyMapping(
       throw new Error(
         tr("REPLACE_PREFIX 的 sourcePrefix 必须与源 prefix 完全一致。"),
       );
+  }
+  if (kind === "local" && row.direction === "OSS_TO_LOCAL") {
+    if (row.targetRelativePath && mapping.targetKey !== row.targetRelativePath)
+      throw new Error(tr("目标命名与 targetRelativePath 冲突。"));
+    validateDownloadMapping(
+      mapping as OssKeyMapping,
+      objectKey as string | undefined,
+    );
   }
   const allowed =
     mapping.mode === "ADD_PREFIX"

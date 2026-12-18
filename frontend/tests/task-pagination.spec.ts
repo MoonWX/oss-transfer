@@ -16,6 +16,27 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("a single page keeps its size selector next to the range", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1640, height: 740 });
+  await page.route("**/api/master/status", (r) =>
+    r.fulfill({ json: { tasks: records(16) } }),
+  );
+  await page.goto("/tasks");
+  const nav = page.getByRole("navigation", { name: "任务分页" });
+  const select = nav.getByRole("combobox", { name: "每页" });
+  await select.click();
+  await page.getByRole("option", { name: "100", exact: true }).click();
+  await expect(nav).toContainText("1–16 / 16");
+  const rangeBox = await nav
+    .getByText("1–16 / 16", { exact: true })
+    .boundingBox();
+  const field = await select.boundingBox();
+  expect(field!.width).toBeLessThan(121);
+  expect(field!.x - rangeBox!.x - rangeBox!.width).toBeLessThan(32);
+});
+
 test("page links, jumps and saved page sizes keep the current task range accessible", async ({
   page,
 }) => {

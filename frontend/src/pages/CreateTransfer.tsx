@@ -91,7 +91,9 @@ import {
 } from "../lib/taskBandwidth";
 import {
   buildKeyMapping,
-  keyMappingLabels,
+  mappingLabel,
+  mapDestinationKey,
+  validateDownloadMapping,
   mappingModes,
   validateOssKeyMapping,
   type OssKeyMappingMode,
@@ -176,7 +178,6 @@ const rowProblems = (problems: unknown, rows: number) =>
       ? tr("第 {value1} 项：", { value1: numbered[1] }) + numbered[2]
       : numbered[2];
   });
-const optional = (value: string) => value.trim() || undefined;
 
 function validateOssDestination(
   sourceAlias: unknown,
@@ -502,12 +503,16 @@ function TransferEditor({
         // destination, including switches via a third endpoint type.
         if (isLocalDirection(current.direction)) {
           next.bindings = [{ executionNodeIp: "", localPath: "" }];
-          next.targetRelativePath = "";
+        }
+        if (
+          current.direction === "OSS_TO_LOCAL" ||
+          next.direction === "OSS_TO_LOCAL"
+        ) {
+          next.ossMappingMode = "PRESERVE";
         }
       }
       if (patch.sourceMode && patch.sourceMode !== current.sourceMode) {
         next.sourceSelection = "";
-        next.targetRelativePath = "";
       }
       if (
         patch.ossMappingMode &&
@@ -553,6 +558,18 @@ function TransferEditor({
       throw new Error(tr("请选择目标存储连接并填写目标存储桶。"));
     if (sourceOss && form.sourceMode !== "all" && !form.sourceSelection)
       throw new Error(tr("请填写源对象前缀或对象 Key。"));
+    const keyMapping = buildKeyMapping(
+      form.sourceMode,
+      form.sourceSelection,
+      form.ossMappingMode,
+      form.ossTargetPrefix,
+      form.ossTargetKey,
+    );
+    if (form.direction === "OSS_TO_LOCAL")
+      validateDownloadMapping(
+        keyMapping,
+        form.sourceMode === "object" ? form.sourceSelection : undefined,
+      );
     const common = {
       ...criteria,
       callbackDraftId: withCallback ? form.callbackDraftId : undefined,
@@ -599,13 +616,7 @@ function TransferEditor({
         prefix: form.sourceMode === "prefix" ? form.sourceSelection : undefined,
         objectKey:
           form.sourceMode === "object" ? form.sourceSelection : undefined,
-        keyMapping: buildKeyMapping(
-          form.sourceMode,
-          form.sourceSelection,
-          form.ossMappingMode,
-          form.ossTargetPrefix,
-          form.ossTargetKey,
-        ),
+        keyMapping,
         overwrite: form.conflictPolicy === "OVERWRITE",
         // SKIP and OVERWRITE keep the payload sent before the policy existed.
         conflictPolicy:
@@ -682,10 +693,10 @@ function TransferEditor({
       conflictPolicy: form.conflictPolicy,
       sourceEndpoint: sourceOss ? ossEndpoint : localEndpoint,
       destinationEndpoint: sourceOss ? localEndpoint : ossEndpoint,
+      // Keep the single-file request readable by earlier Masters.
       targetRelativePath:
-        form.direction === "OSS_TO_LOCAL" && form.sourceMode === "object"
-          ? optional(form.targetRelativePath)
-          : undefined,
+        keyMapping?.mode === "EXACT_KEY" ? keyMapping.targetKey : undefined,
+      keyMapping: keyMapping?.mode === "EXACT_KEY" ? undefined : keyMapping,
       // The default is omitted so requests stay unchanged for "auto".
       rangedDownload:
         form.direction === "OSS_TO_LOCAL" && form.rangedDownload === "off"
@@ -831,7 +842,7 @@ function TransferEditor({
             value1: index + 1,
           }),
         );
-      if (batchKind !== "local") {
+      if (batchKind !== "local" || row.direction === "OSS_TO_LOCAL") {
         try {
           validateOssKeyMapping(row, batchKind);
         } catch (error) {
@@ -842,6 +853,8 @@ function TransferEditor({
             }),
           );
         }
+      }
+      if (batchKind !== "local") {
         validateOssDestination(
           row.sourceS3Alias,
           row.sourceBucket,
@@ -1163,6 +1176,67 @@ function TransferEditor({
     }
   };
 
+  const download = form.direction === "OSS_TO_LOCAL";
+  const exampleKey =
+    form.sourceMode === "object"
+      ? form.sourceSelection
+      : (form.sourceMode === "prefix" ? form.sourceSelection : "") + "01.jpg";
+  const exampleTarget = mapDestinationKey(exampleKey, {
+    mode: form.ossMappingMode,
+    sourcePrefix: form.sourceSelection,
+    targetPrefix: form.ossTargetPrefix,
+    targetKey: form.ossTargetKey,
+  });
+  const namingFields = (
+    <>
+      <SelectField
+        label={download ? tr("目标文件命名") : tr("目标对象命名")}
+        value={form.ossMappingMode}
+        onChange={(event) =>
+          update({
+            ossMappingMode: event.target.value as OssKeyMappingMode,
+          })
+        }
+      >
+        {mappingModes(form.sourceMode).map((mode) => (
+          <MenuItem key={mode} value={mode}>
+            {mappingLabel(mode, download)}
+          </MenuItem>
+        ))}
+      </SelectField>
+      {form.ossMappingMode !== "PRESERVE" && (
+        <TextField
+          required={form.ossMappingMode !== "REPLACE_PREFIX"}
+          label={
+            form.ossMappingMode === "EXACT_KEY"
+              ? download
+                ? tr("目标相对路径")
+                : tr("目标对象 Key")
+              : download
+                ? tr("目标前缀")
+                : tr("目标对象前缀")
+          }
+          value={
+            form.ossMappingMode === "EXACT_KEY"
+              ? form.ossTargetKey
+              : form.ossTargetPrefix
+          }
+          onChange={(event) =>
+            update(
+              form.ossMappingMode === "EXACT_KEY"
+                ? { ossTargetKey: event.target.value }
+                : { ossTargetPrefix: event.target.value },
+            )
+          }
+          placeholder={
+            form.ossMappingMode === "EXACT_KEY"
+              ? "archive/renamed.txt"
+              : "archive/"
+          }
+        />
+      )}
+    </>
+  );
   const localFields = (
     <>
       {localNodes.error && (
@@ -1340,14 +1414,32 @@ function TransferEditor({
           onChange={(skipSharedCheck) => update({ skipSharedCheck })}
         />
       )}
-      {form.direction === "OSS_TO_LOCAL" && form.sourceMode === "object" && (
-        <TextField
-          label={tr("目标相对路径（可选）")}
-          value={form.targetRelativePath}
-          onChange={(e) => update({ targetRelativePath: e.target.value })}
-          placeholder="archive/renamed-file.zip"
-          helperText={tr("指定单个对象在目标目录内的文件名或相对路径。")}
-        />
+      {download && (
+        <>
+          <Box
+            sx={
+              form.ossMappingMode === "PRESERVE"
+                ? { display: "grid" }
+                : pairGrid
+            }
+          >
+            {namingFields}
+          </Box>
+          {form.ossMappingMode !== "PRESERVE" &&
+            exampleKey &&
+            exampleTarget &&
+            exampleTarget !== exampleKey &&
+            (form.sourceMode !== "prefix" || form.sourceSelection) && (
+              <Typography
+                component="div"
+                variant="caption"
+                color="text.secondary"
+                sx={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}
+              >
+                {exampleKey} → {exampleTarget}
+              </Typography>
+            )}
+        </>
       )}
     </>
   );
@@ -1471,50 +1563,7 @@ function TransferEditor({
               )}
             </>
           ) : (
-            <>
-              <SelectField
-                label={tr("目标对象命名")}
-                value={form.ossMappingMode}
-                onChange={(event) =>
-                  update({
-                    ossMappingMode: event.target.value as OssKeyMappingMode,
-                  })
-                }
-              >
-                {mappingModes(form.sourceMode).map((mode) => (
-                  <MenuItem key={mode} value={mode}>
-                    {keyMappingLabels[mode]}
-                  </MenuItem>
-                ))}
-              </SelectField>
-              {form.ossMappingMode !== "PRESERVE" && (
-                <TextField
-                  required={form.ossMappingMode !== "REPLACE_PREFIX"}
-                  label={
-                    form.ossMappingMode === "EXACT_KEY"
-                      ? tr("目标对象 Key")
-                      : tr("目标对象前缀")
-                  }
-                  value={
-                    form.ossMappingMode === "EXACT_KEY"
-                      ? form.ossTargetKey
-                      : form.ossTargetPrefix
-                  }
-                  onChange={(event) =>
-                    update(
-                      form.ossMappingMode === "EXACT_KEY"
-                        ? { ossTargetKey: event.target.value }
-                        : { ossTargetPrefix: event.target.value },
-                    )
-                  }
-                  placeholder={
-                    form.ossMappingMode === "EXACT_KEY"
-                      ? "archive/renamed.txt"
-                      : "archive/"
-                  }
-                />
-              )}
-            </>
+            namingFields
           )}
         </>
       )}

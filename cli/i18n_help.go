@@ -522,6 +522,7 @@ Local transfers
             sampled files by size and their first and last 64 KiB. That is weaker than the
             test file, and separate copies holding identical files also pass.
   Download: --prefix <prefix> or --object-key <key>
+            --mapping as above, with paths relative to the bound directory
             --target-relative-path <path> for a single-object download
             --ranged-download auto|off Default auto: inside one Agent, objects of 128 MiB or
                 more are read as concurrent byte ranges and written to the file in order.
@@ -593,6 +594,7 @@ OSS 間転送
                     64 KiB を比較します。テストファイルによる検証より弱く、同じファイルを持つ別の
                     コピーでも一致します。
   ダウンロード: --prefix <プレフィックス> または --object-key <Key>
+                --mapping は上記と同様。転送先は指定ディレクトリからの相対パス
                 --target-relative-path <パス> は単一オブジェクトのみ
                 --ranged-download auto|off 既定: auto。1 つの Agent 内で 128 MiB 以上の
                     オブジェクトをバイト範囲ごとに並列取得し、ファイルへ順番に書き込みます。

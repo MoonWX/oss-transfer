@@ -165,22 +165,9 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		}
 		createCopyOption(row, opts, "prefix", "prefix")
 		createCopyOption(row, opts, "object-key", "objectKey")
-		mode := "PRESERVE"
-		if opts.Has("mapping") {
-			mode = strings.ToUpper(strings.ReplaceAll(opts.Value("mapping"), "-", "_"))
-		} else if opts.Has("target-prefix") || opts.Has("target-key") {
-			return nil, cliErrorf("请用 --mapping 指定目标命名方式")
+		if err := createSetMapping(row, opts); err != nil {
+			return nil, err
 		}
-		mapping := map[string]interface{}{"mode": mode}
-		createCopyOption(mapping, opts, "target-prefix", "targetPrefix")
-		createCopyOption(mapping, opts, "target-key", "targetKey")
-		if mode == "REPLACE_PREFIX" {
-			mapping["sourcePrefix"] = opts.Value("prefix")
-			if !opts.Has("target-prefix") {
-				mapping["targetPrefix"] = ""
-			}
-		}
-		row["keyMapping"] = mapping
 		if err := createValidateRow(row, "buckets"); err != nil {
 			return nil, err
 		}
@@ -191,8 +178,11 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 		row["eligibleWorkerNodes"] = nodes
 		return createSubmit(client, "buckets", []map[string]interface{}{row}, false, requestID)
 	}
-	if opts.Has("node") || opts.Has("mapping") {
-		return nil, cliErrorf("本地迁移请用 --binding 绑定节点；--node 和 --mapping 仅适用于 OSS 间迁移")
+	if opts.Has("node") {
+		return nil, cliErrorf("本地迁移请用 --binding 绑定节点")
+	}
+	if direction == "LOCAL_TO_OSS" && opts.Has("mapping") {
+		return nil, cliErrorf("上传的源范围由 --binding 路径决定，目标请使用 --target-prefix 或 --target-key")
 	}
 	bindings, err := createParseBindings(opts.Values["binding"])
 	if err != nil {
@@ -205,8 +195,10 @@ func runTaskCreate(client *ApiClient, args []string) (map[string]interface{}, er
 	oss := map[string]interface{}{"type": "OSS", "s3Alias": alias, "bucket": bucket}
 	row["direction"], row["conflictPolicy"] = direction, conflict
 	if direction == "OSS_TO_LOCAL" {
-		if opts.Has("target-prefix") || opts.Has("target-key") {
-			return nil, cliErrorf("下载的本地命名请使用 --target-relative-path（仅单对象）")
+		if opts.Has("mapping") || opts.Has("target-prefix") || opts.Has("target-key") {
+			if err := createSetMapping(row, opts); err != nil {
+				return nil, err
+			}
 		}
 		createCopyOption(oss, opts, "prefix", "prefix")
 		createCopyOption(oss, opts, "object-key", "objectKey")
@@ -527,6 +519,27 @@ func createValidateRangedDownload(row map[string]interface{}) error {
 	if value == "off" && row["direction"] != "OSS_TO_LOCAL" {
 		return asUsageError(cliErrorf("rangedDownload 为 off 仅适用于目标为本地目录的任务（OSS_TO_LOCAL）"))
 	}
+	return nil
+}
+
+func createSetMapping(row map[string]interface{}, opts commandOptions) error {
+	mode := "PRESERVE"
+	if opts.Has("mapping") {
+		mode = strings.ToUpper(strings.ReplaceAll(opts.Value("mapping"), "-", "_"))
+	} else if opts.Has("target-prefix") || opts.Has("target-key") {
+		return cliErrorf("请用 --mapping 指定目标命名方式")
+	}
+	mapping := map[string]interface{}{"mode": mode}
+	createCopyOption(mapping, opts, "target-prefix", "targetPrefix")
+	createCopyOption(mapping, opts, "target-key", "targetKey")
+	if mode == "REPLACE_PREFIX" {
+		mapping["sourcePrefix"] = opts.Value("prefix")
+		if !opts.Has("target-prefix") {
+			mapping["targetPrefix"] = ""
+		}
+	}
+	row["keyMapping"] = mapping
+
 	return nil
 }
 
@@ -873,12 +886,30 @@ func createValidateLocalRow(row map[string]interface{}) error {
 		if !ok || strings.TrimSpace(path) == "" || dir != "OSS_TO_LOCAL" || key == "" {
 			return cliErrorf("targetRelativePath 仅适用于单对象下载并须为非空相对路径")
 		}
-		if strings.HasPrefix(path, "/") || strings.Contains(path, "\\") {
-			return cliErrorf("targetRelativePath 须为本地目录内的相对路径")
+		if err := validateDownloadPath(path); err != nil {
+			return err
 		}
-		for _, part := range strings.Split(path, "/") {
-			if part == ".." {
-				return cliErrorf("targetRelativePath 不允许包含 ..")
+	}
+	if dir == "OSS_TO_LOCAL" && row["keyMapping"] != nil {
+		if err := createValidateMapping(row, "local"); err != nil {
+			return err
+		}
+		m := row["keyMapping"].(map[string]interface{})
+		name, _ := m["targetKey"].(string)
+		if legacy, _ := row["targetRelativePath"].(string); legacy != "" && legacy != name {
+			return cliErrorf("目标命名与 targetRelativePath 冲突")
+		}
+		if prefix, _ := m["targetPrefix"].(string); prefix != "" {
+			name = strings.TrimSuffix(prefix, "/")
+			if key != "" {
+				name += "/" + key
+			}
+			if err := validateDownloadPath(name); err != nil {
+				return err
+			}
+		} else if name != "" {
+			if err := validateDownloadPath(name); err != nil {
+				return err
 			}
 		}
 	}
@@ -886,6 +917,21 @@ func createValidateLocalRow(row map[string]interface{}) error {
 		row["distributionMode"] = "affinity"
 		if len(bindings) > 1 {
 			row["distributionMode"] = "balanced"
+		}
+	}
+	return nil
+}
+
+func validateDownloadPath(path string) error {
+	if strings.ContainsAny(path, "\\\x00") || len(path) > 1 && path[1] == ':' {
+		return cliErrorf("targetRelativePath 须为本地目录内的相对路径")
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == ".." {
+			return cliErrorf("targetRelativePath 不允许包含 ..")
+		}
+		if part == "" || part == "." {
+			return cliErrorf("targetRelativePath 须为本地目录内的相对路径")
 		}
 	}
 	return nil

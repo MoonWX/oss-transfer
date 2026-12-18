@@ -1,4 +1,4 @@
-import { t } from "./i18n";
+import { formatNumber, t } from "./i18n";
 
 type Task = Record<string, any>;
 
@@ -44,10 +44,38 @@ export function speedBasisNote(task: Task): string | null {
   return null;
 }
 
+export function etaText(task: Task) {
+  const seconds = task.estimatedRemainingSeconds;
+  if (
+    task.status !== "RUNNING" ||
+    !task.scanComplete ||
+    task.syncState?.ready ||
+    task.failedObjectCount > 0 ||
+    !(task.currentSpeedBytesPerSecond > 0) ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  )
+    return null;
+  if (seconds < 60) return t("{n} 秒", { n: Math.ceil(seconds) });
+  if (seconds < 3600) return t("{n} 分钟", { n: Math.round(seconds / 60) });
+  const n = formatNumber(seconds / (seconds < 86400 ? 3600 : 86400), {
+    maximumFractionDigits: 1,
+  });
+  return seconds < 86400 ? t("{n} 小时", { n }) : t("{n} 天", { n });
+}
+
 export function speedHint(task: Task): string | undefined {
   return task.transferBasis === "TARGET"
     ? t("发往目标端的速率（最近几秒的平均值），包含请求失败后重新发送的字节。")
     : undefined;
+}
+
+export function speedText(speed: number, format: (bytes: number) => string) {
+  const bytes =
+    speed > 0 && speed < 1
+      ? formatNumber(speed, { maximumSignificantDigits: 2 }) + " B"
+      : format(speed);
+  return bytes + "/s";
 }
 
 // The current speed, with a second line when it counts source reads.
@@ -58,7 +86,8 @@ export function currentSpeedText(
   const speed = task.currentSpeedBytesPerSecond;
   if (speed == null) return "—";
   const note = speedBasisNote(task);
-  return note ? `${format(speed)}/s\n${note}` : `${format(speed)}/s`;
+  const value = speedText(speed, format);
+  return note ? `${value}\n${note}` : value;
 }
 
 // The Master's progress includes skips, unlike the transfer statistics.

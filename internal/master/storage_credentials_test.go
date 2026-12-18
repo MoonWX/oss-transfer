@@ -8,6 +8,26 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 )
 
+func TestStorageOriginDefaults(t *testing.T) {
+	for input, want := range map[string]string{
+		" s3.example.test ":   "https://s3.example.test",
+		"s3.example.test:443": "https://s3.example.test:443",
+		"[::1]:80/":           "http://[::1]:80/",
+		"host:9000":           "https://host:9000",
+		"https://host:80":     "https://host:80",
+		"http://host:443":     "http://host:443",
+	} {
+		if got := storageEndpoint(input); got != want {
+			t.Fatalf("%q: %s", input, got)
+		}
+	}
+	for _, origin := range []string{"", "host:", "host:0", "s3://host", "host/bucket", "name:secret@host", "https://host/?test", "host#fragment"} {
+		if err := storageconfig.Validate(storageconfig.Config{Alias: "x", Endpoint: storageEndpoint(origin), AccessKey: "test", SecretKey: "test"}); err == nil {
+			t.Errorf("accepted %s", origin)
+		}
+	}
+}
+
 func TestStorageCredentialsAreWriteOnlyAndPreservedOnEdit(t *testing.T) {
 	f := newAgentHTTPFixture(t)
 	agent, _ := taskAPIAgent(t, f)
@@ -21,7 +41,7 @@ func TestStorageCredentialsAreWriteOnlyAndPreservedOnEdit(t *testing.T) {
 			}
 		}
 	}
-	create := map[string]any{"alias": "private", "endpoint": "https://s3.example.test", "accessKey": secretValues[0], "secretKey": secretValues[1], "sessionToken": secretValues[2], "region": "test-region", "validate": false}
+	create := map[string]any{"alias": "private", "endpoint": "s3.example.test", "accessKey": secretValues[0], "secretKey": secretValues[1], "sessionToken": secretValues[2], "region": "test-region", "validate": false}
 	code, body := request(t, f.http.Client(), "POST", f.http.URL+"/api/master/s3-config", f.admin, create)
 	if code != 200 || body["partial"] != false {
 		t.Fatalf("create or Agent synchronization failed: %d", code)
@@ -33,6 +53,9 @@ func TestStorageCredentialsAreWriteOnlyAndPreservedOnEdit(t *testing.T) {
 	}
 	assertPublic(body)
 	public := body["configs"].([]any)[0].(map[string]any)
+	if public["endpoint"] != "https://s3.example.test" {
+		t.Fatal("endpoint not normalized")
+	}
 	for _, field := range []string{"accessKey", "secretKey", "sessionToken"} {
 		if _, present := public[field]; present {
 			t.Fatalf("public connection contains %s", field)

@@ -8,6 +8,46 @@ import {
 import { copyDraft, type TaskTemplate } from "../src/lib/transferDraft";
 import { criteriaPayload, parseURLs } from "../src/lib/transferCriteria";
 
+test("download copies retain both prefix rules and legacy file names", () => {
+  const local = {
+    nodeBindings: [{ executionNodeIp: "10.0.1.12", localPath: "/mnt/archive" }],
+  };
+  const request: TaskTemplate["request"] = {
+    direction: "OSS_TO_LOCAL",
+    conflictPolicy: "SKIP",
+    destinationEndpoint: local,
+    sourceEndpoint: {
+      s3Alias: "production",
+      bucket: "media-archive",
+      prefix: "photos/",
+    },
+    keyMapping: {
+      mode: "REPLACE_PREFIX",
+      sourcePrefix: "photos/",
+      targetPrefix: "saved/",
+    },
+  };
+  expect(copyDraft({ kind: "local", request })?.form).toMatchObject({
+    sourceMode: "prefix",
+    sourceSelection: "photos/",
+    ossMappingMode: "REPLACE_PREFIX",
+    ossTargetPrefix: "saved/",
+  });
+  delete request.keyMapping;
+  request.sourceEndpoint = {
+    s3Alias: "production",
+    bucket: "media-archive",
+    objectKey: "photos/a",
+  };
+  request.targetRelativePath = "archive/kept.jpg";
+  expect(copyDraft({ kind: "local", request })?.form).toMatchObject({
+    sourceMode: "object",
+    sourceSelection: "photos/a",
+    ossMappingMode: "EXACT_KEY",
+    ossTargetKey: "archive/kept.jpg",
+  });
+});
+
 const template: TaskTemplate = {
   kind: "buckets",
   request: {

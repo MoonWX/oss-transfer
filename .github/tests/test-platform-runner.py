@@ -467,6 +467,12 @@ class PlatformPlanTests(unittest.TestCase):
         self.args.platform = "freebsd/arm64"
         target = self.plan()
         self.assertEqual(list(target), ["control", "install", "transfer"])
+        # Only the two-core guest's membership phase limits workers per child.
+        nodes = target["transfer"][-1]
+        self.assertEqual(nodes["name"], "nodes")
+        self.assertIn("--serial-node-objects", nodes["command"])
+        nodes["command"].remove("--serial-node-objects")
+        self.assertNotIn("--serial-node-objects", reference["nodes"][0]["command"])
         self.assertEqual(target["transfer"], reference["transfer"] + reference["recovery"] + reference["nodes"])
 
     def test_core_transfer_runs_one_cluster_without_a_window(self):

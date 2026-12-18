@@ -130,7 +130,10 @@ def plan(args, gate, run_id):
     else:
         groups["transfer"] = cluster("transfer", "transfer", "cluster", *multipart)
         groups["recovery"] = cluster("recovery", "recovery", "cluster-recovery")
-        groups["nodes"] = cluster("nodes", "nodes", "cluster-nodes")
+        # In the two-vCPU TCG guest, eight object workers can starve the lease
+        # and progress RPCs during handoff. Keep both Agents and all queued work.
+        workers = ["--serial-node-objects"] if args.platform == "freebsd/arm64" else []
+        groups["nodes"] = cluster("nodes", "nodes", "cluster-nodes", *workers)
         # Two software-emulated cores cannot reliably host three active
         # clusters. Keep all scenarios, limits and evidence folders, but run
         # one cluster at a time. The bandwidth test still runs two parents.

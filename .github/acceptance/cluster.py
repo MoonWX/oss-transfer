@@ -8,6 +8,7 @@ not a JDCloud compatibility or Java/Go performance-equivalence test.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import csv
 import hashlib
 import importlib.util
@@ -1181,9 +1182,22 @@ class Harness:
         first, second = self.nodes
         # One child at a time per Agent leaves never-started children queued,
         # which is exactly the work the handoff protocol may move.
-        for node in self.nodes:
-            self.api("/api/master/nodes/" + node, {"maxConcurrentChildren": 1}, method="PUT")
-        try:
+        limits = {"maxConcurrentChildren": 1}
+        if self.args.serial_node_objects:
+            limits["objectsPerChild"] = 1
+        workers = self.api("/api/master/worker-status")["workers"]
+        previous = {node: {k: workers[node]["executionStatus"][k] for k in limits} for node in self.nodes}
+        with ExitStack() as restore:
+            for node in self.nodes:
+                endpoint = "/api/master/nodes/" + node
+                restore.callback(self.api, endpoint, previous[node], method="PUT")
+                self.api(endpoint, limits, method="PUT")
+            workers = self.api("/api/master/worker-status")["workers"]
+            applied = {node: {k: workers[node]["executionStatus"][k] for k in ("maxConcurrentChildren", "objectsPerChild")}
+                       for node in self.nodes}
+            self.evidence["parameters"]["nodeConcurrency"] = applied
+            require(all(row[k] == v for row in applied.values() for k, v in limits.items()),
+                    f"Node test concurrency did not apply: {applied}")
             task_id = self.create("/api/master/add-buckets", self.copy_body("members-added/", [first], rate), "members-add")
             eventually(lambda: (lambda row: row and row["status"] not in TERMINAL and row["putObjectCount"] >= 1
                                 and row["childCount"] >= 3)(self.task(task_id)),
@@ -1295,9 +1309,6 @@ class Harness:
             self.record("removing the scanning Agent mid-run moves its work and scan without a task error",
                         **data, scanPhasesSeen=sorted({phase or "" for phase, _ in labels}), plannedChangeErrors=0,
                         taskBandwidthLimitMbps=rate)
-        finally:
-            for node in self.nodes:
-                self.api("/api/master/nodes/" + node, {"maxConcurrentChildren": 32}, method="PUT")
 
     def close(self):
         for child in reversed(self.children):
@@ -1361,9 +1372,13 @@ def main():
     parser.add_argument("--single-upload", action="store_true", help="Use one Agent for upload until shared-root validation is ready")
     parser.add_argument("--exclusive-gate", type=Path, help="Wait for the platform runner's other groups before bandwidth and recovery")
     parser.add_argument("--exclusive-run-id", help="Identity of this platform run's gate")
+    parser.add_argument("--serial-node-objects", action="store_true",
+                        help="Use one object worker per Agent during the node membership scenario")
     parser.add_argument("--recovery-bandwidth-mbps", type=int, default=16,
                         help="Task cap for the stop and crash recovery transfers; lower it if they finish before injection")
     args = parser.parse_args()
+    if args.serial_node_objects and args.scenario != "nodes":
+        parser.error("--serial-node-objects requires --scenario nodes")
     if bool(args.exclusive_gate) != bool(args.exclusive_run_id) or (args.exclusive_gate and args.scenario not in MEASURED):
         parser.error("Exclusive transfer requires a gate, its run ID, and a measured scenario: " + ", ".join(MEASURED))
     if not args.weed and not os.environ.get("OSS_TRANSFER_QA_S3_CONFIG"):

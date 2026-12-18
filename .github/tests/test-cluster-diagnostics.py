@@ -263,6 +263,34 @@ class RecoveryInjectionTest(unittest.TestCase):
         self.harness.buckets = {"source": "source", "rate": "rate"}
         self.harness.nodes = ["agent-1", "agent-2"]
 
+    def test_node_test_limits_only_its_own_workers_and_restores_both_agents_on_failure(self):
+        h = self.harness
+        h.buckets["destination"] = "target"
+        for serial in (False, True):
+            with self.subTest(serial=serial):
+                h.args.serial_node_objects = serial
+                h.evidence = {"parameters": {}}
+                initial = {node: {"maxConcurrentChildren": 9, "objectsPerChild": index + 3}
+                           for index, node in enumerate(h.nodes)}
+                current = {node: dict(value) for node, value in initial.items()}
+
+                def api(path, body=None, method=None):
+                    if path == "/api/master/worker-status":
+                        return {"workers": {node: {"executionStatus": dict(value)} for node, value in current.items()}}
+                    self.assertEqual(method, "PUT")
+                    current[path.split("/")[-1]].update(body)
+
+                def create(*args):
+                    for node in h.nodes:
+                        self.assertEqual(current[node]["maxConcurrentChildren"], 1)
+                        self.assertEqual(current[node]["objectsPerChild"], 1 if serial else initial[node]["objectsPerChild"])
+                    raise RuntimeError("injected create failure")
+
+                h.api, h.create = api, create
+                with self.assertRaisesRegex(RuntimeError, "injected create failure"):
+                    h.node_membership({"item": {}})
+                self.assertEqual(initial, current)
+
     def test_finished_transfer_cannot_satisfy_an_injection_check(self):
         CLUSTER.require_unfinished(False, 3, 256, "Stop", 16)
         for finished, published in ((True, 0), (False, 256)):

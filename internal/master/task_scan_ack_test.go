@@ -65,6 +65,36 @@ func TestTaskStepFinishesPersistedResultsWithoutAnotherScan(t *testing.T) {
 	}
 }
 
+func TestChildReportFailureDoesNotInventAScannerDisconnect(t *testing.T) {
+	f, p := progressMasterFixture(t, 1)
+	runtime := f.master.tasks
+	assignSchedulingChildren(t, runtime, p, 1)
+	if err := runtime.repo.ScanProgress(p.ID, p.Generation, 1, 1, 1, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	serveProgressAgent(t, f, p.ScannerNode(), func(command agenttransport.Command) (any, error) {
+		switch command.Operation {
+		case "storage_apply":
+			var snapshot storageconfig.Snapshot
+			if err := json.Unmarshal(command.Payload, &snapshot); err != nil {
+				return nil, err
+			}
+			return map[string]any{"revision": snapshot.Revision}, nil
+		case "task_metrics":
+			return progressMetrics(p), nil
+		case "child_get":
+			return execution.Record{}, nil // The node answered with an invalid identity.
+		default:
+			return map[string]any{}, nil
+		}
+	})
+	err := runtime.recordStep(t.Context(), p.ID, p.Generation)
+	current, readErr := runtime.repo.Get(p.ID)
+	if readErr != nil || !errors.Is(err, task.ErrConflict) || current.RuntimeError != task.ErrConflict.Error() || current.FinishedChildren != 0 {
+		t.Fatalf("observation error = %v, runtime problem = %q, finished = %d, read = %v", err, current.RuntimeError, current.FinishedChildren, readErr)
+	}
+}
+
 func TestTaskStepAcknowledgesDurablePrefixWithFullDispatchQueue(t *testing.T) {
 	f, p := progressMasterFixture(t, 1)
 	runtime := f.master.tasks

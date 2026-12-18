@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
@@ -14,6 +15,95 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
+
+func TestSlowChildReportRetriesOneSmallerRead(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		confirm   bool
+		failures  int
+		wantSizes []int
+	}{
+		{"busy agent", true, 1, []int{4, 2, 2}},
+		{"single record pages", true, 1, []int{2, 1, 1}},
+		{"persistent timeout", true, 2, []int{4, 2}},
+		{"unconfirmed request", false, 1, []int{4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				runtime, p, broker := schedulingFixture(t, 1)
+				children := assignSchedulingChildren(t, runtime, p, tc.wantSizes[0])
+				node := p.Spec.Nodes[0]
+				session := nodeSession(node)
+				available := map[string]bool{node.ID: true}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- runtime.observeAvailable(ctx, p, 64, available) }()
+				offset := 0
+				for i, size := range tc.wantSizes {
+					synctest.Wait()
+					if broker.Stats().Queued != 1 {
+						t.Fatalf("missing read %d: %+v", i+1, broker.Stats())
+					}
+					if !tc.confirm {
+						// No poll arrives for the command.
+						time.Sleep(5 * time.Second)
+						continue
+					}
+					command, err := broker.Poll(ctx, session)
+					if err != nil || command.Operation != "children_get" || command.Mutating {
+						t.Fatalf("expected a read-only child report, got %q: %v", command.Operation, err)
+					}
+					var request agentservice.ChildRecordsRequest
+					if err := json.Unmarshal(command.Payload, &request); err != nil || len(request.ChildIDs) != size {
+						t.Fatalf("read %d: %v, want %d children: %v", i, request.ChildIDs, size, err)
+					}
+					if err := broker.Confirm(session, agenttransport.Receipt{RequestID: command.RequestID, DeliveryID: command.DeliveryID}); err != nil {
+						t.Fatal(err)
+					}
+					if i < tc.failures {
+						time.Sleep(time.Until(time.UnixMilli(command.DeadlineUnixMilli))) // Virtual clock.
+						continue
+					}
+					var page agentservice.ChildRecordsResponse
+					for _, id := range request.ChildIDs {
+						job := children[offset].Job
+						if id != job.ChildID {
+							t.Fatalf("got child %s, want %s", id, job.ChildID)
+						}
+						record := &execution.Record{Job: job, Status: execution.Completed, Attempt: 1, Counters: execution.Counters{Total: 1, TotalBytes: 1, Succeeded: 1, SucceededBytes: 1}}
+						page.Children = append(page.Children, agentservice.ChildRecord{ChildID: id, Record: record})
+						offset++
+					}
+					payload, err := json.Marshal(page)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := broker.Complete(session, agenttransport.Result{RequestID: command.RequestID, DeliveryID: command.DeliveryID, Response: agenttransport.Response{Status: 200, Payload: payload}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if offset == len(children) {
+						if err != nil || !available[node.ID] {
+							t.Fatalf("successful retry removed the agent: %v", err)
+						}
+					} else if !errors.Is(err, context.DeadlineExceeded) || available[node.ID] {
+						t.Fatalf("timeout lost: %v, available %v", err, available)
+					}
+				default:
+					t.Fatal("read retried again")
+				}
+				current, err := runtime.repo.Get(p.ID)
+				if err != nil || current.FinishedChildren != offset {
+					t.Fatalf("finished %d, want %d: %v", current.FinishedChildren, offset, err)
+				}
+			})
+		})
+	}
+}
 
 func TestBatchedObservationPartialPagesMissingAndFences(t *testing.T) {
 	for _, scenario := range []string{"partial", "missing", "cancel", "wrong-id", "wrong-generation", "oversized"} {

@@ -774,6 +774,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	}()
 	// Observations do not require the scanner. Preserve healthy peers' progress
 	// even when the original scanner is down or a shared-mount check must wait.
+	scannerPrepared := available[p.ScannerNode().ID]
 	if p.Status == "RUNNING" {
 		if err := t.observeAvailable(ctx, p, observationsFor(t.observeWindows(p, available)), available); err != nil {
 			memberErr = errors.Join(memberErr, err)
@@ -804,6 +805,12 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			return nil
 		}
 		if removedScannerDone(p) {
+			return nil
+		}
+		if scannerPrepared && scanner == nodeSession(p.ScannerNode()) && !s.agents.broker.PollInterrupted(scanner) {
+			// A failed child observation takes this node out of placement
+			// for the step. Keep the actual error in memberErr. The node
+			// passed preparation and a read failure alone is no disconnect.
 			return nil
 		}
 		if plannedScannerHandoff(p) && !t.waitsForScanUpgrade(p) {

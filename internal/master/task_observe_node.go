@@ -28,15 +28,17 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 	var observations []task.Observation
 	var problems []error
 	legacy := false
+	const fullPage = 16
+	pageSize := fullPage
 	pass := t.newRangedPass()
 	redelivery := &nodeRedelivery{}
 	for offset := 0; offset < len(children); {
 		if err := ctx.Err(); err != nil {
 			return observations, errors.Join(append(problems, err)...)
 		}
-		group := children[offset:min(offset+16, len(children))]
+		group := children[offset:min(offset+pageSize, len(children))]
 		var rows []agentservice.ChildRecord
-		if !legacy && len(group) > 1 {
+		if !legacy && (len(group) > 1 || pageSize < fullPage) {
 			request := agentservice.ChildRecordsRequest{}
 			for _, child := range group {
 				request.ChildIDs = append(request.ChildIDs, child.Job.ChildID)
@@ -46,6 +48,15 @@ func (t *taskRuntime) observeNode(ctx context.Context, p task.Parent, children [
 			issued := t.now()
 			err := t.server.agentCall(callCtx, nodeSession(group[0].Node), "children_get", false, request, &page)
 			cancel()
+			// A busy Agent may miss the deadline serializing several large
+			// records. Retry just this read once per node per step at half
+			// size, retaining execution limits even for a one-record page.
+			// Never repeat child_accept or extend the enclosing step.
+			if pageSize == fullPage && p.Status == "RUNNING" && errors.Is(err, context.DeadlineExceeded) &&
+				ctx.Err() == nil && !t.server.agents.broker.PollInterrupted(nodeSession(group[0].Node)) {
+				pageSize = (len(group) + 1) / 2
+				continue
+			}
 			if batchReadFallback(err) {
 				legacy = true
 			} else if err != nil {

@@ -55,18 +55,22 @@ async function setup(
   return { responses: () => responses };
 }
 
-/** Advances one refresh and waits until that response is on screen. */
-async function nextRefresh(page: Page, responses: () => number) {
+/** Advance to a new response and wait for the latest snapshot to render. */
+async function nextRefresh(
+  page: Page,
+  responses: () => number,
+  marker = (n: number) => page.getByText(`snapshot-${n}`, { exact: true }),
+) {
   const target = responses() + 1;
   await expect
     .poll(async () => {
       if (responses() < target) await page.clock.runFor(250);
-      return responses();
+      // A second mount can supersede the first response before it renders.
+      // Keep the clock paused once a request arrives and follow its replacement.
+      const n = responses();
+      return n >= target && (await marker(n).isVisible()) && responses() === n;
     })
-    .toBeGreaterThanOrEqual(target);
-  await expect(
-    page.getByText(`snapshot-${responses()}`, { exact: true }),
-  ).toBeVisible();
+    .toBe(true);
 }
 
 const alert = (page: Page) => page.getByTestId("task-runtime-alert");
@@ -301,14 +305,11 @@ test("a node-limit mismatch from a single refresh never flashes", async ({
   });
   await page.goto("/tasks?taskId=1048");
   for (let i = 0; i < 8; i++) {
-    const target = reads + 1;
-    await expect
-      .poll(async () => {
-        if (reads < target) await page.clock.runFor(250);
-        return reads;
-      })
-      .toBeGreaterThanOrEqual(target);
-    await expect(page.getByText(`带宽上限 ${100 + reads} Mbps`)).toBeVisible();
+    await nextRefresh(
+      page,
+      () => reads,
+      (n) => page.getByText(`带宽上限 ${100 + n} Mbps`),
+    );
     await expect(page.getByText("部分节点未生效")).toHaveCount(0);
   }
 });

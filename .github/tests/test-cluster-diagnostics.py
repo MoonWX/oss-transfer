@@ -180,9 +180,62 @@ class DiagnosticsTest(unittest.TestCase):
         self.harness.api.assert_not_called()
         self.assertEqual(self.harness.evidence, {})
 
+    def test_payload_sampling_tracks_publication_without_counting_empty_padding_or_owner_markers(self):
+        stage = self.harness.root / ".oss-transfer-staging-agent"
+        stage.mkdir()
+        (stage / ".oss-transfer-namespace").write_bytes(b"owner")
+        pending = stage / ".oss-transfer-active.tmp"
+        pending.write_bytes(b"abcd")
+        target = self.harness.root / "large.bin"
+        other = self.harness.root / "other.bin"
+        other.write_bytes(b"123")
+        names = [target.name, other.name]
+        self.assertEqual(CLUSTER.measured_payload_bytes(self.harness.root, names), 7)
+        target.hardlink_to(pending)
+        self.assertEqual(CLUSTER.measured_payload_bytes(self.harness.root, names), 7)
+        pending.unlink()
+        self.assertEqual(CLUSTER.measured_payload_bytes(self.harness.root, names), 7)
+        target.rename(pending)
+
+        # Publication between discovery and stat must not lose the payload.
+        original_stat = Path.stat
+
+        def publish(path, *args, **kwargs):
+            if path == pending:
+                pending.rename(target)
+            return original_stat(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "stat", publish):
+            self.assertEqual(CLUSTER.measured_payload_bytes(self.harness.root, names), 7)
+        self.assertTrue(target.exists())
+
+    def test_payload_sampler_timestamps_the_measurement_and_skips_only_empty_keys(self):
+        sampler = CLUSTER.GrowthSampler([Path("one"), Path("two")],
+                                        {"a": {"size": 1}, "padding": {"size": 0}, "b": {"size": 2}})
+        with mock.patch.object(CLUSTER.time, "monotonic", side_effect=[10.0, 10.5]), \
+                mock.patch.object(CLUSTER, "measured_payload_bytes", side_effect=[1, 3]) as read:
+            sampler.sample()
+        self.assertEqual(sampler.samples, [[10.25, 1, 3]])
+        self.assertEqual(sampler.longest_read, 0.5)
+        self.assertEqual(read.call_args_list, [mock.call(Path("one"), ("a", "b")), mock.call(Path("two"), ("a", "b"))])
+
+    def test_regressing_sample_fails_the_check_even_if_earlier_windows_passed(self):
+        sampler = CLUSTER.GrowthSampler([self.harness.root], {"a": {"size": 4}})
+        sampler.samples = [[1.0, 3]]
+
+        def last_read(*_):
+            sampler.stop_event.set()
+            return 0
+
+        with mock.patch.object(CLUSTER, "measured_payload_bytes", last_read):
+            with self.assertRaisesRegex(AssertionError, "measured bytes fell from 3 to 0"):
+                with sampler:
+                    sampler.thread.join()
+        self.assertEqual(sampler.samples[-1][1], 0)
+
     def test_two_mbps_sampling_rejects_independent_two_mbps_node_budgets(self):
         total, rate = 8 * CLUSTER.MIB, 250_000
-        sampler = CLUSTER.GrowthSampler([])
+        sampler = CLUSTER.GrowthSampler([], {})
         normal = [[index / 5, min(total, index * rate // 5), min(total, index * rate // 5)]
                   for index in range(180)]
         sampler.samples = normal

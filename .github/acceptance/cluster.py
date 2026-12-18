@@ -204,17 +204,59 @@ def require_unfinished(finished, published, total, injection, rate):
             "lower this platform's RECOVERY_BANDWIDTH_MBPS in run-platform.py")
 
 
+def measured_payload_bytes(directory, payload_names):
+    """Count the two payload files in a bandwidth fixture, including writes in progress."""
+    sizes = {}
+
+    def observe(path):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return  # The staging entry can disappear as the file is published.
+        identity = (info.st_dev, info.st_ino)
+        sizes[identity] = max(sizes.get(identity, 0), info.st_size)
+
+    # The other 127 objects are empty dispatch padding. Walking and statting
+    # every one can take seconds under emulation, skewing the second task's
+    # sample. Count only payloads, excluding probes and namespace markers.
+    # Inspect staging *before* looking up final names so a rename cannot
+    # remove a file from both views. Hard links share an identity.
+    for stage in directory.glob(".oss-transfer-staging-*"):
+        for path in stage.glob(".oss-transfer-*.tmp"):
+            observe(path)
+    for name in payload_names:
+        observe(directory / name)
+    return sum(sizes.values())
+
+
 class GrowthSampler:
-    def __init__(self, directories):
+    def __init__(self, directories, manifest):
         self.directories = directories
+        self.payload_names = tuple(key for key, item in manifest.items() if item["size"])
         self.samples = []
+        self.longest_read = 0.0
+        self.error = None
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
+    def sample(self):
+        started = time.monotonic()
+        values = [measured_payload_bytes(path, self.payload_names) for path in self.directories]
+        ended = time.monotonic()
+        self.longest_read = max(self.longest_read, ended - started)
+        self.samples.append([(started + ended) / 2, *values])
+        if len(self.samples) >= 2:
+            for column, value in enumerate(values, 1):
+                previous = self.samples[-2][column]
+                require(value >= previous, f"Task {column}: measured bytes fell from {previous} to {value}")
+
     def run(self):
-        while not self.stop_event.is_set():
-            self.samples.append([time.monotonic(), *[local_bytes(path) for path in self.directories]])
-            self.stop_event.wait(0.2)
+        try:
+            while not self.stop_event.is_set():
+                self.sample()
+                self.stop_event.wait(0.2)
+        except Exception as exc:
+            self.error = exc
 
     def __enter__(self):
         self.thread.start()
@@ -225,6 +267,8 @@ class GrowthSampler:
         self.thread.join(timeout=10)
         if error_type is None:
             require(not self.thread.is_alive(), "Destination sampler did not stop")
+            if self.error is not None:
+                raise self.error
 
     def evaluate(self, rate, expected_bytes):
         require(len(self.samples) >= 30, "Bandwidth test produced too few physical-byte samples")
@@ -862,7 +906,7 @@ class Harness:
     def bandwidth(self, manifest):
         destinations = [self.root / f"limited-{index}" for index in (1, 2)]
         started = time.monotonic()
-        sampler = GrowthSampler(destinations)
+        sampler = GrowthSampler([directory / "bandwidth" for directory in destinations], manifest)
         try:
             with sampler:
                 tasks = [self.create("/api/master/local-transfers", self.download_body(self.buckets["rate"], "bandwidth/", directory, 2),
@@ -885,7 +929,8 @@ class Harness:
             self.verify_local(directory, "bandwidth", manifest)
             self.verify_report(task_id, manifest, "OSS_TO_LOCAL", "bandwidth/", "bandwidth/", target_directory=directory)
         self.record("two concurrent 2 Mbps parents share each limit across two Agents", tasks=data,
-                    seconds=time.monotonic() - started, physicalByteWindows=result, runningReportHTTPStatus=409)
+                    seconds=time.monotonic() - started, physicalByteWindows=result, runningReportHTTPStatus=409,
+                    longestSampleSeconds=sampler.longest_read)
 
     def kill_restart(self, task_id, killed=None):
         identities = {node["address"]: node["id"] for node in self.api("/api/master/nodes")["nodes"]}
@@ -1064,7 +1109,7 @@ class Harness:
         destination = self.root / "dynamic-share"
         total = sum(row["size"] for row in manifest.values())
         started = time.monotonic()
-        sampler = GrowthSampler([destination])
+        sampler = GrowthSampler([destination / "dynamic"], manifest)
         views = []
         try:
             with sampler:
@@ -1127,7 +1172,7 @@ class Harness:
         self.verify_local(destination, "dynamic", manifest)
         self.record("an idle Agent releases its share of the task limit to the busy Agent, never exceeding the limit",
                     **data, taskBandwidthLimitMbps=rate, busyAgent=busy["address"], sharesAfterRelease=shares,
-                    nodeViewSamples=len(views), physicalByteWindows=windows,
+                    nodeViewSamples=len(views), physicalByteWindows=windows, longestSampleSeconds=sampler.longest_read,
                     seconds=time.monotonic() - started)
 
     def node_membership(self, manifest=None):

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   Alert,
   Autocomplete,
@@ -116,7 +116,8 @@ export function OssFields({
 // with the same name as the translated label. Keep it keyboard accessible.
 const refresh = { kind: "refresh" } as const;
 const message = { kind: "message" } as const;
-type Choice = string | typeof refresh | typeof message;
+type Choice =
+  { kind: "bucket"; name: string } | typeof refresh | typeof message;
 
 function BucketField({
   alias,
@@ -132,7 +133,6 @@ function BucketField({
   const [requested, setRequested] = useState(false);
   const [open, setOpen] = useState(false);
   const [filtering, setFiltering] = useState(false);
-  const keepOpen = useRef(false);
   const {
     data,
     loading,
@@ -160,7 +160,12 @@ function BucketField({
     const matches = query
       ? names.filter((name) => name.toLowerCase().includes(query))
       : names;
-    return [...matches, refresh];
+    // A list item is distinct from the free text, even when the names match.
+    // Selecting the current bucket must still trigger onChange to close it.
+    return [
+      ...matches.map((name) => ({ kind: "bucket" as const, name })),
+      refresh,
+    ];
   }, [busy, requested, problem, data, filtering, value]);
   // Do not cover the next field while entering a manual bucket name.
   const manual =
@@ -169,16 +174,31 @@ function BucketField({
     (busy ||
       !!problem ||
       options.length === 1 ||
-      (options.length === 2 && options[0] === value));
+      (options.length === 2 &&
+        options[0].kind === "bucket" &&
+        options[0].name === value));
   const action = error || denied ? tr("重试") : tr("刷新列表");
-  const optionLabel = (option: Choice) =>
-    typeof option === "string" ? option : option === refresh ? action : problem;
+  const optionLabel = (option: Choice | string) =>
+    typeof option === "string"
+      ? option
+      : option.kind === "bucket"
+        ? option.name
+        : option === refresh
+          ? action
+          : problem;
+  const closeList = () => {
+    setOpen(false);
+    setFiltering(false);
+  };
   return (
     <>
       <Autocomplete<Choice, false, true, true>
         sx={{ minWidth: 0 }}
         freeSolo
         disableClearable
+        // Manage selection close here so an unrelated form update cannot
+        // resync the keyboard highlight to the unfinished input in MUI.
+        disableCloseOnSelect
         openOnFocus
         forcePopupIcon={Boolean(alias)}
         open={Boolean(alias) && open && !manual}
@@ -192,20 +212,18 @@ function BucketField({
           setRequested(true);
           setOpen(true);
         }}
-        onClose={(_, reason) => {
-          if (reason === "selectOption" && keepOpen.current) {
-            keepOpen.current = false;
-            return;
-          }
-          setOpen(false);
-          setFiltering(false);
-        }}
+        onClose={closeList}
         options={options}
         filterOptions={(choices) => choices}
         getOptionDisabled={(choice) => choice === message}
         getOptionLabel={optionLabel}
+        isOptionEqualToValue={(choice, selected: Choice | string) =>
+          choice.kind === "bucket" && choice.name === selected
+        }
         getOptionKey={(choice) =>
-          typeof choice === "string" ? "name:" + choice : choice.kind
+          typeof choice === "string" || choice.kind === "bucket"
+            ? "name:" + optionLabel(choice)
+            : choice.kind
         }
         value={value}
         inputValue={value}
@@ -216,12 +234,11 @@ function BucketField({
         }}
         onChange={(_, choice) => {
           if (choice === refresh) {
-            keepOpen.current = true;
-            void reload().finally(() => {
-              keepOpen.current = false;
-            });
-          } else if (typeof choice === "string" && choice !== value) {
-            onChange(choice);
+            void reload();
+          } else if (typeof choice === "string" || choice.kind === "bucket") {
+            const next = optionLabel(choice);
+            if (next !== value) onChange(next);
+            closeList();
           }
         }}
         renderOption={({ key, ...props }, choice) => (

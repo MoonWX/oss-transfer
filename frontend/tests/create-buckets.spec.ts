@@ -65,6 +65,41 @@ test("bucket choices load once on opening, filter by typing, and refresh without
   await expect(dest).toHaveValue("media-backup");
   await expect(bucket).toHaveValue("new-archive");
 });
+test("the highlighted bucket survives a late worker list and selecting it twice closes the list", async ({
+  page,
+}) => {
+  await mockApi(page);
+  let release!: () => void;
+  const nodes = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/master/local-nodes", async (route) => {
+    await nodes;
+    await route.fallback();
+  });
+  await page.goto("/create");
+  await page.getByRole("button", { name: /迁移选项/ }).click();
+  const reload = page.getByRole("button", { name: "刷新执行节点" });
+  await expect(reload).toBeDisabled();
+  await select(page, "源", "production");
+  const bucket = field(page);
+  await bucket.click();
+  const archive = option(page, "media-archive");
+  await expect(archive).toBeVisible();
+  await bucket.fill("arch");
+  await expect(option(page, "media-backup")).toHaveCount(0);
+  await bucket.press("ArrowDown");
+  const id = await archive.getAttribute("id");
+  await expect(bucket).toHaveAttribute("aria-activedescendant", id!);
+  release();
+  await expect(reload).toBeEnabled();
+  await bucket.press("Enter");
+  await expect(bucket).toHaveValue("media-archive");
+  await expect(archive).toHaveCount(0);
+  await bucket.click();
+  await expect(archive).toHaveAttribute("aria-selected", "true");
+  await archive.click();
+  await expect(archive).toHaveCount(0);
+  await expect(bucket).toHaveValue("media-archive");
+});
 test("ListBuckets denial still allows a complete manual task, without repeated probes", async ({
   page,
 }) => {

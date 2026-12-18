@@ -33,6 +33,13 @@ func ValidateScanConcurrency(scans int) error {
 	return nil
 }
 
+func ValidateFinalizationConcurrency(limit int) error {
+	if limit < 0 || limit > execution.MaxFinalizationConcurrency {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func (c *Controller) SavedConcurrency() (ConcurrencyConfig, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -87,6 +94,12 @@ func (c *Controller) UpdateConfig(ctx context.Context, change ConfigChange) (Con
 		}
 		next.Concurrency = &value
 	}
+	if limit := change.MaxConcurrentFinalizations; limit != nil {
+		if err := ValidateFinalizationConcurrency(*limit); err != nil {
+			return Config{}, err
+		}
+		next.FinalizationConcurrency = *limit
+	}
 	if change.MaxConcurrentScans != nil {
 		scans := *change.MaxConcurrentScans
 		if err := ValidateScanConcurrency(scans); err != nil {
@@ -109,5 +122,5 @@ func (c *Controller) config() Config {
 	if c.data.ScanConcurrency != nil {
 		scans = *c.data.ScanConcurrency
 	}
-	return Config{AdvertisedLocalRoots: append([]string{}, c.data.Roots...), ConcurrencyConfig: value, MaxConcurrentScans: scans}
+	return Config{AdvertisedLocalRoots: append([]string{}, c.data.Roots...), ConcurrencyConfig: value, MaxConcurrentScans: scans, MaxConcurrentFinalizations: c.data.FinalizationConcurrency}
 }

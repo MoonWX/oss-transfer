@@ -114,6 +114,12 @@ export type Worker = NodeDisplay & {
     maxUnfinishedChildren: number;
     /** Set by Agents whose scan concurrency can be changed. */
     scanConcurrencyProtocol?: number;
+    finalizationConcurrencyProtocol?: number;
+    /** Zero selects automatic concurrency. The effective limit can be lower. */
+    finalizationConcurrency?: number;
+    maxConcurrentFinalizations?: number;
+    activeFinalizations?: number;
+    waitingFinalizations?: number;
   };
   localStorage?: {
     advertisedLocalRoots?: string[];

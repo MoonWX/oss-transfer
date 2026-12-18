@@ -184,7 +184,7 @@ func (r *Repository) refreshSource(ctx context.Context, child string, generation
 	return source, err
 }
 
-func (e *Engine) copyResolvedItem(ctx context.Context, record Record, item Item, source, target transferstore.Store, progress ...*attemptProgress) ItemResult {
+func (e *Engine) copyResolvedItem(ctx context.Context, record Record, item Item, source, target transferstore.Store, slots ...*objectSlot) ItemResult {
 	var pinned *transferstore.Object
 	refresh, refreshed := false, false
 	for _, result := range record.Results {
@@ -238,12 +238,16 @@ func (e *Engine) copyResolvedItem(ctx context.Context, record Record, item Item,
 		item.Source = *pinned
 	}
 	var object *objectProgress
-	if len(progress) > 0 && progress[0] != nil {
-		object = progress[0].begin(item)
+	if len(slots) > 0 && slots[0] != nil {
+		object = slots[0].attempt.progress.begin(item)
+		object.slot = slots[0]
 	}
 	result := e.copyItem(ctx, record.Job, item, source, target, object)
 	if object != nil {
-		progress[0].finish(object, result.Status == ItemSucceeded)
+		if result.Status == ItemSucceeded && result.TargetCommitted {
+			result.timing = object.elapsed()
+		}
+		slots[0].attempt.progress.finish(object, result.Status == ItemSucceeded)
 	}
 	result.ResolvedSource = pinned
 	if refreshed && result.Reconciliation == "" {

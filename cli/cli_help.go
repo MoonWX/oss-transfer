@@ -293,6 +293,7 @@ const cliNodeHelp = `执行节点
   update <节点> [--address 新地址] [--label 名称]
   update <节点> --child-concurrency 32 --object-concurrency 4
   update <节点> --scan-concurrency 4
+  update <节点> --finalize-concurrency 12   节点确认并发 1–128，auto 恢复自动分配
   remove <节点> --yes              移除指定节点注册
 
 示例
@@ -324,6 +325,7 @@ const cliAgentHelp = `Agent 管理
   update <节点> --clear-local-roots
   update <节点> --child-concurrency 32 --object-concurrency 4
   update <节点> --scan-concurrency 4
+  update <节点> --finalize-concurrency 12   节点确认并发 1–128，auto 恢复自动分配
   remove <节点> --yes              撤销该 Agent 的注册
 
 示例

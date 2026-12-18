@@ -122,6 +122,12 @@ type WriteOptions struct {
 	// Progress, when set, receives the write's destination-side progress
 	// from a store that implements ProgressReporter. Nil counts nothing.
 	Progress WriteProgress
+	// BeforeFinalize is an optional blocking admission point, called once
+	// outside all file gates after the last byte and EOF/parts checks.
+	// An error aborts the unpublished write with normal staging cleanup.
+	BeforeFinalize func(context.Context) error
+	// FileSynced observes a successful sync before the local publish.
+	FileSynced func()
 }
 
 // RangeBudget is what the source reads of one object may take on this node:

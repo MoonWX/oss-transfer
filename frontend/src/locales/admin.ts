@@ -1226,6 +1226,22 @@ export const adminMessages: Record<string, { en: string; ja: string }> = {
     ja: "スキャン並列数",
   },
   子任务并发: { en: "Subtask concurrency", ja: "サブタスク並列数" },
+  节点确认并发: {
+    en: "Concurrent finalizations",
+    ja: "ノードの確定並列数",
+  },
+  "自动（{count}）": {
+    en: "Automatic ({count})",
+    ja: "自動（{count}）",
+  },
+  "确认名额已满时，新传输会等待。留空自动分配。": {
+    en: "New transfers may wait when all finalization slots are busy. Leave blank for automatic sizing.",
+    ja: "確定処理が上限に達すると、新しい転送は待機します。空欄で自動設定になります。",
+  },
+  "确认并发须为 1–128 的整数，留空自动分配。": {
+    en: "Enter 1–128 concurrent finalizations or leave blank for automatic sizing.",
+    ja: "確定並列数は 1–128 の整数で指定します。空欄で自動設定になります。",
+  },
   每个子任务的对象并发: {
     en: "Objects per subtask",
     ja: "サブタスクごとのオブジェクト並列数",

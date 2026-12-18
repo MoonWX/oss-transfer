@@ -139,6 +139,8 @@ func PendingResult(result ItemResult) ItemResult {
 }
 
 type ItemResult struct {
+	// Folded into the child record in the same transaction as the success.
+	timing *WriteTimings
 	// ResolvedSource is pinned durably before reading an inventory key that was
 	// absent during discovery. Retries retain this first observed identity,
 	// except that a retry of an object whose source changed after discovery
@@ -165,6 +167,7 @@ type Counters struct {
 }
 
 type Record struct {
+	Timings            WriteTimings `json:"writeTimings,omitzero"`
 	ReleasedAssignment *uint64      `json:"releasedAssignment,omitempty"`
 	ActiveTime         *ActiveTime  `json:"activeTime,omitempty"`
 	InventorySource    bool         `json:"inventorySource,omitempty"`
@@ -220,10 +223,14 @@ type Options struct {
 	ParentContext     func(int64, uint64) (context.Context, error)
 	MaxConcurrentJobs int
 	WorkersPerJob     int
-	QueueSize         int
-	CommitBatchSize   int
-	CommitInterval    time.Duration
-	DecorateReader    ReaderDecorator
+	// Zero selects automatic finalization concurrency. A zero open object
+	// budget means the host has no separate file-descriptor constraint.
+	FinalizationConcurrency int
+	OpenObjectBudget        int
+	QueueSize               int
+	CommitBatchSize         int
+	CommitInterval          time.Duration
+	DecorateReader          ReaderDecorator
 	// TaskLimits reports what a task's source reads may take on this node
 	// now, the lower of its share and the node bandwidth limit and its object
 	// GETs per second, and whether a task-level bandwidth or request limit

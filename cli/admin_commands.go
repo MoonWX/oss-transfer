@@ -96,7 +96,7 @@ func adminData(value map[string]interface{}) map[string]interface{} {
 func runNodeAdmin(client *ApiClient, action string, args []string) (map[string]interface{}, error) {
 	if action == "update" {
 		for _, arg := range args {
-			for _, flag := range []string{"--child-concurrency", "--object-concurrency", "--scan-concurrency"} {
+			for _, flag := range []string{"--child-concurrency", "--object-concurrency", "--scan-concurrency", "--finalize-concurrency"} {
 				if arg == flag || strings.HasPrefix(arg, flag+"=") {
 					return agentUpdate(client, args)
 				}

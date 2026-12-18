@@ -12,6 +12,8 @@ import (
 // A node's scan concurrency is how many scans its Agent runs at once
 // (PUT /api/master/nodes/{address}, maxConcurrentScans).
 const (
+	finalizationRangeMessage          = "Finalization concurrency must be 0 (automatic) or 1–128"
+	finalizationUnsupportedMessage    = "Update the Agent before setting finalization concurrency"
 	scanConcurrencyRangeMessage       = "Scan concurrency must be 1–16"
 	scanConcurrencyUnsupportedMessage = "This node's Agent is too old to set scan concurrency; update it first"
 )
@@ -19,8 +21,9 @@ const (
 // settingCapabilities is what a node's Agent advertises of the node settings
 // it takes. An Agent that predates a protocol advertises nothing for it.
 type settingCapabilities struct {
-	ScanConcurrencyProtocol   int `json:"scanConcurrencyProtocol"`
-	ObjectConcurrencyProtocol int `json:"objectConcurrencyProtocol"`
+	FinalizationConcurrencyProtocol int `json:"finalizationConcurrencyProtocol"`
+	ScanConcurrencyProtocol         int `json:"scanConcurrencyProtocol"`
+	ObjectConcurrencyProtocol       int `json:"objectConcurrencyProtocol"`
 	// MaxConcurrentObjects is how many objects the node's open-file limit
 	// lets move at once, when it has such a limit.
 	MaxConcurrentObjects int `json:"maxConcurrentObjects"`

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -13,17 +14,19 @@ import (
 // ChildProgress is a volatile observation of one execution attempt. Ownership
 // fields let callers reject samples collected before a retry or reassignment.
 type ChildProgress struct {
-	ChildID        string `json:"childId"`
-	Number         int    `json:"number"`
-	Generation     uint64 `json:"generation"`
-	Assignment     uint64 `json:"assignment"`
-	Attempt        uint64 `json:"attempt"`
-	ActiveObjects  int    `json:"activeObjects"`
-	SucceededBytes int64  `json:"succeededBytes"`
-	InFlightBytes  int64  `json:"inFlightBytes"`
+	Stages         StageCounts `json:"stages,omitzero"`
+	ChildID        string      `json:"childId"`
+	Number         int         `json:"number"`
+	Generation     uint64      `json:"generation"`
+	Assignment     uint64      `json:"assignment"`
+	Attempt        uint64      `json:"attempt"`
+	ActiveObjects  int         `json:"activeObjects"`
+	SucceededBytes int64       `json:"succeededBytes"`
+	InFlightBytes  int64       `json:"inFlightBytes"`
 }
 
 type ObjectProgress struct {
+	StageMillis    int64  `json:"stageMillis,omitempty"`
 	ItemID         string `json:"itemId"`
 	SourceKey      string `json:"sourceKey"`
 	DestinationKey string `json:"destinationKey"`
@@ -38,8 +41,8 @@ type ObjectProgress struct {
 	// can run ahead of TransferredBytes (buffered parts and chunks).
 	ReadBytes int64 `json:"readBytes,omitempty"`
 	// Phase is what the object's requests wait for when none is sending:
-	// RETRY_WAIT, WAITING_REQUEST_LIMIT or WAITING_UPLOAD_BUFFER. Empty
-	// otherwise, and from older Agents.
+	// RETRY_WAIT, WAITING_REQUEST_LIMIT or WAITING_UPLOAD_BUFFER. A complete
+	// body awaiting admission has WAITING_FINALIZATION. Older Agents omit it.
 	Phase string `json:"phase,omitempty"`
 	// Basis is TARGET or SOURCE; older Agents omit it and count SOURCE.
 	Basis string `json:"basis,omitempty"`
@@ -64,6 +67,8 @@ const (
 // handed to the network in their current attempt; otherwise they are the
 // bytes read from the source.
 type objectProgress struct {
+	slot  *objectSlot
+	clock writeClock
 	item  ObjectProgress
 	order int
 	// targetCounted and rate are set before the object is visible and
@@ -140,7 +145,7 @@ func (o *objectProgress) Phase(phase transferstore.WritePhase, delta int) {
 
 // transferred is the object's live byte count (see observe).
 func (o *objectProgress) transferred() int64 {
-	bytes, _ := o.observe()
+	bytes, _, _ := o.observe()
 	return bytes
 }
 
@@ -156,25 +161,25 @@ func (o *objectProgress) transferred() int64 {
 // range withdraws its bytes until it reads them again, and reporting the
 // peak keeps the progress of one object attempt from moving backwards. The
 // object is FINALIZING once the source was read to its end.
-func (o *objectProgress) observe() (int64, bool) {
+func (o *objectProgress) observe() (int64, bool, writeClock) {
 	size := o.item.Size
 	if o.targetCounted {
 		o.counts.Lock()
-		accepted, pending, confirmed := o.accepted, o.pending, o.confirmed
+		accepted, pending, confirmed, clock := o.accepted, o.pending, o.confirmed, o.clock
 		o.counts.Unlock()
 		if confirmed {
-			return size, true
+			return size, true, clock
 		}
-		return min(max(accepted+pending, 0), max(size-1, 0)), false
+		return min(max(accepted+pending, 0), max(size-1, 0)), false, clock
 	}
 	current := min(size, max(int64(0), o.read.Load()))
 	for {
 		peak := o.peak.Load()
 		if current <= peak {
-			return peak, peak == size
+			return peak, peak == size, o.clock
 		}
 		if o.peak.CompareAndSwap(peak, current) {
-			return current, current == size
+			return current, current == size, o.clock
 		}
 	}
 }
@@ -237,7 +242,7 @@ func reportsProgress(target transferstore.Store) bool {
 }
 
 func (p *attemptProgress) begin(item Item) *objectProgress {
-	object := &objectProgress{item: ObjectProgress{ItemID: item.ID, SourceKey: item.Source.Key,
+	object := &objectProgress{clock: writeClock{start: time.Now()}, item: ObjectProgress{ItemID: item.ID, SourceKey: item.Source.Key,
 		DestinationKey: item.DestinationKey, Size: item.Source.Size}, order: p.order[item.ID]}
 	p.mu.Lock()
 	object.targetCounted, object.rate = p.targetCounted, p.rate
@@ -276,7 +281,9 @@ func (p *attemptProgress) snapshot(details bool) (ChildProgress, []ObjectProgres
 		if details {
 			objects = append(objects, object)
 		} else {
-			child.InFlightBytes += object.transferred()
+			bytes, _, clock := object.observe()
+			child.InFlightBytes += bytes
+			clock.stage(&child.Stages, nil)
 		}
 	}
 	var items []ObjectProgress
@@ -285,8 +292,8 @@ func (p *attemptProgress) snapshot(details bool) (ChildProgress, []ObjectProgres
 		items = make([]ObjectProgress, 0, len(objects))
 		for _, object := range objects {
 			item := object.item
-			var finalizing bool
-			item.TransferredBytes, finalizing = object.observe()
+			bytes, finalizing, clock := object.observe()
+			item.TransferredBytes = bytes
 			item.Stage = "TRANSFERRING"
 			if finalizing {
 				item.Stage = "FINALIZING"
@@ -298,6 +305,7 @@ func (p *attemptProgress) snapshot(details bool) (ChildProgress, []ObjectProgres
 				item.Basis = BasisTarget
 			}
 			child.InFlightBytes += item.TransferredBytes
+			clock.stage(&child.Stages, &item)
 			items = append(items, item)
 		}
 	}

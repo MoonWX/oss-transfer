@@ -266,11 +266,14 @@ var cliMessages = map[string][2]string{
 	"密码至少需要 8 个字符":     {"The password must be at least 8 characters", "パスワードは 8 文字以上にしてください"},
 	"新密码不能与当前密码相同":     {"The new password must be different from the current password", "新しいパスワードは現在のパスワードと異なるものにしてください"},
 
-	// Scan concurrency: node update, agent update and the node list.
+	// Node and agent concurrency settings.
+	"节点确认并发": {"Concurrent finalizations", "ノードの確定並列数"},
+	"--finalize-concurrency 必须是 auto 或 1–128 的整数": {"--finalize-concurrency must be auto or an integer from 1 to 128", "--finalize-concurrency は auto または 1–128 の整数で指定してください"},
+	"请升级 Master 后再设置确认并发。":                        {"Update the Master before setting finalization concurrency.", "確定並列数を設定する前に Master を更新してください。"},
 	"扫描并发": {"Scan concurrency", "スキャン並列数"},
 	"节点\t节点标识\t角色\t连接状态\t扫描":             {"Node\tNode ID\tRole\tConnection\tScans", "ノード\tノード ID\t役割\t接続状態\tスキャン"},
 	"Master 版本较旧，不支持设置扫描并发；请先升级 Master。": {"The Master runs an older version that cannot set scan concurrency; update the Master first.", "Master のバージョンが古いため、スキャン並列数を設定できません。先に Master を更新してください。"},
-	"用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--local-root 目录 ... | --clear-local-roots]": {"Usage: agent update <node> [--label name] [--child-concurrency count] [--object-concurrency count] [--scan-concurrency count] [--local-root path ... | --clear-local-roots]", "使い方: agent update <ノード> [--label 名前] [--child-concurrency 数] [--object-concurrency 数] [--scan-concurrency 数] [--local-root パス ... | --clear-local-roots]"},
+	"用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--finalize-concurrency 数量|auto] [--local-root 目录 ... | --clear-local-roots]": {"Usage: agent update <node> [--label name] [--child-concurrency count] [--object-concurrency count] [--scan-concurrency count] [--finalize-concurrency count|auto] [--local-root path ... | --clear-local-roots]", "使い方: agent update <ノード> [--label 名前] [--child-concurrency 数] [--object-concurrency 数] [--scan-concurrency 数] [--finalize-concurrency 数|auto] [--local-root パス ... | --clear-local-roots]"},
 
 	"不支持的语言 %q；请使用 auto、zh、en 或 ja":                               {"Unsupported language %q; use auto, zh, en or ja", "未対応の言語 %q。auto、zh、en または ja を指定してください"},
 	"CLI 配置文件无效: %s":                                              {"Invalid CLI configuration file: %s", "CLI 設定ファイルが無効です: %s"},

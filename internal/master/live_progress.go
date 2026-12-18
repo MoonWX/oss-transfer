@@ -116,6 +116,20 @@ func addInFlightObjects(row map[string]any, children []task.ProgressChild) {
 		bytes += child.Progress.InFlightBytes
 	}
 	row["inFlightObjectCount"], row["inFlightObjectBytes"] = objects, bytes
+	if len(children) == 0 {
+		return
+	}
+	var counts execution.StageCounts
+	for _, child := range children {
+		c := child.Progress.Stages
+		if c.Transferring < 0 || c.Waiting < 0 || c.Finalizing < 0 || c.Transferring > 128 || c.Waiting > 128 || c.Finalizing > 128 || c.Transferring+c.Waiting+c.Finalizing != child.Progress.ActiveObjects {
+			return
+		}
+		counts.Transferring += c.Transferring
+		counts.Waiting += c.Waiting
+		counts.Finalizing += c.Finalizing
+	}
+	row["stageCounts"] = counts
 }
 
 // addProgressPercent computes the one percentage shown by the UI and CLI.
@@ -182,8 +196,11 @@ func unreportedNodeViews(nodes []task.Node, displays nodeDisplaySet) []map[strin
 // and keeps the row: an unknown phase or basis, or source reads outside
 // [0, size]. A row without a basis reads as one counted from source reads.
 func validFileProgress(file execution.ObjectProgress) execution.ObjectProgress {
+	if file.StageMillis < 0 {
+		file.StageMillis = 0
+	}
 	switch file.Phase {
-	case "", execution.PhaseRetryWait, execution.PhaseRequestLimit, execution.PhaseUploadBuffer:
+	case "", execution.PhaseRetryWait, execution.PhaseRequestLimit, execution.PhaseUploadBuffer, execution.PhaseWaitFinalize:
 	default:
 		file.Phase = ""
 	}

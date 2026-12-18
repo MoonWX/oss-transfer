@@ -46,12 +46,12 @@ func agentShow(client *ApiClient, args []string) (map[string]interface{}, error)
 }
 
 func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, error) {
-	o, err := parseCommandOptions(args, []string{"label", "local-root", "child-concurrency", "object-concurrency", "scan-concurrency"}, []string{"clear-local-roots"})
+	o, err := parseCommandOptions(args, []string{"label", "local-root", "child-concurrency", "object-concurrency", "scan-concurrency", "finalize-concurrency"}, []string{"clear-local-roots"})
 	if err != nil {
 		return nil, err
 	}
-	if len(o.Positionals) != 1 || len(o.Values["label"]) > 1 || !o.Has("label") && !o.Has("local-root") && !o.Has("clear-local-roots") && !o.Has("child-concurrency") && !o.Has("object-concurrency") && !o.Has("scan-concurrency") {
-		return nil, cliErrorf("用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--local-root 目录 ... | --clear-local-roots]")
+	if len(o.Positionals) != 1 || len(o.Values["label"]) > 1 || !o.Has("label") && !o.Has("local-root") && !o.Has("clear-local-roots") && !o.Has("child-concurrency") && !o.Has("object-concurrency") && !o.Has("scan-concurrency") && !o.Has("finalize-concurrency") {
+		return nil, cliErrorf("用法: agent update <节点> [--label 名称] [--child-concurrency 数量] [--object-concurrency 数量] [--scan-concurrency 数量] [--finalize-concurrency 数量|auto] [--local-root 目录 ... | --clear-local-roots]")
 	}
 	if err := adminNodeAddress(o.Positionals[0]); err != nil {
 		return nil, err
@@ -94,24 +94,40 @@ func agentUpdate(client *ApiClient, args []string) (map[string]interface{}, erro
 		}
 		body[field.key] = value
 	}
+	if o.Has("finalize-concurrency") {
+		raw := o.Value("finalize-concurrency")
+		value, err := strconv.Atoi(raw)
+		if len(o.Values["finalize-concurrency"]) != 1 || raw != "auto" && (err != nil || value < 1 || value > 128) {
+			return nil, cliErrorf("--finalize-concurrency 必须是 auto 或 1–128 的整数")
+		}
+		if raw == "auto" {
+			value = 0
+		}
+		body["maxConcurrentFinalizations"] = value
+	}
 	result, err := client.Put("/nodes/"+url.PathEscape(o.Positionals[0]), body)
 	if err == nil {
 		setCLISummary(result, nodeUpdatedSummary(client, o.Positionals[0], body))
-	} else if masterRejectedScanConcurrency(body, err) {
+	} else if masterRejectedConcurrency(body, err) {
+		if _, ok := body["maxConcurrentFinalizations"]; ok {
+			return result, cliErrorf("请升级 Master 后再设置确认并发。")
+		}
 		return result, cliErrorf("Master 版本较旧，不支持设置扫描并发；请先升级 Master。")
 	}
 	return result, err
 }
 
-// masterRejectedScanConcurrency reports a Master that predates scan
+// masterRejectedConcurrency reports a Master that predates the requested
 // concurrency. It decodes a node change strictly and answers a field it does
 // not know with its malformed-request message, in the language the CLI asked
 // for. A current Master gives that answer only to a body that is not valid
 // JSON of the expected types or exceeds its 16 KiB limit, which this command
 // never sends otherwise.
-func masterRejectedScanConcurrency(body map[string]interface{}, err error) bool {
+func masterRejectedConcurrency(body map[string]interface{}, err error) bool {
 	var problem *apiHTTPError
-	if _, sent := body["maxConcurrentScans"]; !sent || !errors.As(err, &problem) || problem.Status != http.StatusBadRequest {
+	_, scans := body["maxConcurrentScans"]
+	_, confirmations := body["maxConcurrentFinalizations"]
+	if !scans && !confirmations || !errors.As(err, &problem) || problem.Status != http.StatusBadRequest {
 		return false
 	}
 	if encoded, encodeErr := json.Marshal(body); encodeErr != nil || len(encoded) > 16*1024 {
@@ -127,13 +143,17 @@ func masterRejectedScanConcurrency(body map[string]interface{}, err error) bool 
 // nodeUpdatedSummary confirms the fields a node update changed.
 func nodeUpdatedSummary(client *ApiClient, node string, body map[string]interface{}) string {
 	changes := []string{}
-	for _, field := range []struct{ key, label string }{{"address", "节点标识"}, {"label", "名称"}, {"maxConcurrentChildren", "子任务并发"}, {"objectsPerChild", "每个子任务的对象并发"}, {"maxConcurrentScans", "扫描并发"}, {"advertisedLocalRoots", "登记目录"}} {
+	for _, field := range []struct{ key, label string }{{"address", "节点标识"}, {"label", "名称"}, {"maxConcurrentChildren", "子任务并发"}, {"objectsPerChild", "每个子任务的对象并发"}, {"maxConcurrentScans", "扫描并发"}, {"maxConcurrentFinalizations", "节点确认并发"}, {"advertisedLocalRoots", "登记目录"}} {
 		value, ok := body[field.key]
 		if !ok || field.key == "address" && value == node {
 			continue
 		}
 		text := fmt.Sprint(value)
 		switch v := value.(type) {
+		case int:
+			if field.key == "maxConcurrentFinalizations" && v == 0 {
+				text = client.text("自动")
+			}
 		case []string:
 			text = strings.Join(v, ", ")
 			if len(v) == 0 {

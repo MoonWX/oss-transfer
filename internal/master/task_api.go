@@ -179,7 +179,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 					return nil, false
 				}
 			}
-			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond estimatedRemainingSeconds averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory") {
+			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond estimatedRemainingSeconds averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory writeTimings stageCounts") {
 				delete(fields, name)
 			}
 			for _, name := range []string{"inventoryManifestId", "localFileEntries", "localPath", "nodeBindings", "listQpsLimit", "headQpsLimit", "putQpsLimit", "bandwidthBitsPerSecond"} {
@@ -1052,6 +1052,9 @@ func taskDTO(p task.Parent) map[string]any {
 	if spec.RequestLimits != nil {
 		row["requestLimits"] = spec.RequestLimits
 	}
+	if p.Timings.Writes > 0 {
+		row["writeTimings"] = p.Timings
+	}
 	row["listObjectCount"] = max(p.ScannedObjects, p.DispatchedObjects, p.Counters.Total)
 	row["listObjectSize"] = max(p.ScannedBytes, p.DispatchedBytes, p.Counters.TotalBytes)
 	if p.RuntimeError != "" {
@@ -1134,6 +1137,7 @@ func childTaskDTO(p task.Parent, c task.Child) map[string]any {
 	row["ossTaskGroup"] = false
 	delete(row, "creationStatus")
 	delete(row, "failedChildCount")
+	delete(row, "writeTimings")
 	row["scanComplete"] = c.Job.DiscoveryComplete
 	row["status"] = "PENDING"
 	row["listObjectCount"] = len(c.Job.Items)
@@ -1166,6 +1170,9 @@ func childTaskDTO(p task.Parent, c task.Child) map[string]any {
 	}
 	if c.Record != nil {
 		rec := c.Record
+		if rec.Timings.Writes > 0 {
+			row["writeTimings"] = rec.Timings
+		}
 		row["status"] = string(rec.Status)
 		if rec.Status == execution.Waiting {
 			row["status"] = "PENDING"

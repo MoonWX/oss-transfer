@@ -118,6 +118,7 @@ func New(store *state.Store, options Options) (*Service, error) {
 		// budget. A zero ceiling would disable the check entirely.
 		maxObjects = max(nodecontrol.LegacyObjectLimit, allowed)
 		options.NodeControl.MaxConcurrentObjects = maxObjects
+		options.Execution.OpenObjectBudget = max(1, allowed)
 	}
 	nodes, err := nodecontrol.New(store, limits, options.NodeControl)
 	if err != nil {
@@ -191,6 +192,9 @@ func New(store *state.Store, options Options) (*Service, error) {
 		}
 		options.Execution.MaxConcurrentJobs = effective.MaxConcurrentChildren
 		options.Execution.WorkersPerJob = effective.ObjectsPerChild
+	}
+	if limit := nodes.Config().MaxConcurrentFinalizations; limit > 0 {
+		options.Execution.FinalizationConcurrency = limit
 	}
 	engineFactory := mpu.Factory(temporary.Factory(shared.Factory(factory)))
 	if options.storeFactory != nil {

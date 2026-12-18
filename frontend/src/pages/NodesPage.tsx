@@ -138,6 +138,11 @@ export default function NodesPage() {
     initialScans?: number;
     /** The node's Agent accepts a scan concurrency. */
     scansEditable: boolean;
+    finalizations: string;
+    invalidFinalizations?: boolean;
+    initialFinalizations?: number;
+    effectiveFinalizations?: number;
+    finalizationsEditable: boolean;
     online: boolean;
     /** The node's current settings were read. */
     statusRead: boolean;
@@ -212,6 +217,14 @@ export default function NodesPage() {
         concurrencyEditable &&
         (execution?.scanConcurrencyProtocol ?? 0) >= 1 &&
         typeof execution?.maxConcurrentScans === "number",
+      finalizations: String(execution?.finalizationConcurrency || ""),
+      initialFinalizations: execution?.finalizationConcurrency,
+      effectiveFinalizations: execution?.maxConcurrentFinalizations,
+      finalizationsEditable:
+        concurrencyEditable &&
+        (execution?.finalizationConcurrencyProtocol ?? 0) >= 1 &&
+        typeof execution?.finalizationConcurrency === "number" &&
+        typeof execution?.maxConcurrentFinalizations === "number",
       // An Agent's connection comes from the registry: a connected Agent can
       // still fail to answer one status read.
       online: node?.agent
@@ -249,6 +262,18 @@ export default function NodesPage() {
       setNodeError(t("扫描并发必须是 1–16 的整数。"));
       return;
     }
+    const finalizations = Number(nodeEdit.finalizations);
+    if (
+      nodeEdit.finalizationsEditable &&
+      (nodeEdit.invalidFinalizations ||
+        (nodeEdit.finalizations !== "" &&
+          (!Number.isInteger(finalizations) ||
+            finalizations < 1 ||
+            finalizations > 128)))
+    ) {
+      setNodeError(t("确认并发须为 1–128 的整数，留空自动分配。"));
+      return;
+    }
     setNodeSaving(true);
     setNodeError(null);
     try {
@@ -263,6 +288,10 @@ export default function NodesPage() {
         // Sent only when changed, and only to Agents that accept it.
         ...(nodeEdit.scansEditable && scans !== nodeEdit.initialScans
           ? { maxConcurrentScans: scans }
+          : {}),
+        ...(nodeEdit.finalizationsEditable &&
+        finalizations !== nodeEdit.initialFinalizations
+          ? { maxConcurrentFinalizations: finalizations }
           : {}),
       });
       notify(
@@ -1033,22 +1062,77 @@ export default function NodesPage() {
                       }
                     />
                   </Stack>
-                  {nodeEdit.scansEditable ? (
-                    <>
+                  <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                    <TextField
+                      label={t("扫描并发")}
+                      type="number"
+                      fullWidth
+                      value={nodeEdit.scans}
+                      disabled={nodeSaving}
+                      slotProps={{
+                        htmlInput: {
+                          min: 1,
+                          max: 16,
+                          step: 1,
+                          readOnly: !nodeEdit.scansEditable,
+                        },
+                      }}
+                      onChange={(event) =>
+                        setNodeEdit(
+                          (value) =>
+                            value && { ...value, scans: event.target.value },
+                        )
+                      }
+                    />
+                    {nodeEdit.finalizationsEditable && (
                       <TextField
-                        label={t("扫描并发")}
+                        label={t("节点确认并发")}
                         type="number"
                         fullWidth
-                        value={nodeEdit.scans}
+                        value={nodeEdit.finalizations}
+                        placeholder={
+                          nodeEdit.initialFinalizations === 0 &&
+                          nodeEdit.effectiveFinalizations !== undefined &&
+                          Number(nodeEdit.children) ===
+                            nodeEdit.initialChildren &&
+                          Number(nodeEdit.objects) === nodeEdit.initialObjects
+                            ? t("自动（{count}）", {
+                                count: nodeEdit.effectiveFinalizations,
+                              })
+                            : t("自动")
+                        }
                         disabled={nodeSaving}
-                        slotProps={{ htmlInput: { min: 1, max: 16, step: 1 } }}
-                        onChange={(event) =>
+                        slotProps={{
+                          inputLabel: { shrink: true },
+                          htmlInput: { min: 1, max: 128, step: 1 },
+                        }}
+                        onChange={({ target }) => {
+                          // An unfinished number can also have an empty value.
+                          const finalizations = target.value;
+                          const invalidFinalizations = target.validity.badInput;
                           setNodeEdit(
                             (value) =>
-                              value && { ...value, scans: event.target.value },
-                          )
-                        }
+                              value && {
+                                ...value,
+                                finalizations,
+                                invalidFinalizations,
+                              },
+                          );
+                        }}
                       />
+                    )}
+                  </Stack>
+                  {nodeEdit.finalizationsEditable && (
+                    <Typography
+                      variant="body2"
+                      color="text.secondary"
+                      sx={{ textWrap: "balance" }}
+                    >
+                      {t("确认名额已满时，新传输会等待。留空自动分配。")}
+                    </Typography>
+                  )}
+                  {nodeEdit.scansEditable ? (
+                    <>
                       <Box>
                         <Typography variant="body2" color="text.secondary">
                           {t(
@@ -1072,18 +1156,9 @@ export default function NodesPage() {
                         )}
                     </>
                   ) : (
-                    <>
-                      <TextField
-                        label={t("扫描并发")}
-                        type="number"
-                        fullWidth
-                        value={nodeEdit.scans}
-                        slotProps={{ htmlInput: { readOnly: true } }}
-                      />
-                      <Typography variant="body2" color="text.secondary">
-                        {t("当前 Agent 的扫描并发固定为 2，升级后可修改。")}
-                      </Typography>
-                    </>
+                    <Typography variant="body2" color="text.secondary">
+                      {t("当前 Agent 的扫描并发固定为 2，升级后可修改。")}
+                    </Typography>
                   )}
                   <Typography variant="body2" color="text.secondary">
                     {t("保存后生效，调低并发不会中断传输。")}

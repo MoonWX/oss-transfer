@@ -454,6 +454,9 @@ const StorageAddressingProtocol = 1
 // reject the field, so the Master sends it only to Agents that advertise this.
 const ScanConcurrencyProtocol = 1
 
+// FinalizationConcurrencyProtocol guards the new node_config_set field.
+const FinalizationConcurrencyProtocol = 1
+
 // ObjectConcurrencyProtocol is advertised by Agents that accept child
 // concurrency × objects per child up to 16384. Older Agents refuse a product
 // above 1024, so the Master checks this before sending one.
@@ -466,6 +469,7 @@ func (s *Service) LeaseCapabilities() map[string]any {
 	capabilities := map[string]any{"leaseProtocol": 2, "leaseBootId": s.Leases.bootID, "queuedHandoffProtocol": 1, "rangedDownloadProtocol": RangedDownloadProtocol, "retryFailedProtocol": RetryFailedProtocol, "conflictPolicyProtocol": ConflictSizeProtocol, "objectFilterProtocol": 1, "urlSourceProtocol": 1, "syncProtocol": SyncCopyProtocol, "sourceRefreshProtocol": SourceRefreshProtocol, "storageAddressingProtocol": StorageAddressingProtocol, "sharedProofProtocol": SharedProofProtocol,
 		"scanProtocol": discovery.ScanProtocol}
 	capabilities["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
+	capabilities["finalizationConcurrencyProtocol"] = FinalizationConcurrencyProtocol
 	capabilities["objectConcurrencyProtocol"] = ObjectConcurrencyProtocol
 	if s.maxObjects > 0 {
 		// Above 1024, objects at once within the node's open-file limit.

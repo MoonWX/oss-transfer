@@ -72,6 +72,7 @@ type Spec struct {
 }
 
 type Parent struct {
+	Timings        execution.WriteTimings        `json:"writeTimings,omitzero"`
 	Sync           *SyncState                    `json:"syncState,omitempty"`
 	ScanCheckpoint *discovery.RecoveryCheckpoint `json:"scanCheckpoint,omitempty"`
 	ActiveTime     *execution.ActiveTime         `json:"activeTime,omitempty"`

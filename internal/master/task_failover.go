@@ -533,8 +533,13 @@ func (t *taskRuntime) seedTakeoverScanner(ctx context.Context, p task.Parent) (b
 func childAcceptance(p task.Parent, child task.Child) agentservice.ChildAcceptRequest {
 	request := agentservice.ChildAcceptRequest{Job: child.Job, InventorySource: p.Spec.InventoryID != ""}
 	if child.Job.Assignment > 0 {
-		request.Seed = child.Record
-		if request.Seed == nil {
+		if child.Record != nil {
+			seed := *child.Record
+			// Older Agents strictly decode a seed. It contains no statistics
+			// beyond their delivery format, even when redelivering a child.
+			seed.Timings = execution.WriteTimings{}
+			request.Seed = &seed
+		} else {
 			request.Seed = &execution.Record{Job: child.Job, CreatedAt: time.Now().UTC()}
 		}
 	}

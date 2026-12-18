@@ -349,11 +349,15 @@ oss-transfer-cli agent invite-status 邀请ID
 ```sh
 oss-transfer-cli agent update storage-01 --child-concurrency 32 --object-concurrency 4
 oss-transfer-cli node update 10.0.0.2 --scan-concurrency 4
+oss-transfer-cli node update storage-01 --finalize-concurrency 12
+oss-transfer-cli node update storage-01 --finalize-concurrency auto
 oss-transfer-cli agent update storage-01 --local-root /mnt/data --local-root /mnt/archive
 oss-transfer-cli agent remove storage-01 --yes
 ```
 
 `--child-concurrency`（1–256，默认 32）和 `--object-concurrency`（每个子任务的对象并发，1–64，默认 4）立即生效，单节点最多同时传输 256 × 64 = 16,384 个对象；两者乘积超过 1,024 时，需要 v4.1.50 及以上的执行节点且节点的打开文件数上限足够（见[节点并发](operations.zh-CN.md#节点并发)）。`--scan-concurrency`（1–16，默认 2）设置该节点同时运行的扫描数。调低时不会中断正在运行的扫描，运行中的扫描数低于新上限后才开始新的扫描。旧版 Agent 的扫描并发固定为 2，升级后才能修改。`node list` 新增“扫描”列，例如 `1/2` 表示正在运行 1 个扫描、上限为 2。`--local-root` 替换该节点可用于本地迁移的目录列表。节点会拒绝不是本机操作系统绝对路径的目录，或超过 100 个的目录。
+
+`--finalize-concurrency` 设置节点确认并发，接受 1 到 128 的整数或 `auto`。`node update` 和 `agent update` 均支持。使用 `oss-transfer-cli --json task show 12` 查看 `task.writeTimings`。字段含义和调整方法见[确认并发](operations.zh-CN.md#确认并发)。
 
 节点上仍有活动任务时，`agent remove` 会被拒绝。移除节点后，容器内的 Agent 保持空闲，其他 Agent 退出。节点上的程序和数据仍保留。命令会显示不同部署方式的[卸载预览](install.zh-CN.md#卸载)指令。
 

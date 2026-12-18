@@ -120,6 +120,7 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 	}
 	c := &Controller{db: db, bytes: bytes, options: options, configured: configured, processID: hex.EncodeToString(nonce[:]), now: time.Now, next: map[string]time.Time{}, requests: newTaskRequestCounter(), changed: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{})}
 	var ignoredScans *int
+	var ignoredFinalizations int
 	var ignoredConcurrency *ConcurrencyConfig
 	err := db.Update(func(tx *state.Tx) error {
 		ignoredScans, ignoredConcurrency = nil, nil
@@ -153,6 +154,10 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 			ignoredConcurrency = value
 			c.data.Concurrency = nil
 		}
+		if ValidateFinalizationConcurrency(c.data.FinalizationConcurrency) != nil {
+			ignoredFinalizations = c.data.FinalizationConcurrency
+			c.data.FinalizationConcurrency = 0
+		}
 		if value := c.data.ScanConcurrency; value != nil && ValidateScanConcurrency(*value) != nil {
 			ignoredScans = value
 			c.data.ScanConcurrency = nil
@@ -177,6 +182,9 @@ func New(db *state.Store, bytes ByteLimiter, options Options) (*Controller, erro
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ignoredFinalizations != 0 && options.Logf != nil {
+		options.Logf("ignoring invalid saved finalization concurrency %d, using automatic concurrency", ignoredFinalizations)
 	}
 	if ignoredScans != nil && options.Logf != nil {
 		options.Logf("ignoring invalid saved scan concurrency %d; using %d", *ignoredScans, DefaultScanConcurrency)

@@ -250,13 +250,19 @@ const scanOverLimit = "扫描数已超过新上限，降至上限以下后再启
 /** One Agent whose scan concurrency the console may edit when protocol is set. */
 async function scanFixture(
   page: Page,
-  options: { protocol?: number; active?: number; scans?: number } = {},
+  options: {
+    protocol?: number;
+    active?: number;
+    scans?: number;
+    finalizations?: number;
+  } = {},
 ) {
   await mockApi(page);
   await page.addInitScript(() =>
     localStorage.setItem("oss-transfer-refresh-seconds", "1"),
   );
   let scans = options.scans ?? 2;
+  let finalizations = options.finalizations;
   const writes: Record<string, unknown>[] = [];
   await page.route("**/api/master/nodes**", async (route) => {
     if (route.request().method() === "PUT") {
@@ -264,6 +270,8 @@ async function scanFixture(
       writes.push(body);
       if (body.maxConcurrentScans !== undefined)
         scans = body.maxConcurrentScans;
+      if (body.maxConcurrentFinalizations !== undefined)
+        finalizations = body.maxConcurrentFinalizations;
     }
     await route.fulfill({
       json: {
@@ -300,6 +308,13 @@ async function scanFixture(
               ...(options.protocol === undefined
                 ? {}
                 : { scanConcurrencyProtocol: options.protocol }),
+              ...(finalizations === undefined
+                ? {}
+                : {
+                    finalizationConcurrencyProtocol: 1,
+                    finalizationConcurrency: finalizations,
+                    maxConcurrentFinalizations: finalizations || 64,
+                  }),
             },
           },
         },
@@ -308,6 +323,54 @@ async function scanFixture(
   );
   return { writes };
 }
+
+test("node finalization concurrency keeps automatic mode separate from its effective limit", async ({
+  page,
+}) => {
+  const state = await scanFixture(page, { protocol: 1, finalizations: 0 });
+  await page.goto("/nodes");
+  const edit = page.getByRole("button", { name: "编辑节点", exact: true });
+  const dialog = page.getByRole("dialog", { name: "编辑节点", exact: true });
+  const limit = dialog.getByRole("spinbutton", { name: "节点确认并发" });
+  const save = dialog.getByRole("button", { name: "保存节点", exact: true });
+  await edit.click();
+  await expect(limit).toHaveValue("");
+  await expect(limit).toHaveAttribute("placeholder", "自动（64）");
+  await expect(dialog.getByText(/确认名额已满/)).toBeVisible();
+  for (const invalid of ["-1", "0", "1.5", "129"]) {
+    await limit.fill(invalid);
+    await save.click();
+    await expect(dialog.getByText(/确认并发须为/)).toBeVisible();
+    expect(state.writes).toHaveLength(0);
+  }
+  await limit.fill("12");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  const identity = { address: "storage-node", label: "Storage" };
+  expect(state.writes).toEqual([
+    { ...identity, maxConcurrentFinalizations: 12 },
+  ]);
+  await edit.click();
+  await expect(limit).toHaveValue("12");
+  await limit.press("End");
+  await limit.press("e");
+  await save.click();
+  await expect(dialog.getByText(/确认并发须为/)).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  await limit.fill("12");
+  await limit.fill("");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(state.writes[1]).toEqual({
+    ...identity,
+    maxConcurrentFinalizations: 0,
+  });
+  await edit.click();
+  await expect(limit).toHaveValue("");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(state.writes[2]).toEqual(identity);
+});
 
 test("scan concurrency is saved on its own and explains lowering", async ({
   page,
@@ -328,6 +391,9 @@ test("scan concurrency is saved on its own and explains lowering", async ({
   });
   await expect(field).toHaveValue("2");
   await expect(field).toBeEditable();
+  await expect(
+    dialog.getByRole("spinbutton", { name: "节点确认并发" }),
+  ).toHaveCount(0);
   await expect(dialog.getByText(scanHelp, { exact: true })).toBeVisible();
   const summary = dialog.getByText("扫描资源占用", { exact: true });
   const detail = dialog.getByText(/16 个清单 HEAD 请求/);

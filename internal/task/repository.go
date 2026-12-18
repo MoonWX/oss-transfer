@@ -834,6 +834,13 @@ func (r *Repository) observeChild(tx *state.Tx, p *Parent, number int, record ex
 	if err := record.ValidateResolvedSources(p.Spec.InventoryID != "", child.Record); err != nil {
 		return false, ErrConflict
 	}
+	var prior execution.WriteTimings
+	if child.Record != nil {
+		prior = child.Record.Timings
+	}
+	if !p.Timings.Observe(record.Timings, prior) {
+		record.Timings = prior
+	}
 	if child.Accepted && child.Record != nil && reflect.DeepEqual(*child.Record, record) {
 		return false, nil
 	}

@@ -122,11 +122,13 @@ type persisted struct {
 	// would also save the default child concurrency as a choice. An older
 	// Agent ignores this field and drops it when it saves its settings on
 	// start, so its scan concurrency is the default again.
-	ScanConcurrency *int `json:"scanConcurrency,omitempty"`
+	ScanConcurrency         *int `json:"scanConcurrency,omitempty"`
+	FinalizationConcurrency int  `json:"finalizationConcurrency,omitempty"`
 }
 
 type Config struct {
-	AdvertisedLocalRoots []string `json:"advertisedLocalRoots"`
+	MaxConcurrentFinalizations int      `json:"maxConcurrentFinalizations"`
+	AdvertisedLocalRoots       []string `json:"advertisedLocalRoots"`
 	ConcurrencyConfig
 	// MaxConcurrentScans is how many scans the node runs at once: the saved
 	// value, else DefaultScanConcurrency.
@@ -140,9 +142,11 @@ type ConcurrencyConfig struct {
 
 // ConfigChange preserves settings omitted by older clients and rename-only edits.
 type ConfigChange struct {
-	AdvertisedLocalRoots  *[]string `json:"advertisedLocalRoots,omitempty"`
-	MaxConcurrentChildren *int      `json:"maxConcurrentChildren,omitempty"`
-	ObjectsPerChild       *int      `json:"objectsPerChild,omitempty"`
+	// Zero restores automatic capacity. Omission keeps the saved value.
+	MaxConcurrentFinalizations *int      `json:"maxConcurrentFinalizations,omitempty"`
+	AdvertisedLocalRoots       *[]string `json:"advertisedLocalRoots,omitempty"`
+	MaxConcurrentChildren      *int      `json:"maxConcurrentChildren,omitempty"`
+	ObjectsPerChild            *int      `json:"objectsPerChild,omitempty"`
 	// An Agent older than scan concurrency rejects this field, so the Master
 	// sends it only to Agents that advertise scanConcurrencyProtocol.
 	MaxConcurrentScans *int `json:"maxConcurrentScans,omitempty"`

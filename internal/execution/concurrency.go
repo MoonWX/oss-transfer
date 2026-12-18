@@ -13,8 +13,17 @@ const (
 // SetConcurrency updates admission for both existing and future children.
 // Transfers already admitted finish normally when either limit is lowered.
 func (e *Engine) SetConcurrency(children, objects int) error {
+	return e.SetConcurrencyLimits(children, objects, nil)
+}
+
+// SetConcurrencyLimits applies one node edit atomically. An omitted
+// confirmation setting retains its current value, including automatic mode.
+func (e *Engine) SetConcurrencyLimits(children, objects int, confirmations *int) error {
 	if children < 1 || children > 1024 || objects < 1 || objects > 128 {
 		return errors.New("invalid execution bounds")
+	}
+	if confirmations != nil && (*confirmations < 0 || *confirmations > MaxFinalizationConcurrency) {
+		return errors.New("invalid finalization concurrency")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -22,7 +31,12 @@ func (e *Engine) SetConcurrency(children, objects int) error {
 		return ErrClosed
 	}
 	e.opts.MaxConcurrentJobs, e.opts.WorkersPerJob = children, objects
+	if confirmations != nil {
+		e.opts.FinalizationConcurrency = *confirmations
+	}
 	e.objectSlots.Store(int64(children * objects))
+	e.dispatchFinalizationsLocked()
+	e.notifyOpenLocked()
 	e.wakeConcurrency()
 	for _, attempt := range e.active {
 		attempt.wakeObjects()
@@ -58,13 +72,18 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 			e.mu.Unlock()
 			return ErrClosed
 		}
-		if attempt.objects < e.opts.WorkersPerJob {
+		changed := attempt.objectsChanged
+		if attempt.objects < e.opts.WorkersPerJob && !e.openCapacityLocked() {
+			if e.finalize.openChanged == nil {
+				e.finalize.openChanged = make(chan struct{})
+			}
+			changed = e.finalize.openChanged
+		} else if attempt.objects < e.opts.WorkersPerJob {
 			attempt.objects++
 			e.activeObjects.Add(1)
 			e.mu.Unlock()
 			return nil
 		}
-		changed := attempt.objectsChanged
 		e.mu.Unlock()
 		select {
 		case <-changed:
@@ -76,10 +95,14 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 
 func (e *Engine) releaseObject(attempt *activeAttempt) {
 	e.mu.Lock()
+	e.releaseTransferLocked(attempt)
+	e.notifyOpenLocked()
+	e.mu.Unlock()
+}
+func (e *Engine) releaseTransferLocked(attempt *activeAttempt) {
 	attempt.objects--
 	e.activeObjects.Add(-1)
 	attempt.wakeObjects()
-	e.mu.Unlock()
 }
 
 func (attempt *activeAttempt) wakeObjects() {

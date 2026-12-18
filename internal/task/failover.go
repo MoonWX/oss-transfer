@@ -323,6 +323,9 @@ func (r *Repository) PrepareFailover(id int64, generation uint64, nodeID string,
 
 func failoverSeed(job execution.Job, previous execution.Record, now time.Time) (execution.Record, error) {
 	seed := previous
+	// Timing totals for the previous assignment are already included in
+	// the parent. An incoming Agent starts its own counters at zero.
+	seed.Timings = execution.WriteTimings{}
 	seed.Job, seed.Status, seed.Error, seed.FinishedAt = job, execution.Recoverable, "", nil
 	seed.UpdatedAt = now
 	timing := previous.ExecutionTime()

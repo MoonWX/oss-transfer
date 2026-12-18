@@ -733,6 +733,28 @@ Changes apply immediately to running work and survive restarts. Reducing a limit
 
 When several tasks use one node at the same time, the node hands out subtask slots in turn: each freed slot goes first to a task not held back by its own limit that currently runs the fewest subtasks on that node, and on a tie to the task that has waited longest. Tasks running together therefore share the node's concurrency and bandwidth, and a task created later does not wait for earlier tasks to finish. On each node, the Master keeps a queue window per task of twice that node's subtask concurrency (64 to 512, or 64 on older nodes), and each node holds at most 16,384 unfinished subtasks (1,024 on execution nodes older than v4.1.50); when a node is full, further subtasks wait until room frees.
 
+### Finalization concurrency
+
+In **Execution nodes → Edit node**, set **Concurrent finalizations** for all tasks on that Agent. Leave the field blank to use twice the product of subtask concurrency and objects per subtask, with a minimum of 4 and a maximum of 64. A manual limit can range from 1 to 128. Lowering the limit lets active finalizations finish. The setting survives restarts. Upgrade older Agents before changing it.
+
+After writing a local file and checking its length, the Agent acquires a finalization slot and releases the transfer slot. It then syncs the temporary file, publishes it and syncs the directory. A multipart upload enters finalization once all parts have succeeded and waits for completion. A single PUT keeps its transfer slot through the response. When all finalization slots are busy, waiting objects retain their transfer slots to bound the number of temporary files. Open file limits can restrict overlap. The Agent also caps finalizations at half the concurrent file call limit. Raising the setting can increase disk load.
+
+The migrated count increases only after the write and all required checks succeed. A failed directory sync counts as a failure even if the destination file is visible. Stopping discards uncommitted progress. Resuming can transfer those objects again.
+
+### Write timings
+
+The task returned by `GET /api/master/tasks/{id}` and `oss-transfer-cli --json task show <id>` includes `writeTimings` for successful writes. It excludes failures, skips and checks of existing results. The field may be absent for older Agents or tasks with no successful writes yet. Totals are saved with the results and survive restarts. Durations are in microseconds and can exceed elapsed time when writes overlap.
+
+| Field | Meaning |
+| --- | --- |
+| `writes`, `confirmations` | Successful writes and the subset with a separate finalization |
+| `transferMicros` | Object preparation, reads and writes, including the response to a single PUT |
+| `waitMicros` | Time waiting for a finalization slot |
+| `finalizeMicros` | Time from admission until the write returns, including publication and cleanup |
+| `fileSyncMicros` | Local file sync including the wait for a file call, already included in `finalizeMicros` |
+
+When the live sample is complete, `stageCounts` reports how many objects are transferring, waiting and finalizing. If waits are long and the disk has spare capacity, increase the limit gradually. Compare throughput and average finalization time under the same load.
+
 ### Scan concurrency
 
 Each Agent can run several scans at once. The scan concurrency is a per-node setting with a range of 1 to 16 and a default of 2. Change it in **Execution nodes → Edit node**, in the **Scan concurrency** field below the subtask and object concurrency settings. From the CLI, run `node update <node> --scan-concurrency N` (or `agent update`). `node list` shows a **Scan** column, for example `1/2` meaning 1 scan running out of a limit of 2; when the node status cannot be read, the column shows a placeholder.

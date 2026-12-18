@@ -635,6 +635,10 @@ func applyResults(j *Record, results []ItemResult) error {
 		if j.Results[i].Status != ItemPending {
 			continue
 		}
+		if result.Status == ItemSucceeded && result.timing != nil {
+			j.Timings.Observe(*result.timing, WriteTimings{})
+		}
+		result.timing = nil
 		result.ResolvedSource = j.Results[i].ResolvedSource
 		j.Results[i] = result
 	}

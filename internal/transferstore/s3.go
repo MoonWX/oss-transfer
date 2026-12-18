@@ -664,6 +664,11 @@ func (s *S3) multipart(ctx context.Context, key string, reader io.Reader, option
 	if err = ctx.Err(); err != nil {
 		return result, err
 	}
+	if options.BeforeFinalize != nil {
+		if err = options.BeforeFinalize(ctx); err != nil {
+			return result, err
+		}
+	}
 	complete := &s3.CompleteMultipartUploadInput{Bucket: aws.String(s.bucket), Key: aws.String(key), UploadId: upload.UploadId, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts}}
 	if !options.Overwrite {
 		complete.IfNoneMatch = aws.String("*")

@@ -420,6 +420,7 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 	}
 	defer directory.Close()
 	temporaryDirectory := directory
+	var verified LocalTempNamespace
 	temporaryParentPath := filepath.Join(s.rootPath, filepath.FromSlash(parent))
 	if registry, ok := s.tempRegistry.(LocalTempNamespaceRegistry); ok {
 		namespace, namespaceErr := registry.PrepareNamespace(ctx, directory, temporaryParentPath)
@@ -435,6 +436,7 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, err
 		}
 		defer temporaryDirectory.Close()
+		verified = namespace
 		temporaryParentPath = filepath.Join(temporaryParentPath, namespace.Name)
 	}
 	var nonce [16]byte
@@ -475,7 +477,9 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return // Keep its durable entry if cleanup did not succeed.
 		}
 		if registered {
-			if syncErr := syncTempNamespaceIn(context.WithoutCancel(ctx), temporaryDirectory); syncErr != nil {
+			if syncErr := temporaryDirectories.run(verified, func() error {
+				return syncTempNamespaceIn(context.WithoutCancel(ctx), temporaryDirectory)
+			}); syncErr != nil {
 				err = errors.Join(err, fmt.Errorf("sync temporary cleanup: %w", syncErr))
 				return // Keep the journal until removal is durable.
 			}
@@ -524,8 +528,16 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, err
 		}
 	}
+	if options.BeforeFinalize != nil {
+		if err := options.BeforeFinalize(ctx); err != nil {
+			return result, err
+		}
+	}
 	if err := fileCall(ctx, file.Sync); err != nil {
 		return result, err
+	}
+	if options.FileSynced != nil {
+		options.FileSynced()
 	}
 	info, err := fileValue(ctx, file.Stat)
 	if err != nil {
@@ -574,7 +586,9 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 			return result, fmt.Errorf("object committed but temporary link removal failed: %w", err)
 		}
 	}
-	if err := syncPublishedIn(context.WithoutCancel(ctx), directory, base); err != nil {
+	if err := publishedDirectories.run(verified, func() error {
+		return syncPublishedIn(context.WithoutCancel(ctx), directory, base)
+	}); err != nil {
 		return result, fmt.Errorf("object committed but publication sync failed: %w", err)
 	}
 	return result, nil

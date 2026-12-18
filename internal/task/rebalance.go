@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -237,6 +238,7 @@ func (r *Repository) FinishQueuedHandoff(id int64, intent QueuedHandoff, release
 		if c.Record != nil {
 			record := *c.Record
 			record.Job = c.Job
+			record.Timings = execution.WriteTimings{}
 			c.Record = &record
 		}
 		if err := changePending(&p, previous, c); err != nil {

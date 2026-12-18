@@ -36,6 +36,7 @@ type Engine struct {
 	cancel      context.CancelCauseFunc
 	changed     chan struct{}
 	mu          sync.Mutex
+	finalize    finalizationQueue
 	active      map[string]*activeAttempt
 	lifetimes   sync.Map // child ID -> activeAttempt; cancellation never waits for DB admission.
 	closed      bool
@@ -99,7 +100,7 @@ func NewEngine(repo *Repository, factory StoreFactory, opts Options) (*Engine, e
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if opts.MaxConcurrentJobs < 1 || opts.MaxConcurrentJobs > 1024 || opts.WorkersPerJob < 1 || opts.WorkersPerJob > 128 || opts.QueueSize < 1 || opts.QueueSize > 128 || opts.CommitBatchSize < 1 || opts.CommitBatchSize > 128 || opts.CommitInterval < time.Millisecond {
+	if opts.OpenObjectBudget < 0 || opts.FinalizationConcurrency < 0 || opts.FinalizationConcurrency > MaxFinalizationConcurrency || opts.MaxConcurrentJobs < 1 || opts.MaxConcurrentJobs > 1024 || opts.WorkersPerJob < 1 || opts.WorkersPerJob > 128 || opts.QueueSize < 1 || opts.QueueSize > 128 || opts.CommitBatchSize < 1 || opts.CommitBatchSize > 128 || opts.CommitInterval < time.Millisecond {
 		return nil, errors.New("invalid execution bounds")
 	}
 	if err := repo.recoverRunning(context.Background()); err != nil {
@@ -634,11 +635,12 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 			workers.Add(1)
 			go func(item Item) {
 				defer workers.Done()
-				defer e.releaseObject(attempt)
+				slot := objectSlot{engine: e, attempt: attempt}
+				defer slot.release()
 				if ctx.Err() != nil {
 					return
 				}
-				result := e.copyResolvedItem(ctx, record, item, source, target, attempt.progress)
+				result := e.copyResolvedItem(ctx, record, item, source, target, &slot)
 				if ctx.Err() != nil {
 					if keptOnInterrupt(ctx, result) {
 						results <- result // Received until the channel closes.
@@ -872,6 +874,10 @@ func (e *Engine) copyItem(ctx context.Context, job Job, item Item, source, targe
 	options := transferstore.WriteOptions{Size: item.Source.Size, Overwrite: overwrite, DestinationAbsent: destinationAbsent, ContentType: metadata.ContentType, ContentEncoding: metadata.ContentEncoding, ContentDisposition: metadata.ContentDisposition, CacheControl: metadata.CacheControl, Metadata: metadata.Metadata, Ranges: ranges, RangeBudget: budget}
 	if object != nil && object.targetCounted {
 		options.Progress = object
+		if object.slot != nil {
+			options.BeforeFinalize = object.beforeFinalize
+			options.FileSynced = object.fileSynced
+		}
 	}
 	write, err := target.Write(ctx, item.DestinationKey, reader, options)
 	result.TargetCommitted = write.Committed

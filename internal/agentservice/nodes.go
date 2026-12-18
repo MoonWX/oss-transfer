@@ -110,6 +110,12 @@ func (s *Service) nodeCommand(ctx context.Context, command agenttransport.Comman
 		scans, maxScans := s.Scanner.Concurrency()
 		execution := map[string]any{"activeScans": scans, "maxConcurrentScans": maxScans, "activeChildren": children, "maxConcurrentChildren": maxChildren, "unfinishedChildren": unfinished, "maxUnfinishedChildren": maxUnfinished}
 		execution["objectsPerChild"] = s.Engine.ObjectConcurrency()
+		status := s.Engine.Finalizations()
+		execution["finalizationConcurrencyProtocol"] = FinalizationConcurrencyProtocol
+		execution["finalizationConcurrency"] = status.Configured
+		execution["maxConcurrentFinalizations"] = status.Limit
+		execution["activeFinalizations"] = status.Active
+		execution["waitingFinalizations"] = status.Waiting
 		// The console offers the scan concurrency setting by this field.
 		execution["scanConcurrencyProtocol"] = ScanConcurrencyProtocol
 		identity := hostIdentity()
@@ -143,10 +149,14 @@ func (s *Service) nodeCommand(ctx context.Context, command agenttransport.Comman
 			return respond(nil, err)
 		}
 		if request.MaxConcurrentChildren != nil || request.ObjectsPerChild != nil {
-			if err := s.Engine.SetConcurrency(config.MaxConcurrentChildren, config.ObjectsPerChild); err != nil {
+			if err := s.Engine.SetConcurrencyLimits(config.MaxConcurrentChildren, config.ObjectsPerChild, request.MaxConcurrentFinalizations); err != nil {
 				return respond(nil, err)
 			}
 			s.signal()
+		} else if request.MaxConcurrentFinalizations != nil {
+			if err := s.Engine.SetFinalizationConcurrency(config.MaxConcurrentFinalizations); err != nil {
+				return respond(nil, err)
+			}
 		}
 		if request.MaxConcurrentScans != nil {
 			// Running scans continue; see discovery.Scanner.SetConcurrency.

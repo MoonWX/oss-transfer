@@ -349,11 +349,15 @@ Run the corresponding command on the new host. The Agent connects to the Master 
 ```sh
 oss-transfer-cli agent update storage-01 --child-concurrency 32 --object-concurrency 4
 oss-transfer-cli agent update storage-01 --scan-concurrency 4
+oss-transfer-cli node update storage-01 --finalize-concurrency 12
+oss-transfer-cli node update storage-01 --finalize-concurrency auto
 oss-transfer-cli agent update storage-01 --local-root /mnt/data --local-root /mnt/archive
 oss-transfer-cli agent remove storage-01 --yes
 ```
 
 `--child-concurrency` (1 to 256, default 32) and `--object-concurrency` (objects per child task, 1 to 64, default 4) take effect immediately; one node can transfer up to 256 × 64 = 16,384 objects at once, while products above 1,024 require an execution node of v4.1.50 or later and a sufficient open-file limit on that node (see [node concurrency](operations.md#node-concurrency)). `--scan-concurrency` (1 to 16, default 2) sets how many scans the node can run at once. Lowering it does not interrupt running scans; new scans start only after the number of running scans drops below the new limit. Agents running an older version keep a fixed scan concurrency of 2 until they are updated. `node list` shows a **Scans** column, for example `1/2` meaning 1 scan running under a limit of 2. `--local-root` replaces the list of directories the node may use for local transfers. The node rejects a directory that is not an absolute path on its own operating system, or more than 100 directories.
+
+Use `--finalize-concurrency` with `node update` or `agent update` to set the node limit to an integer from 1 to 128 or `auto`. Run `oss-transfer-cli --json task show 12` to inspect `task.writeTimings`. See [Finalization concurrency](operations.md#finalization-concurrency) for field definitions and tuning advice.
 
 The Master rejects `agent remove` while the node has active tasks. After removal, a containerized Agent stays idle and other Agents exit. Local programs and data remain. The command shows how to [preview removal](install.md#uninstall) for each deployment method.
 

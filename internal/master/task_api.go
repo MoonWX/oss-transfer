@@ -90,6 +90,7 @@ type taskCreateRequest struct {
 const skipSharedCheckUnacknowledged = "skipSharedCheck requires skipSharedCheckAcknowledged:true, confirming that every selected node mounts the same storage. If they do not, an upload can miss files or read them from different copies, and a download leaves the files split across separate directories, while the task still reports success"
 
 type bindingCheck struct {
+	volumeID string
 	taskBinding
 	NodeDisplay
 	Valid    bool   `json:"valid"`
@@ -106,6 +107,7 @@ type bindingCheck struct {
 
 func installTaskRoutes(s *Server) error {
 	installInventoryRoutes(s)
+	installRecoveryRoutes(s)
 	installTaskMembershipRoutes(s)
 	s.mux.HandleFunc("POST /api/master/tasks/{id}/events", s.adminOnly(s.taskEventsHTTP))
 	s.mux.HandleFunc("POST /api/master/tasks/{id}/reconcile", s.adminOnly(s.taskReconcileHTTP))
@@ -1042,6 +1044,9 @@ func taskDTO(p task.Parent) map[string]any {
 	row := map[string]any{"taskIndex": p.ID, "parentTaskId": p.ID, "generation": p.Generation, "direction": spec.Direction, "status": p.Status, "autoStart": true, "sourceS3Alias": spec.Source.Ref, "sourceBucket": spec.Source.Bucket, "destS3Alias": spec.Destination.Ref, "destBucket": spec.Destination.Bucket, "sourceEndpoint": endpoint(spec.Source, true), "destinationEndpoint": endpoint(spec.Destination, false), "eligibleWorkerNodes": nodes, "participatingWorkerNodes": nodes, "nodeBindings": bindings, "conflictPolicy": spec.ConflictPolicy, "overwrite": spec.ConflictPolicy == "OVERWRITE", "rangedDownload": rangedDownloadView(spec.RangedDownload), "distributionMode": strings.ToLower(spec.DistributionMode), "prefix": spec.Prefix, "objectKey": spec.ObjectKey, "startKey": spec.StartKey, "endKey": spec.EndKey, "scanComplete": p.ScanComplete, "listObjectCount": max(p.ScannedObjects, p.Counters.Total), "listObjectSize": max(p.ScannedBytes, p.Counters.TotalBytes), "putObjectCount": p.Counters.Succeeded, "putObjectSize": p.Counters.SucceededBytes, "skippedObjectCount": p.Counters.Skipped, "skippedObjectSize": p.Counters.SkippedBytes, "failedObjectCount": p.Counters.Failed, "failedObjectSize": p.Counters.FailedBytes, "createTime": p.CreatedAt.UnixMilli(), "errorMessage": p.Error, "childCount": p.ChildCount, "partial": false}
 	if spec.InventoryID != "" {
 		row["inventoryManifestId"] = spec.InventoryID
+		if spec.RecoveryOf > 0 {
+			row["recoveryOf"] = spec.RecoveryOf
+		}
 	}
 	if spec.SharedCheckSkipped {
 		row["sharedCheckSkipped"] = true

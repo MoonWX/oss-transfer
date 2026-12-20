@@ -131,7 +131,9 @@ test("the task detail names the main failure cause", async ({ page }) => {
     "全部 18 个对象失败：执行节点没有本地目录的读写权限",
   );
   await expect(attention).toContainText("另有 1 个：目标磁盘空间不足");
-  await expect(attention).toContainText("可在“异常记录”中查看失败对象并重试。");
+  await expect(
+    attention.getByRole("button", { name: "导出未传清单" }),
+  ).toBeEnabled();
 });
 
 test("the task detail says when every node of a running task is offline", async ({

@@ -376,6 +376,128 @@ func (s *Server) walkReportChildren(ctx context.Context, p task.Parent, visit fu
 	}
 }
 
+// walkNativeResults is shared by reports and recovery. The failure summary
+// samples one child, whereas this reads the final ledger of every child.
+func (s *Server) walkNativeResults(ctx context.Context, p task.Parent, online map[string]string,
+	visit func(task.Child, execution.Item, execution.ItemResult, string, string, time.Time) error) (reportCoverage, error) {
+	coverage := newCoverage(p)
+	// unreachable holds the nodes whose later children are not requested:
+	// the Agent is offline or did not answer. An Agent that answered for one
+	// child (for example, refused that child's ledger) is still asked for the
+	// others, so one bad child cannot turn a whole node's results UNKNOWN.
+	// Only a node that holds a child of this task is a node issue: an
+	// offline or removed node without children leaves no result unread.
+	unreachable := map[string]string{}
+	// resolvedDelta is what source pins add to the dispatched sizes: the
+	// whole size of an inventory key resolved after discovery (dispatched
+	// with size 0), and the size difference of a source refreshed on a
+	// retry after it changed. It is counted from the rows themselves.
+	var resolvedDelta int64
+	addResolved := func(item execution.Item, result execution.ItemResult) {
+		if result.ResolvedSource != nil {
+			resolvedDelta += result.ResolvedSource.Size - item.Source.Size
+		}
+	}
+	err := s.walkReportChildren(ctx, p, func(child task.Child) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		resolved := map[string]*transferstore.Object{}
+		if child.Record != nil {
+			for _, result := range child.Record.Results {
+				if result.ResolvedSource != nil {
+					resolved[result.ID] = result.ResolvedSource
+				}
+			}
+		}
+		items, observed, readErr := s.reportChild(ctx, p, child, online, unreachable)
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, found := coverage.NodeIssues[child.Node.Address]; !found {
+				coverage.NodeIssues[child.Node.Address] = readErr.Error()
+			}
+			var agentErr *AgentError
+			if !errors.As(readErr, &agentErr) {
+				unreachable[child.Node.Address] = readErr.Error()
+			}
+			for _, item := range child.Job.Items {
+				message := "The object result could not be read from its execution node: " + readErr.Error()
+				if err := visit(child, item, execution.ItemResult{ID: item.ID, Error: message, ResolvedSource: resolved[item.ID]}, "UNKNOWN", "LEDGER_UNAVAILABLE", time.Time{}); err != nil {
+					return err
+				}
+				coverage.FileRows++
+				coverage.ResultCounts["UNKNOWN"]++
+				coverage.ResultBytes["UNKNOWN"] += execution.EffectiveSource(item, execution.ItemResult{ResolvedSource: resolved[item.ID]}).Size
+				addResolved(item, execution.ItemResult{ResolvedSource: resolved[item.ID]})
+			}
+			return nil
+		}
+		for _, entry := range items {
+			result, reason := string(entry.Result.Status), ""
+			switch entry.Result.Status {
+			case execution.ItemPending:
+				result = "UNPROCESSED"
+				reason = "NOT_COMPLETED"
+			case execution.ItemFailed:
+				reason = "TRANSFER_FAILED"
+			case execution.ItemSkipped:
+				// The object's own reason (fileCSV appends it) says why
+				// it was skipped when not because the target existed.
+				if entry.Result.Reconciliation != execution.ReasonSourceDeleted {
+					reason = "DESTINATION_EXISTS"
+				}
+			}
+			if err := visit(child, entry.Item, entry.Result, result, reason, observed); err != nil {
+				return err
+			}
+			coverage.FileRows++
+			coverage.ResultCounts[result]++
+			coverage.ResultBytes[result] += execution.EffectiveSource(entry.Item, entry.Result).Size
+			addResolved(entry.Item, entry.Result)
+		}
+		return nil
+	})
+	if err != nil {
+		return coverage, err
+	}
+	current, err := s.tasks.repo.Get(p.ID)
+	if err != nil {
+		return coverage, err
+	}
+	coverage.Stable = current.Generation == p.Generation && current.Status == p.Status && current.Deleted == p.Deleted && current.Purged == p.Purged && current.ChildCount == p.ChildCount && current.ScanComplete == p.ScanComplete && current.Counters == p.Counters
+	coverage.CountsReconciled = coverage.ResultCounts["UNKNOWN"] == 0 && coverage.FileRows == p.DispatchedObjects && coverage.ResultCounts["SUCCESS"] == p.Counters.Succeeded && coverage.ResultCounts["SKIPPED"] == p.Counters.Skipped && coverage.ResultCounts["FAILED"] == p.Counters.Failed && coverage.ResultBytes["SUCCESS"] == p.Counters.SucceededBytes && coverage.ResultBytes["SKIPPED"] == p.Counters.SkippedBytes && coverage.ResultBytes["FAILED"] == p.Counters.FailedBytes
+	var fileBytes int64
+	for _, bytes := range coverage.ResultBytes {
+		fileBytes += bytes
+	}
+	coverage.CountsReconciled = coverage.CountsReconciled && fileBytes == p.DispatchedBytes+resolvedDelta && (!p.ScanComplete || (coverage.FileRows == p.ScannedObjects && fileBytes == p.ScannedBytes+resolvedDelta))
+	if !p.ScanComplete {
+		coverage.PartialReasons = append(coverage.PartialReasons, "SCAN_INCOMPLETE")
+	}
+	if p.Status == "STOPPED" {
+		coverage.PartialReasons = append(coverage.PartialReasons, "TASK_STOPPED")
+	}
+	if coverage.ResultCounts["UNPROCESSED"] > 0 {
+		coverage.PartialReasons = append(coverage.PartialReasons, "UNPROCESSED_OBJECTS")
+	}
+	if len(coverage.NodeIssues) > 0 {
+		coverage.PartialReasons = append(coverage.PartialReasons, "NODE_REPORT_INCOMPLETE")
+	}
+	if !coverage.Stable {
+		coverage.PartialReasons = append(coverage.PartialReasons, "STATE_CHANGED_DURING_EXPORT")
+	}
+	if !coverage.CountsReconciled {
+		coverage.PartialReasons = append(coverage.PartialReasons, "COUNTS_DO_NOT_RECONCILE")
+	}
+	if p.Error != "" {
+		coverage.PartialReasons = append(coverage.PartialReasons, "TASK_ERROR")
+	}
+	coverage.Complete = len(coverage.PartialReasons) == 0
+	return coverage, nil
+}
+
 func (s *Server) writeTaskReport(ctx context.Context, output io.Writer, exceptions *os.File, parents []task.Parent) error {
 	displays := s.nodeDisplaySnapshot()
 	reportNodes := map[string]NodeDisplay{}
@@ -446,119 +568,13 @@ func (s *Server) writeTaskReport(ctx context.Context, output io.Writer, exceptio
 			coverages = append(coverages, coverage)
 			continue
 		}
-		coverage := newCoverage(p)
-		// unreachable holds the nodes whose later children are not requested:
-		// the Agent is offline or did not answer. An Agent that answered for one
-		// child (for example, refused that child's ledger) is still asked for the
-		// others, so one bad child cannot turn a whole node's results UNKNOWN.
-		// Only a node that holds a child of this task is a node issue: an
-		// offline or removed node without children leaves no result unread.
-		unreachable := map[string]string{}
-		// resolvedDelta is what source pins add to the dispatched sizes: the
-		// whole size of an inventory key resolved after discovery (dispatched
-		// with size 0), and the size difference of a source refreshed on a
-		// retry after it changed. It is counted from the rows themselves.
-		var resolvedDelta int64
-		addResolved := func(item execution.Item, result execution.ItemResult) {
-			if result.ResolvedSource != nil {
-				resolvedDelta += result.ResolvedSource.Size - item.Source.Size
-			}
-		}
-		err := s.walkReportChildren(ctx, p, func(child task.Child) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			resolved := map[string]*transferstore.Object{}
-			if child.Record != nil {
-				for _, result := range child.Record.Results {
-					if result.ResolvedSource != nil {
-						resolved[result.ID] = result.ResolvedSource
-					}
-				}
-			}
-			items, observed, readErr := s.reportChild(ctx, p, child, online, unreachable)
-			if readErr != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if _, found := coverage.NodeIssues[child.Node.Address]; !found {
-					coverage.NodeIssues[child.Node.Address] = readErr.Error()
-				}
-				var agentErr *AgentError
-				if !errors.As(readErr, &agentErr) {
-					unreachable[child.Node.Address] = readErr.Error()
-				}
-				for _, item := range child.Job.Items {
-					message := "The object result could not be read from its execution node: " + readErr.Error()
-					if err := fileCSV(files, issues, p, child, item, execution.ItemResult{ID: item.ID, Error: message, ResolvedSource: resolved[item.ID]}, "UNKNOWN", "LEDGER_UNAVAILABLE", time.Time{}, displays); err != nil {
-						return err
-					}
-					coverage.FileRows++
-					coverage.ResultCounts["UNKNOWN"]++
-					coverage.ResultBytes["UNKNOWN"] += execution.EffectiveSource(item, execution.ItemResult{ResolvedSource: resolved[item.ID]}).Size
-					addResolved(item, execution.ItemResult{ResolvedSource: resolved[item.ID]})
-				}
-				return nil
-			}
-			for _, entry := range items {
-				result, reason := string(entry.Result.Status), ""
-				switch entry.Result.Status {
-				case execution.ItemPending:
-					result = "UNPROCESSED"
-					reason = "NOT_COMPLETED"
-				case execution.ItemFailed:
-					reason = "TRANSFER_FAILED"
-				case execution.ItemSkipped:
-					// The object's own reason (fileCSV appends it) says why
-					// it was skipped when not because the target existed.
-					if entry.Result.Reconciliation != execution.ReasonSourceDeleted {
-						reason = "DESTINATION_EXISTS"
-					}
-				}
-				if err := fileCSV(files, issues, p, child, entry.Item, entry.Result, result, reason, observed, displays); err != nil {
-					return err
-				}
-				coverage.FileRows++
-				coverage.ResultCounts[result]++
-				coverage.ResultBytes[result] += execution.EffectiveSource(entry.Item, entry.Result).Size
-				addResolved(entry.Item, entry.Result)
-			}
-			return nil
+		coverage, err := s.walkNativeResults(ctx, p, online, func(child task.Child, item execution.Item, result execution.ItemResult, status, reason string, observed time.Time) error {
+			return fileCSV(files, issues, p, child, item, result, status, reason, observed, displays)
 		})
 		if err != nil {
 			return err
 		}
-		current, err := s.tasks.repo.Get(p.ID)
-		if err != nil {
-			return err
-		}
-		coverage.Stable = current.Generation == p.Generation && current.Status == p.Status && current.Deleted == p.Deleted && current.Purged == p.Purged && current.ChildCount == p.ChildCount && current.ScanComplete == p.ScanComplete && current.Counters == p.Counters
-		coverage.CountsReconciled = coverage.ResultCounts["UNKNOWN"] == 0 && coverage.FileRows == p.DispatchedObjects && coverage.ResultCounts["SUCCESS"] == p.Counters.Succeeded && coverage.ResultCounts["SKIPPED"] == p.Counters.Skipped && coverage.ResultCounts["FAILED"] == p.Counters.Failed && coverage.ResultBytes["SUCCESS"] == p.Counters.SucceededBytes && coverage.ResultBytes["SKIPPED"] == p.Counters.SkippedBytes && coverage.ResultBytes["FAILED"] == p.Counters.FailedBytes
-		var fileBytes int64
-		for _, bytes := range coverage.ResultBytes {
-			fileBytes += bytes
-		}
-		coverage.CountsReconciled = coverage.CountsReconciled && fileBytes == p.DispatchedBytes+resolvedDelta && (!p.ScanComplete || (coverage.FileRows == p.ScannedObjects && fileBytes == p.ScannedBytes+resolvedDelta))
-		if !p.ScanComplete {
-			coverage.PartialReasons = append(coverage.PartialReasons, "SCAN_INCOMPLETE")
-		}
-		if p.Status == "STOPPED" {
-			coverage.PartialReasons = append(coverage.PartialReasons, "TASK_STOPPED")
-		}
-		if coverage.ResultCounts["UNPROCESSED"] > 0 {
-			coverage.PartialReasons = append(coverage.PartialReasons, "UNPROCESSED_OBJECTS")
-		}
-		if len(coverage.NodeIssues) > 0 {
-			coverage.PartialReasons = append(coverage.PartialReasons, "NODE_REPORT_INCOMPLETE")
-		}
-		if !coverage.Stable {
-			coverage.PartialReasons = append(coverage.PartialReasons, "STATE_CHANGED_DURING_EXPORT")
-		}
-		if !coverage.CountsReconciled {
-			coverage.PartialReasons = append(coverage.PartialReasons, "COUNTS_DO_NOT_RECONCILE")
-		}
 		if p.Error != "" {
-			coverage.PartialReasons = append(coverage.PartialReasons, "TASK_ERROR")
 			// The task does not record when its error happened. An export
 			// time here would read as the time of the error.
 			if err := reportCSV(issues, p.ID, "", p.Spec.Direction, "", "", "", "TASK_ERROR", p.Error, nil, ""); err != nil {
@@ -570,7 +586,6 @@ func (s *Server) writeTaskReport(ctx context.Context, output io.Writer, exceptio
 				return err
 			}
 		}
-		coverage.Complete = len(coverage.PartialReasons) == 0
 		coverages = append(coverages, coverage)
 	}
 	if err := flushReport(files); err != nil {

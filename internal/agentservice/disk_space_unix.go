@@ -4,6 +4,7 @@ package agentservice
 
 import (
 	"math"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,4 +22,12 @@ func diskSpace(path string) (free, total int64, ok bool) {
 		return 0, 0, false
 	}
 	return int64(available * block), int64(blocks * block), true
+}
+
+func volumeID(directory string) string {
+	var stat unix.Stat_t
+	if err := unix.Stat(directory, &stat); err != nil {
+		return ""
+	}
+	return strconv.FormatUint(uint64(stat.Dev), 16)
 }

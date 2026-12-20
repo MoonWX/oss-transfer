@@ -84,6 +84,10 @@ import {
 } from "../lib/subtasks";
 import { useTaskChildren, type ChildView } from "../lib/useTaskChildren";
 import { downloadTaskReport } from "../lib/taskReport";
+import RecoveryDialog, {
+  canRedirect,
+  ExportUnfinished,
+} from "../components/RecoveryDialog";
 import {
   currentSpeedText,
   etaText,
@@ -803,12 +807,24 @@ function TaskDetail({
       | undefined) || [];
   const failureSummary = attentionTask?.failureSummary as
     | {
+        failed?: number;
+        sampled?: number;
         causes?: { code: string; count: number; message: string }[];
         // The causes were counted in the first records only (a sample).
         truncated?: boolean;
       }
     | undefined;
   const attentionCauses = failureSummary?.causes || [];
+  const sample =
+    attention?.code === "OBJECTS_FAILED" &&
+    failureSummary?.truncated &&
+    failureSummary.sampled &&
+    failureSummary.failed &&
+    attentionCauses[0]
+      ? failureSummary
+      : undefined;
+  const [redirect, setRedirect] = useState<Task>();
+
   const pageData = children.data;
   const childData =
     taskId != null &&
@@ -907,6 +923,9 @@ function TaskDetail({
   const comparisonLink = current
     ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
     : "";
+  const redirectable =
+    !!current && canRedirect(current) && reportAvailable(current);
+  const redirectDisabled = busy || !!recoveryState || partialShown;
   const reportHint =
     !current || reportAvailable(current)
       ? ""
@@ -1183,6 +1202,7 @@ function TaskDetail({
           </Stack>
           <TaskBandwidth
             completed={current.status === "COMPLETED"}
+            hideUnavailable={redirectable}
             live={liveTask}
             key={current.taskIndex}
             taskId={current.taskIndex}
@@ -1255,6 +1275,21 @@ function TaskDetail({
                   </Button>
                 )}
 
+                {redirectable && (
+                  <Button
+                    disabled={redirectDisabled}
+                    startIcon={<CompareArrowsRounded />}
+                    onClick={() => setRedirect(current)}
+                  >
+                    {tr("换目标补传")}
+                  </Button>
+                )}
+                {redirectable && attention?.code !== "OBJECTS_FAILED" && (
+                  <ExportUnfinished
+                    tasks={[current]}
+                    disabled={redirectDisabled}
+                  />
+                )}
                 {limitControl}
                 <Stack
                   direction="row"
@@ -1385,6 +1420,13 @@ function TaskDetail({
               </HelpDetails>
             </Alert>
           )}
+          {redirect && redirect.taskIndex === current.taskIndex && (
+            <RecoveryDialog
+              tasks={[redirect]}
+              onClose={() => setRedirect(undefined)}
+              onCreated={onRefresh}
+            />
+          )}
           {nodesOpen === current.taskIndex && (
             <TaskNodesDialog
               taskId={current.taskIndex}
@@ -1414,12 +1456,56 @@ function TaskDetail({
           {attention?.message && (
             <Alert
               severity={attention.severity === "warning" ? "warning" : "error"}
-              sx={{ mb: 2, overflowWrap: "anywhere" }}
+              sx={{
+                mb: 2,
+                overflowWrap: "anywhere",
+                alignItems: "flex-start",
+                "& .MuiAlert-message": { flex: 1, minWidth: 0 },
+              }}
               data-testid="task-attention"
             >
-              <Typography variant="body2" fontWeight={600}>
-                {attention.message}
-              </Typography>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                gap={0.75}
+                alignItems={{ xs: "flex-start", sm: "center" }}
+                justifyContent="space-between"
+              >
+                {sample ? (
+                  <Tooltip describeChild title={attention.message}>
+                    <Box tabIndex={0}>
+                      <Typography variant="body2" fontWeight={600}>
+                        {tr("{n} 个对象失败", {
+                          n: formatNumber(sample.failed),
+                        })}
+                      </Typography>
+                      <Typography variant="caption">
+                        {sample.sampled === attentionCauses[0].count
+                          ? tr("抽样的 {n} 条均为{reason}。", {
+                              n: formatNumber(sample.sampled),
+                              reason: attentionCauses[0].message,
+                            })
+                          : tr("抽样 {n} 条，{count} 条为{reason}。", {
+                              n: formatNumber(sample.sampled),
+                              count: formatNumber(attentionCauses[0].count),
+                              reason: attentionCauses[0].message,
+                            })}
+                      </Typography>
+                    </Box>
+                  </Tooltip>
+                ) : (
+                  <Typography variant="body2" fontWeight={600}>
+                    {attention.message}
+                  </Typography>
+                )}
+                {redirectable && attention.code === "OBJECTS_FAILED" && (
+                  <Box sx={{ flexShrink: 0 }}>
+                    <ExportUnfinished
+                      tasks={[current]}
+                      disabled={redirectDisabled}
+                    />
+                  </Box>
+                )}
+              </Stack>
               {attention.code === "NODES_OFFLINE" &&
                 offlineNodes.map((node) => (
                   <Typography
@@ -1462,9 +1548,11 @@ function TaskDetail({
                           })}
                     </Typography>
                   ))}
-                  <Typography variant="caption" display="block">
-                    {tr("可在“异常记录”中查看失败对象并重试。")}
-                  </Typography>
+                  {!redirectable && (
+                    <Typography variant="caption" display="block">
+                      {tr("可在“异常记录”中查看失败对象并重试。")}
+                    </Typography>
+                  )}
                 </>
               )}
             </Alert>
@@ -2228,6 +2316,14 @@ export default function TasksPage({
     ? filtered.slice(0, 5)
     : filtered.slice(page * pageSize, (page + 1) * pageSize);
   const chosen = tasks.filter((t) => selectedSet.has(t.taskIndex));
+  const [redirectBatch, setRedirectBatch] = useState<Task[]>();
+  const batchRedirect =
+    chosen.length > 0 &&
+    chosen.length <= 128 &&
+    chosen.length === selected.length &&
+    chosen.every((row) => canRedirect(row) && reportAvailable(row));
+  const redirectBusy =
+    busy || chosen.some((t) => !!recovery.states[t.taskIndex]);
   const openOperation = (next: string, ids: number[] | null) => {
     if (actionInFlight.current) return;
     if (
@@ -3017,6 +3113,19 @@ export default function TasksPage({
                     </span>
                   </Tooltip>
                 ))}
+                {batchRedirect && (
+                  <>
+                    <Button
+                      size="small"
+                      disabled={redirectBusy}
+                      startIcon={<CompareArrowsRounded />}
+                      onClick={() => setRedirectBatch(chosen)}
+                    >
+                      {tr("换目标补传")}
+                    </Button>
+                    <ExportUnfinished tasks={chosen} disabled={redirectBusy} />
+                  </>
+                )}
                 <Button
                   size="small"
                   startIcon={<DownloadRounded />}
@@ -3360,6 +3469,16 @@ export default function TasksPage({
           · {refreshDescription(refreshSeconds)}
         </Typography>
       </Stack>
+      {redirectBatch && (
+        <RecoveryDialog
+          tasks={redirectBatch}
+          onClose={() => setRedirectBatch(undefined)}
+          onCreated={() => {
+            setSelected([]);
+            void refresh();
+          }}
+        />
+      )}
       <TaskDetail
         task={detailTask}
         detail={detailSnapshot.data?.data}

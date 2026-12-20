@@ -1,4 +1,75 @@
 export const tasksMessages: Record<string, { en: string; ja: string }> = {
+  创建补传任务: { en: "Create recovery tasks", ja: "再転送タスクを作成" },
+  "扫描或结果不完整，请核对清单中的 summary.json。": {
+    en: "Some results or scanned files are missing. Check summary.json.",
+    ja: "スキャンまたは結果が不完全です。summary.json を確認してください。",
+  },
+  "已导出 {count} 个文件，另有 {review} 个需复核。": {
+    en: "Listed {count} files. Review {review} more.",
+    ja: "{count} 件を出力しました。ほかに {review} 件の確認が必要です。",
+  },
+  "已导出 {count} 个未传文件。": {
+    en: "Listed {count} untransferred files.",
+    ja: "未転送の {count} 件を出力しました。",
+  },
+  导出未传清单: { en: "Export pending files", ja: "未転送一覧を出力" },
+  "{n} 个文件": { en: "{n} files", ja: "{n} ファイル" },
+  "无法确认分配结果，请重试。": {
+    en: "Could not verify the allocation. Try again.",
+    ja: "割り当て結果を確認できません。もう一度お試しください。",
+  },
+  "已创建补传任务 {ids}": {
+    en: "Created recovery tasks {ids}",
+    ja: "再転送タスク {ids} を作成しました",
+  },
+  "提交结果待确认。按原分配重试，不会重复创建。": {
+    en: "Submission unconfirmed. Retry the same allocation to avoid duplicate tasks.",
+    ja: "送信結果が未確認です。同じ割り当てで再試行してもタスクは重複しません。",
+  },
+  换目标补传: { en: "Retry elsewhere", ja: "別の転送先に再転送" },
+  "{n} 个对象失败": { en: "{n} objects failed", ja: "{n} 件の転送に失敗" },
+  添加目标: { en: "Add destination", ja: "転送先を追加" },
+  未分配文件: { en: "No files assigned", ja: "割り当てなし" },
+  无法获取可用空间: { en: "Free space unavailable", ja: "空き容量は不明です" },
+  "可用 {size}": { en: "{size} free", ja: "空き {size}" },
+  没有可用的执行节点: {
+    en: "No Agent available",
+    ja: "使用可能な実行ノードがありません",
+  },
+  "上限 GiB": { en: "Limit (GiB)", ja: "上限 (GiB)" },
+  移除目标: { en: "Remove destination", ja: "転送先を削除" },
+  "还有 {value} 未分配。请增加目标或调整上限。": {
+    en: "Unassigned: {value}. Add a destination or raise the limit.",
+    ja: "未割り当て {value}。転送先を追加するか上限を調整してください。",
+  },
+  "大文件优先，按目标顺序分配。上限留空时使用可用空间。": {
+    en: "Largest files first, in destination order. Blank limits use available space.",
+    ja: "大きいファイルから転送先の順に割り当てます。上限が空欄の場合は空き容量を使用します。",
+  },
+  "另有 {n} 个文件需复核，已排除。请查看清单中的 review.jsonl。": {
+    en: "{n} files excluded. Check review.jsonl in the exported list.",
+    ja: "確認が必要な {n} 件を除外しました。出力した一覧の review.jsonl を確認してください。",
+  },
+  "没有可自动补传的文件。": {
+    en: "No files are eligible for automatic retry.",
+    ja: "自動で再転送できるファイルはありません。",
+  },
+  "按源端当前版本补传。跳过目标已有文件，原任务保持不变。": {
+    en: "Copies current source versions. Existing files are skipped. Original tasks stay unchanged.",
+    ja: "転送元の現行バージョンを使用し、転送先の既存ファイルはスキップします。元のタスクは変更しません。",
+  },
+  调整目标: { en: "Edit destinations", ja: "転送先を編集" },
+  预览分配: { en: "Preview allocation", ja: "割り当てを確認" },
+  确认提交结果: { en: "Check submission", ja: "送信結果を確認" },
+  "创建 {n} 个任务": { en: "Create {n} tasks", ja: "タスクを {n} 件作成" },
+  "抽样的 {n} 条均为{reason}。": {
+    en: "All {n} sampled records show {reason}.",
+    ja: "抽出した {n} 件はすべて「{reason}」です。",
+  },
+  "抽样 {n} 条，{count} 条为{reason}。": {
+    en: "{count} of {n} sampled records show {reason}.",
+    ja: "抽出した {n} 件のうち {count} 件は「{reason}」です。",
+  },
   "为 /buckets/ 下的桶配置 Filer Webhook，密钥填入 bearer_token。": {
     en: "Use the Filer webhook for a bucket under /buckets/. Set bearer_token to the secret.",
     ja: "/buckets/ 配下のバケットで Filer Webhook を使い、bearer_token にシークレットを設定します。",

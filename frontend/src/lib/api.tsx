@@ -110,21 +110,33 @@ export async function api<T = any>(
     return data as T;
   });
 }
-export async function download(path: string, filename: string) {
-  const content = await request(path, {}, async (response) => {
-    if (
-      !response.ok ||
-      response.headers.get("content-type")?.includes("application/json")
-    ) {
-      const data = await response.json().catch(() => ({}));
-      throw new ApiError(
-        data.message || t("下载失败，请稍后重试。"),
-        response.status,
-      );
-    }
-    return response.blob();
-  });
+export async function download(
+  path: string,
+  filename: string,
+  options: Options & { expectedType?: string } = {},
+) {
+  const { content, headers } = await request(
+    path,
+    options,
+    async (response) => {
+      if (
+        !response.ok ||
+        response.headers.get("content-type")?.includes("application/json") ||
+        (options.expectedType &&
+          response.headers.get("content-type")?.split(";")[0].trim() !==
+            options.expectedType)
+      ) {
+        const data = await response.json().catch(() => ({}));
+        throw new ApiError(
+          data.message || t("下载失败，请稍后重试。"),
+          response.status,
+        );
+      }
+      return { content: await response.blob(), headers: response.headers };
+    },
+  );
   saveFile(content, filename);
+  return headers;
 }
 export function saveFile(
   content: Blob | string,

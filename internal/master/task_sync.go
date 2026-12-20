@@ -12,15 +12,15 @@ import (
 
 // Treat the default HTTP and HTTPS listeners of the same host as one
 // service. Distinct custom ports can be independent S3-compatible stores.
-func sameSyncOrigin(a, b *url.URL) bool {
-	port := func(u *url.URL) string {
-		if u.Scheme == "http" && u.Port() == "80" || u.Scheme == "https" && u.Port() == "443" {
-			return ""
-		}
-		return u.Port()
+func storageOrigin(u *url.URL) string {
+	port := u.Port()
+	if u.Scheme == "http" && port == "80" || u.Scheme == "https" && port == "443" {
+		port = ""
 	}
-	return strings.EqualFold(strings.TrimSuffix(a.Hostname(), "."), strings.TrimSuffix(b.Hostname(), ".")) && port(a) == port(b)
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) + "\x00" + port
 }
+
+func sameSyncOrigin(a, b *url.URL) bool { return storageOrigin(a) == storageOrigin(b) }
 
 // Skip a quiet listener before allocating a step. Otherwise many quiet
 // tasks can take every coordinator slot ahead of a newly notified one.

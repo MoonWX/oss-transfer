@@ -25,6 +25,8 @@ const (
 // destination. A destination that does not exist yet is checked in its
 // nearest existing ancestor, where the task would create it.
 type WriteProbe struct {
+	// VolumeID groups paths sharing free space on one Agent.
+	VolumeID       string `json:"volumeId,omitempty"`
 	Path           string `json:"path"`
 	ProbeDirectory string `json:"probeDirectory,omitempty"`
 	Writable       bool   `json:"writable"`
@@ -73,6 +75,7 @@ func probeLocalWrite(ctx context.Context, path string) (WriteProbe, error) {
 	probe.ProbeDirectory = directory
 	if free, total, ok := diskSpace(directory); ok {
 		probe.FreeBytes, probe.TotalBytes = &free, &total
+		probe.VolumeID = volumeID(directory)
 	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {

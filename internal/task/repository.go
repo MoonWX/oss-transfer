@@ -105,8 +105,20 @@ func validateShared(spec Spec, sharing int) error {
 		return err
 	}
 
-	if spec.InventoryID != "" && (!inventory.ValidID(spec.InventoryID) || spec.Direction != "OSS_TO_OSS" || spec.Prefix != "" || spec.ObjectKey != "" || spec.StartKey != "" || spec.EndKey != "" || spec.ModifiedFrom != nil || spec.ModifiedUntil != nil) {
+	if spec.RecoveryOf != 0 && (spec.RecoveryOf < 1 || spec.Sync != nil || spec.InventoryID == "" || spec.ConflictPolicy != execution.ConflictSkip) {
 		return inventory.ErrInvalid
+	}
+	if spec.InventoryID != "" {
+		if !inventory.ValidID(spec.InventoryID) || spec.StartKey != "" || spec.EndKey != "" || spec.Marker != "" || spec.ModifiedFrom != nil || spec.ModifiedUntil != nil {
+			return inventory.ErrInvalid
+		}
+		if spec.RecoveryOf == 0 {
+			if spec.Direction != "OSS_TO_OSS" || spec.Prefix != "" || spec.ObjectKey != "" {
+				return inventory.ErrInvalid
+			}
+		} else if (spec.Direction != "OSS_TO_OSS" && spec.Direction != "OSS_TO_LOCAL") || len(spec.Filters) != 0 || (spec.Prefix != "" && spec.MappingMode != "REPLACE_PREFIX") || (spec.ObjectKey != "" && spec.MappingMode != "EXACT_KEY") {
+			return inventory.ErrInvalid
+		}
 	}
 	if err := execution.ValidateRequestLimits(spec.RequestLimits); err != nil {
 		return err
@@ -217,6 +229,10 @@ type CreateOptions struct {
 }
 
 func (r *Repository) CreateConfigured(spec Spec, requestKey string, opts CreateOptions) (p Parent, created bool, err error) {
+	return r.createConfigured(spec, requestKey, opts, r.store.Update)
+}
+
+func (r *Repository) createConfigured(spec Spec, requestKey string, opts CreateOptions, update func(func(*state.Tx) error) error) (p Parent, created bool, err error) {
 	if err = validate(spec); err != nil {
 		return
 	}
@@ -234,7 +250,7 @@ func (r *Repository) CreateConfigured(spec Spec, requestKey string, opts CreateO
 			CallbackDraftID string
 		}{spec, opts.CallbackDraftID})
 	}
-	err = r.store.Update(func(tx *state.Tx) error {
+	err = update(func(tx *state.Tx) error {
 		if opts.Check != nil {
 			if err := opts.Check(tx); err != nil {
 				return err
@@ -564,6 +580,11 @@ func assignChild(tx *state.Tx, p *Parent, number int, objects []transferstore.Ob
 				check.Until = *p.Spec.ModifiedUntil
 			}
 			object = transferstore.Object{Key: object.Key, PendingURL: check}
+		}
+		if p.Spec.RecoveryOf != 0 {
+			if err := inventory.RequireKeyTx(tx, p.Spec.InventoryID, object.Key); err != nil {
+				return child, err
+			}
 		}
 		target, err := p.Spec.KeyMapping().Target(object.Key)
 		if err != nil {

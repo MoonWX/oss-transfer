@@ -516,6 +516,11 @@ func (t *taskRuntime) stopMembers(ctx context.Context, p task.Parent) error {
 }
 func (t *taskRuntime) scanSpec(p task.Parent) discovery.Spec {
 	spec := discovery.Spec{Filters: p.Spec.Filters, OwnerEpoch: p.NodeEpoch(p.ScannerNode().ID), InventoryID: p.Spec.InventoryID, ParentID: p.ID, Generation: p.Generation, Epoch: p.ScannerEpoch(), Source: p.Spec.Source, Prefix: p.Spec.Prefix, SingleKey: p.Spec.ObjectKey, StartKey: p.Spec.StartKey, EndKey: p.Spec.EndKey}
+	// Recovery retains the source prefix/single key only for destination
+	// naming. Discovery is always restricted to the sealed inventory.
+	if p.Spec.RecoveryOf != 0 {
+		spec.Prefix, spec.SingleKey = "", ""
+	}
 	if p.Legacy != nil && p.Legacy.RecoveryStarted {
 		spec.LegacyManifestID = p.Legacy.MigrationID
 	}

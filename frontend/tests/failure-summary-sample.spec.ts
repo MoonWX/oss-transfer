@@ -52,7 +52,12 @@ test("a sampled failure summary shows record counts, not more objects", async ({
   );
   await page.goto("/tasks?taskId=1048");
   const attention = page.getByTestId("task-attention");
-  await expect(attention).toContainText(message);
+  await expect(attention).toContainText("7,680 个对象失败");
+  await expect(attention).toContainText(
+    "抽样 1,000 条，640 条为连接存储超时。",
+  );
+  await attention.getByText("7,680 个对象失败").hover();
+  await expect(page.getByRole("tooltip")).toContainText(message);
   await expect(attention).toContainText(
     "360 条：存储拒绝访问，请检查凭据和存储桶权限",
   );

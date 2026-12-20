@@ -160,111 +160,115 @@ func (r *Repository) Put(ctx context.Context, b Batch) (h Header, err error) {
 			return
 		}
 	}
-	err = r.store.Update(func(tx *state.Tx) error {
-		v, e := read(tx, b.ID)
+	err = r.store.Update(func(tx *state.Tx) error { return putTx(tx, b, &h) })
+	return
+}
+
+func putTx(tx *state.Tx, b Batch, h *Header) error {
+	v, e := read(tx, b.ID)
+	if e != nil {
+		return e
+	}
+	*h = v.Header
+	if v.State == "CANCELLED" {
+		return ErrConflict
+	}
+	var prior Batch
+	found, e := tx.Get("inventory-batches", batchKey(b.ID, b.Number), &prior)
+	if e != nil {
+		return e
+	}
+	if found {
+		a, _ := json.Marshal(prior)
+		z, _ := json.Marshal(b)
+		if string(a) != string(z) {
+			return ErrConflict
+		}
+		return nil
+	}
+	if v.State != "UPLOADING" || b.Number != v.NextBatch {
+		return ErrConflict
+	}
+	hasher := sha256.New()
+	if e = hasher.(encoding.BinaryUnmarshaler).UnmarshalBinary(v.HashState); e != nil {
+		return e
+	}
+	for _, key := range b.Keys {
+		v.RawCount++
+		v.ContentBytes += int64(len(key) + 1)
+		if v.RawCount > MaxRawKeys || v.ContentBytes > MaxContentBytes {
+			return fmt.Errorf("%w: maximum 10000000 raw keys or 1 GiB of key text per manifest", ErrCapacity)
+		}
+		_, _ = hasher.Write([]byte(key + "\n"))
+		index := keyIndex(b.ID, key)
+		var old string
+		found, e := tx.Get("inventory-keys", index, &old)
 		if e != nil {
 			return e
 		}
-		h = v.Header
-		if v.State == "CANCELLED" {
-			return ErrConflict
-		}
-		var prior Batch
-		found, e := tx.Get("inventory-batches", batchKey(b.ID, b.Number), &prior)
-		if e != nil {
-			return e
-		}
-		if found {
-			a, _ := json.Marshal(prior)
-			z, _ := json.Marshal(b)
-			if string(a) != string(z) {
-				return ErrConflict
-			}
-			return nil
-		}
-		if v.State != "UPLOADING" || b.Number != v.NextBatch {
-			return ErrConflict
-		}
-		hasher := sha256.New()
-		if e = hasher.(encoding.BinaryUnmarshaler).UnmarshalBinary(v.HashState); e != nil {
-			return e
-		}
-		for _, key := range b.Keys {
-			v.RawCount++
-			v.ContentBytes += int64(len(key) + 1)
-			if v.RawCount > MaxRawKeys || v.ContentBytes > MaxContentBytes {
-				return fmt.Errorf("%w: maximum 10000000 raw keys or 1 GiB of key text per manifest", ErrCapacity)
-			}
-			_, _ = hasher.Write([]byte(key + "\n"))
-			index := b.ID + "/" + base64.RawURLEncoding.EncodeToString([]byte(key))
-			var old string
-			found, e := tx.Get("inventory-keys", index, &old)
-			if e != nil {
+		if !found {
+			if e = tx.Put("inventory-keys", index, key); e != nil {
 				return e
 			}
-			if !found {
-				if e = tx.Put("inventory-keys", index, key); e != nil {
-					return e
-				}
-				v.UniqueCount++
-			}
+			v.UniqueCount++
 		}
-		v.NextBatch++
-		v.HashState, e = hasher.(encoding.BinaryMarshaler).MarshalBinary()
-		if e != nil {
-			return e
-		}
-		if e = tx.Put("inventory-batches", batchKey(b.ID, b.Number), b); e != nil {
-			return e
-		}
-		h = v.Header
-		return tx.Put("inventory-manifests", b.ID, v)
-	})
-	return
+	}
+	v.NextBatch++
+	v.HashState, e = hasher.(encoding.BinaryMarshaler).MarshalBinary()
+	if e != nil {
+		return e
+	}
+	if e = tx.Put("inventory-batches", batchKey(b.ID, b.Number), b); e != nil {
+		return e
+	}
+	*h = v.Header
+	return tx.Put("inventory-manifests", b.ID, v)
 }
 func (r *Repository) Seal(ctx context.Context, request Seal) (h Header, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	err = r.store.Update(func(tx *state.Tx) error {
-		v, e := read(tx, request.ID)
-		if e != nil {
-			return e
-		}
-		h = v.Header
-		if v.State == "CANCELLED" {
-			return ErrConflict
-		}
-		if request.BatchCount != v.NextBatch-1 || request.UniqueCount != v.UniqueCount {
-			return fmt.Errorf("%w: batchCount or uniqueCount does not match the complete upload", ErrConflict)
-		}
-		if v.State != "UPLOADING" {
-			return nil
-		}
-		hasher := sha256.New()
-		if e = hasher.(encoding.BinaryUnmarshaler).UnmarshalBinary(v.HashState); e != nil {
-			return e
-		}
-		if hex.EncodeToString(hasher.Sum(nil)) != v.ContentSHA256 {
-			return fmt.Errorf("%w: contentSha256 does not match uploaded keys", ErrConflict)
-		}
-		var counts struct{ Total, Uploading int }
-		if _, e = tx.Get("inventory-meta", "counts", &counts); e != nil {
-			return e
-		}
-		if counts.Uploading <= 0 {
-			return ErrConflict
-		}
-		counts.Uploading--
-		v.State = "SEALED"
-		v.HashState = nil
-		h = v.Header
-		if e = tx.Put("inventory-meta", "counts", counts); e != nil {
-			return e
-		}
-		return tx.Put("inventory-manifests", request.ID, v)
-	})
+	err = r.store.Update(func(tx *state.Tx) error { return sealTx(tx, request, &h) })
 	return
+}
+
+func sealTx(tx *state.Tx, request Seal, h *Header) error {
+	v, e := read(tx, request.ID)
+	if e != nil {
+		return e
+	}
+	*h = v.Header
+	if v.State == "CANCELLED" {
+		return ErrConflict
+	}
+	if request.BatchCount != v.NextBatch-1 || request.UniqueCount != v.UniqueCount {
+		return fmt.Errorf("%w: batchCount or uniqueCount does not match the complete upload", ErrConflict)
+	}
+	if v.State != "UPLOADING" {
+		return nil
+	}
+	hasher := sha256.New()
+	if e = hasher.(encoding.BinaryUnmarshaler).UnmarshalBinary(v.HashState); e != nil {
+		return e
+	}
+	if hex.EncodeToString(hasher.Sum(nil)) != v.ContentSHA256 {
+		return fmt.Errorf("%w: contentSha256 does not match uploaded keys", ErrConflict)
+	}
+	var counts struct{ Total, Uploading int }
+	if _, e = tx.Get("inventory-meta", "counts", &counts); e != nil {
+		return e
+	}
+	if counts.Uploading <= 0 {
+		return ErrConflict
+	}
+	counts.Uploading--
+	v.State = "SEALED"
+	v.HashState = nil
+	*h = v.Header
+	if e = tx.Put("inventory-meta", "counts", counts); e != nil {
+		return e
+	}
+	return tx.Put("inventory-manifests", request.ID, v)
 }
 func (r *Repository) Batch(ctx context.Context, id string, number int) (b Batch, err error) {
 	if err = ctx.Err(); err != nil {
@@ -279,6 +283,26 @@ func (r *Repository) Batch(ctx context.Context, id string, number int) (b Batch,
 	})
 	return
 }
+func keyIndex(id, key string) string {
+	return id + "/" + base64.RawURLEncoding.EncodeToString([]byte(key))
+}
+
+// RequireKeyTx checks a scanner's output against the Master's sealed list.
+func RequireKeyTx(tx *state.Tx, id, key string) error {
+	if err := ValidateKey(key); err != nil {
+		return err
+	}
+	var saved string
+	ok, err := tx.Get("inventory-keys", keyIndex(id, key), &saved)
+	if err != nil {
+		return err
+	}
+	if !ok || saved != key {
+		return ErrConflict
+	}
+	return nil
+}
+
 func (r *Repository) Keys(ctx context.Context, id, after string, limit int) (keys []string, next string, err error) {
 	if err = ctx.Err(); err != nil {
 		return

@@ -30,6 +30,7 @@ type Node struct {
 }
 
 type Spec struct {
+	RecoveryOf             int64                    `json:"recoveryOf,omitempty"`
 	Sync                   *SyncOptions             `json:"sync,omitempty"`
 	Filters                []objectfilter.Rule      `json:"filters,omitempty"`
 	InventoryID            string                   `json:"inventoryId,omitempty"`

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/MoonWX/oss-transfer/internal/cluster"
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/inventory"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
@@ -79,11 +80,14 @@ func (s *Server) inventoryBinding(id string) (b inventoryBinding, err error) {
 }
 func inventorySnapshot(snapshot storageconfig.Snapshot, spec task.Spec) (string, error) {
 	configs := make([]storageconfig.Config, 0, 2)
-	for _, endpoint := range []struct{ alias, bucket string }{{spec.Source.Ref, spec.Source.Bucket}, {spec.Destination.Ref, spec.Destination.Bucket}} {
+	for _, endpoint := range []execution.Endpoint{spec.Source, spec.Destination} {
+		if endpoint.Kind == "LOCAL" {
+			continue
+		}
 		found := false
 		for _, config := range snapshot.Connections {
-			if config.Alias == endpoint.alias {
-				if _, err := config.S3Config(endpoint.bucket); err != nil {
+			if config.Alias == endpoint.Ref {
+				if _, err := config.S3Config(endpoint.Bucket); err != nil {
 					return "", err
 				}
 				configs = append(configs, config)
@@ -92,7 +96,7 @@ func inventorySnapshot(snapshot storageconfig.Snapshot, spec task.Spec) (string,
 			}
 		}
 		if !found {
-			return "", fmt.Errorf("storage connection %s does not exist", endpoint.alias)
+			return "", fmt.Errorf("storage connection %s does not exist", endpoint.Ref)
 		}
 	}
 	return inventoryDigest(configs), nil

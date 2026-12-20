@@ -85,6 +85,7 @@ export default function TaskBandwidth({
   active,
   refreshMs,
   completed = false,
+  hideUnavailable = false,
   live = !completed,
   children,
 }: {
@@ -93,6 +94,7 @@ export default function TaskBandwidth({
   active: boolean;
   refreshMs: number;
   completed?: boolean;
+  hideUnavailable?: boolean;
   /** Running, stopping or resuming: limits are still being delivered. */
   live?: boolean;
 }) {
@@ -326,7 +328,7 @@ export default function TaskBandwidth({
   return (
     <Box sx={{ mb: 2.5 }}>
       {children(
-        !status && loading ? (
+        hideUnavailable && !status?.canEdit ? null : !status && loading ? (
           <Stack direction="row" alignItems="center" gap={0.75} role="status">
             <CircularProgress size={16} />
             <Typography variant="caption" color="text.secondary">

@@ -34,6 +34,7 @@ func (s *Server) checkDownloadWritable(ctx context.Context, session agenttranspo
 		}
 		return err.Error(), false
 	}
+	check.volumeID = probe.VolumeID
 	check.WriteProbeDirectory, check.EffectiveUID, check.FreeBytes = probe.ProbeDirectory, probe.EffectiveUID, probe.FreeBytes
 	if probe.Writable {
 		return "", true

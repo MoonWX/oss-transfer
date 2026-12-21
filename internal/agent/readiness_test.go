@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestReadinessRequiresSuccessfulAuthenticatedPoll(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusServiceUnavailable, http.StatusNoContent} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusNoContent} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("X-Agent-Key") != "qa-credential" {
@@ -27,14 +28,25 @@ func TestReadinessRequiresSuccessfulAuthenticatedPoll(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			calls := 0
-			wrapped := readyTransport{Transport: transport, ready: func() error { calls++; return nil }, failed: func(err error) { t.Fatal(err) }}
+			calls, pending := 0, 0
+			wrapped := readyTransport{Transport: transport,
+				ready:   func() error { calls++; return nil },
+				waiting: func() error { pending++; return nil },
+				failed:  func(err error) { t.Fatal(err) },
+			}
 			for i := 0; i < 2; i++ {
 				_, _ = wrapped.Poll(context.Background())
 			}
 			want := 0
 			if status == http.StatusNoContent {
 				want = 1
+			}
+			wantPending := 0
+			if status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout {
+				wantPending = 1
+			}
+			if pending != wantPending {
+				t.Fatalf("waiting notifications=%d, want=%d", pending, wantPending)
 			}
 			if calls != want {
 				t.Fatalf("readiness calls=%d, want=%d", calls, want)
@@ -139,5 +151,38 @@ func TestReadinessDoesNotWaitOutIdleLongPoll(t *testing.T) {
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalStartupWaitsOnlyForAnUnavailableMaster(t *testing.T) {
+	offline := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("refused")}
+	for _, tc := range []struct {
+		name   string
+		script []error
+		want   string
+	}{
+		{"offline then online", []error{offline, offline, nil, offline, nil}, "waiting ready "},
+		{"timeout", []error{context.DeadlineExceeded}, "waiting "},
+		{"later disconnect", []error{nil, offline}, "ready "},
+		{"session rejected", []error{agenttransport.ErrSession, offline}, ""},
+		{"revoked", []error{agenttransport.ErrRevoked}, ""},
+		{"protocol", []error{errors.New("invalid poll response")}, ""},
+		{"cancelled", []error{context.Canceled}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events string
+			wrapped := readyTransport{
+				Transport: &scriptedPolls{script: tc.script},
+				waiting:   func() error { events += "waiting "; return nil },
+				ready:     func() error { events += "ready "; return nil },
+				failed:    func(err error) { t.Fatal(err) },
+			}
+			for range tc.script {
+				_, _ = wrapped.Poll(context.Background())
+			}
+			if events != tc.want {
+				t.Fatalf("got %q, want %q", events, tc.want)
+			}
+		})
 	}
 }

@@ -73,7 +73,7 @@ $retainedVersion=Join-Path $ConfigDir 'installed-version'
 if ($autoAdopt) { [IO.File]::WriteAllText($retainedVersion,$version) }
 $freshConfig=Join-Path $work 'fresh.json'; Copy-Item $config $freshConfig
 $ServiceName='FixtureAgent'; $service=$true; $hadBinary=$true; $hadCli=$true; $hadCliSidecars=$false; $hadDataCLIConnections=$false
-$cliChanged=$false; $changed=$false; $installationSucceeded=$false; $agentMaintenanceStarted=$false; $enrollmentAttempted=$false
+$cliChanged=$false; $changed=$false; $installationSucceeded=$false; $agentMaintenanceStarted=$false; $script:agentWaitingForMaster=$false; $enrollmentAttempted=$false
 $enrollmentJoined=$false; $script:enrollmentOutput=''
 $backup=$null; $hadDatabaseBackup=$false; $wasRunning=$false; $oldService=$null; $script:logFile=Join-Path $DataDir 'service.log'
 $script:events=[Collections.Generic.List[string]]::new(); $script:readyCalls=0
@@ -103,6 +103,7 @@ function Invoke-Native($Executable,[string[]]$Arguments) {
         $action=$Arguments[[Array]::IndexOf($Arguments,'--upgrade-maintenance')+1]
         $script:events.Add('maintenance-'+$action)
         if($Scenario -eq 'ordinary-401'){throw 'fixture maintenance HTTP 401'}
+        if($Scenario -like 'ordinary-end-failure*' -and $action -eq 'end'){throw 'private end failure'}
     } elseif($Arguments -contains '--backup-state') {
         $script:events.Add('backup')
         $target=$Arguments[[Array]::IndexOf($Arguments,'--backup-state')+1]
@@ -138,7 +139,8 @@ Write-Output ([PSCustomObject]@{
     backupPresent=($backup -and (Test-Path (Join-Path $backup 'database/agent.db')))
 } | ConvertTo-Json -Compress)
 '@
-    $fixtureSource=$fixturePrelude+"`ntry {`n"+($selection.Extent.Text -join "`n")+"`n"+$transactionText+"`n} finally "+$outer[0].Finally.Extent.Text+"`n"+$fixtureSuffix
+    $finishAgent=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Finish-AgentMaintenance'},$true)
+    $fixtureSource=$fixturePrelude+"`n"+$finishAgent.Extent.Text+"`ntry {`n"+($selection.Extent.Text -join "`n")+"`n"+$transactionText+"`n} finally "+$outer[0].Finally.Extent.Text+"`n"+$fixtureSuffix
     [IO.File]::WriteAllText($fixtureScript,$fixtureSource,[Text.UTF8Encoding]::new($true))
     # Run the installer's actual mutation/catch/finally blocks in a child script.
     # Only Windows service calls and native binary behavior are substituted.
@@ -153,6 +155,7 @@ Write-Output ([PSCustomObject]@{
 
 $Lang = 'en'
 $script:checks = 0
+$script:agentWaitingForMaster = $false
 function Check([string]$Name,[ScriptBlock]$Action) {
     $script:responses = @{}; $script:requests.Clear()
     & $Action
@@ -360,13 +363,46 @@ $script:logFile=$masterLog; $script:startupLogLines=1
         $download=$ast.Find({param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$filename'},$true)
         Assert ($check[0].Extent.StartOffset -lt $download.Extent.StartOffset) 'The downgrade check runs after the download starts.'
     }
-    Check 'Agent ordinary upgrade still requires maintenance and restores its database on failure' {
+    Check 'Agent accepts a waiting record only on ordinary in-place upgrades' {
+        $wait=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Wait-Ready'},$true)
+        . ([ScriptBlock]::Create($wait.Extent.Text))
+        function Service-Record { return [PSCustomObject]@{ProcessId=812;State='Running'} }
+        function Start-Sleep { param($Seconds) throw 'Probe did not finish in one attempt.' }
+        function Test-StartupRecord {
+            $script:probes.Add($args[2])
+            Assert (($args -join ' ') -ceq "--config agent.json $($args[2]) --expect-pid 812 --expect-launch-id $script:launchId") 'The startup probe was not bound to this PID and launch.'
+            if ($args[2] -eq '--check-ready') { $global:LASTEXITCODE=1 }
+            else { $global:LASTEXITCODE=0 }
+        }
+        $binary='Test-StartupRecord'; $config='agent.json'; $StartupTimeout=10; $ServiceName='test'
+        $script:readyFile=Join-Path $work 'agent-waiting'
+        [IO.File]::WriteAllText($script:readyFile,'fixture')
+        $script:launchId='a'*64
+        foreach ($case in @('upgrade','first','rejoin','master')) {
+            $Role=if ($case -eq 'master') { 'master' } else { 'agent' }
+            $existing=$case -ne 'first'
+            $enrollmentRequested=$case -eq 'rejoin'
+            $script:probes=[Collections.Generic.List[string]]::new()
+            $script:agentWaitingForMaster=$false
+            if ($case -eq 'upgrade') {
+                Wait-Ready
+                Assert ($script:agentWaitingForMaster -and ($script:probes -join ',') -ceq '--check-ready,--check-waiting-for-master') 'Existing Agent did not accept verified local startup.'
+            } else {
+                Reject { Wait-Ready } 'Probe did not finish'
+                Assert (-not $script:agentWaitingForMaster -and ($script:probes -join ',') -ceq '--check-ready') "Unconfirmed startup accepted for $case."
+            }
+        }
+    }
+    Check 'Agent upgrades try maintenance, retain identity and restore the database on failure' {
         $result=Invoke-AgentInstallFixture 'ordinary-success'
         Assert (-not $result.failure -and ($result.events -join ',') -eq 'maintenance-begin,stop,backup,start,maintenance-end,success,finish') 'Ordinary upgrade bypassed maintenance.'
         Assert ($result.database -ceq 'old-identity|retained-task') 'Ordinary upgrade re-enrolled the Agent.'
         $result=Invoke-AgentInstallFixture 'ordinary-401'
-        Assert ($result.failure -ceq 'fixture maintenance HTTP 401' -and ($result.events -join ',') -eq 'maintenance-begin,finish') 'Maintenance authorization failure was ignored.'
-        Assert ($result.binary -ceq 'old-binary') 'Authorization failure replaced the binary.'
+        Assert (-not $result.failure -and ($result.events -join ',') -eq 'maintenance-begin,stop,backup,start,success,finish') 'Unavailable maintenance prevented the local upgrade or was incorrectly ended.'
+        Assert ($result.database -ceq 'old-identity|retained-task' -and $result.backupPresent) 'Local upgrade lost the database or backup.'
+        Assert ($result.output.Contains('其他节点可能接管任务') -and -not $result.output.Contains('fixture maintenance HTTP 401')) 'Missing or unsafe takeover advice.'
+        $result=Invoke-AgentInstallFixture 'ordinary-end-failure'
+        Assert (-not $result.failure -and $result.output.Contains('自动解除') -and -not $result.output.Contains('private end failure')) 'Failed maintenance release aborted the installation.'
         $result=Invoke-AgentInstallFixture 'ordinary-ready-failure'
         Assert ($result.failure -ceq 'fixture startup failure' -and $result.events -contains 'restore') 'Ordinary rollback omitted database restoration.'
         Assert ($result.database -ceq 'old-identity|retained-task') 'Ordinary rollback lost retained tasks.'
@@ -640,6 +676,12 @@ try {
             Assert ($message.Contains($backup)) 'Failed completion did not report the retained backup.'
             Assert (Test-Path -LiteralPath $backup) 'Failed completion removed rollback data.'
             $script:completeFails = $false
+            $script:finishActions.Clear()
+            $script:agentWaitingForMaster = $true
+            try {
+                $message = Finish-TemporaryBackup 3>&1 | Out-String
+                Assert (($script:finishActions -join ',') -ceq 'complete' -and (Test-Path -LiteralPath $backup)) 'Offline upgrade removed its rollback backup.'
+            } finally { $script:agentWaitingForMaster = $false }
             $script:finishActions.Clear()
             Finish-TemporaryBackup
             Assert (($script:finishActions -join ',') -ceq 'complete,prune') 'Confirmed upgrade did not complete then remove its temporary backup.'

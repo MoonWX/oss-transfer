@@ -91,3 +91,39 @@ func TestReadinessCannotFollowApplicationSymlink(t *testing.T) {
 		t.Fatal("readiness followed link")
 	}
 }
+
+func TestWaitingAgentNeverConfirmsAnAuthenticatedStartup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime", "ready")
+	r, err := prepare(Options{Name: "qa-agent", Role: "agent", Version: "test", ReadyFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	startup := r.startup(nil)
+	if err := startup.WaitingForMaster(); err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	if err := CheckAgentWaiting(path, r.launchID, "test", pid); err != nil {
+		t.Fatal(err)
+	}
+	if CheckReady(path, r.launchID, "agent", "test", pid) == nil ||
+		CheckAgentWaiting(path, strings.Repeat("e", 64), "test", pid) == nil ||
+		CheckAgentWaiting(path, r.launchID, "old", pid) == nil ||
+		CheckAgentWaiting(path, r.launchID, "test", pid+1) == nil {
+		t.Fatal("local progress accepted as readiness or for another launch, version or PID")
+	}
+	if err := startup.Ready(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckReady(path, r.launchID, "agent", "test", pid); err != nil {
+		t.Fatal(err)
+	}
+	if CheckAgentWaiting(path, r.launchID, "test", pid) == nil {
+		t.Fatal("authenticated poll left a pending record")
+	}
+	r.close()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("shutdown retained startup state")
+	}
+}

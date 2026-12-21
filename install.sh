@@ -1751,6 +1751,7 @@ backup=
 owned_backup=
 was_active=0
 agent_maintenance_started=0
+agent_waiting_for_master=0
 enrollment_requested=0
 enrollment_attempted=0
 enrollment_failed=0
@@ -2019,7 +2020,9 @@ finish_backup() {
   local path name
   [[ -n "$backup" ]] || return 0
   if ((existed && ${partial_backup:-0} == 0)); then
-    if maintain_backups complete; then maintain_backups prune || true; fi
+    # Keep this snapshot through a disconnected upgrade. It is eligible for
+    # the next normal cleanup, after the operator can check reconnection.
+    if maintain_backups complete && ((agent_waiting_for_master == 0)); then maintain_backups prune || true; fi
   else
     # CLI replacement and database adoption do not create a complete managed
     # upgrade snapshot. Only remove the directory made by this invocation.
@@ -2180,6 +2183,7 @@ check_listener() {
   done < "$rows"
 }
 prepare_start() {
+  agent_waiting_for_master=0
   launch_id=$(nonce)
   startup_log_lines=0
   [[ ! -f "$log_file" ]] || startup_log_lines=$(wc -l < "$log_file" | tr -d ' ')
@@ -2224,6 +2228,14 @@ wait_ready() {
     pid=$(service_pid || true)
     if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && "$binary" --config "$config" --check-ready --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then return 0; fi
     if startup_failure; then return 1; fi
+    # Only an ordinary in-place upgrade may finish in the reconnect loop.
+    # The Agent must attest to this launch and PID. Logs and liveness alone
+    # cannot distinguish an unreachable Master from a rejected identity.
+    if [[ "$role" == agent && "$existed" == 1 && "$enrollment_requested" == 0 && "$pid" =~ ^[1-9][0-9]*$ && -f "$ready_file" ]] &&
+       "$binary" --config "$config" --check-waiting-for-master --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then
+      agent_waiting_for_master=1
+      return 0
+    fi
     if ((SECONDS >= next_notice)); then
       printf "$(say 'Still waiting for %s (%ss elapsed); log: %s' '仍在等待 %s（已等待 %s 秒）；日志: %s')\n" "$service_name" "$((SECONDS-started))" "$log_file"
       next_notice=$((SECONDS+10))
@@ -2314,10 +2326,10 @@ restore_cli_sidecars() {
 }
 finish_agent_maintenance() {
   ((agent_maintenance_started)) || return 0
-  if "$work/$filename" --config "$config" --upgrade-maintenance end --upgrade-maintenance-file "$work/agent-maintenance.json"; then
+  if [[ "$agent_waiting_for_master" == 0 ]] && "$work/$filename" --config "$config" --upgrade-maintenance end --upgrade-maintenance-file "$work/agent-maintenance.json" >/dev/null 2>&1; then
     agent_maintenance_started=0
   else
-    printf 'Warning: could not end Agent upgrade maintenance; it expires automatically within 30 minutes.\n' >&2
+    say 'Agent upgrade protection may still be active. It expires automatically within 30 minutes.' '任务保护可能仍在生效，最长 30 分钟后自动解除。' >&2
   fi
 }
 # What to do after this run's join failed, from the Agent's explanation: the
@@ -2419,8 +2431,13 @@ if ((existed)); then
   if [[ "$platform" == linux ]] && systemctl is-enabled --quiet "$service_name"; then was_enabled=1; fi
   if [[ "$role" == agent && "$enrollment_requested" == 0 ]]; then
     say 'Protecting Agent tasks during the upgrade...' '正在保护升级期间的 Agent 任务…'
-    "$work/$filename" --config "$config" --upgrade-maintenance begin --upgrade-maintenance-file "$work/agent-maintenance.json"
-    agent_maintenance_started=1
+    # Older Agents may have no local grant. Maintenance suppresses takeover,
+    # but is not required to stop the service and take a consistent backup.
+    if "$work/$filename" --config "$config" --upgrade-maintenance begin --upgrade-maintenance-file "$work/agent-maintenance.json" >/dev/null 2>&1; then
+      agent_maintenance_started=1
+    else
+      say 'Continuing the local upgrade without confirmed protection. Other nodes may take over tasks while this Agent is offline.' '未确认任务保护，继续本地升级。Agent 离线期间，其他节点可能接管任务。' >&2
+    fi
   fi
   trap rollback ERR INT TERM
   printf "$(say 'Stopping %s before the database backup...' '正在停止 %s，随后备份数据库…')\n" "$service_name"
@@ -2563,7 +2580,11 @@ printf '\n%s: %s\n%s: %s\n%s: %s\n' "$(say 'Service' '服务')" "$service_name" 
 printf 'Installation: %s\n' "$install_dir"
 printf 'CLI: %s\n' "$cli_path"
 printf 'Tasks: %q task list\n' "$cli_path"
-printf '\n=== %s %s · %s ===\n' "$role" "$version" "$(say 'Installed successfully' '安装成功')"
+if ((agent_waiting_for_master)); then
+  printf '\n=== %s %s · %s ===\n' "$role" "$version" "$(say 'Upgraded locally, waiting for the Master. The Agent will reconnect automatically.' '本机升级完成，等待连接 Master。Agent 会自动重连。')"
+else
+  printf '\n=== %s %s · %s ===\n' "$role" "$version" "$(say 'Installed successfully' '安装成功')"
+fi
 report_result installed
 if [[ "$role" == master ]]; then
   printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"

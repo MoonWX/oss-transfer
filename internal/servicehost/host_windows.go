@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
 
-func Run(options Options, program Program) (runErr error) {
+func RunWithStartup(options Options, program StartupProgram) (runErr error) {
 	r, err := prepare(options)
 	if err != nil {
 		return err
@@ -27,7 +28,7 @@ func Run(options Options, program Program) (runErr error) {
 	if !service {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
-		return program(ctx, r.ready)
+		return program(ctx, r.startup(nil))
 	}
 	h := &handler{runtime: r, program: program}
 	if err = svc.Run(options.Name, h); err != nil {
@@ -38,7 +39,7 @@ func Run(options Options, program Program) (runErr error) {
 
 type handler struct {
 	runtime *runtime
-	program Program
+	program StartupProgram
 	err     error
 }
 
@@ -48,16 +49,10 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 	ready := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- h.program(ctx, func() error {
-			if err := h.runtime.ready(); err != nil {
-				return err
-			}
-			select {
-			case ready <- struct{}{}:
-			default:
-			}
-			return nil
-		})
+		var running sync.Once
+		done <- h.program(ctx, h.runtime.startup(func() {
+			running.Do(func() { ready <- struct{}{} })
+		}))
 	}()
 	current := svc.Status{State: svc.StartPending, WaitHint: 30000, CheckPoint: 1}
 	status <- current

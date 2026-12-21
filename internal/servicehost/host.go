@@ -20,6 +20,20 @@ import (
 type Options struct{ Name, Role, Version, ReadyFile, LogFile string }
 type Program func(context.Context, func() error) error
 
+// Startup distinguishes an Agent in its reconnect loop from one whose
+// credentials the Master has accepted. Both can handle service stop requests.
+type Startup struct {
+	Ready, WaitingForMaster func() error
+}
+
+type StartupProgram func(context.Context, Startup) error
+
+func Run(options Options, program Program) error {
+	return RunWithStartup(options, func(ctx context.Context, startup Startup) error {
+		return program(ctx, startup.Ready)
+	})
+}
+
 var noncePattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type runtime struct {
@@ -126,32 +140,66 @@ func secureDirectory(path string) error {
 	}
 	return privateDirectory(path)
 }
+func (r *runtime) startup(running func()) Startup {
+	notify := func(write func() error) func() error {
+		return func() error {
+			if err := write(); err != nil {
+				return err
+			}
+			if running != nil {
+				running()
+			}
+			return nil
+		}
+	}
+	return Startup{Ready: notify(r.ready), WaitingForMaster: notify(r.waitingForMaster)}
+}
+
+const (
+	readyFormat   = "oss-transfer-ready-v1"
+	waitingFormat = "oss-transfer-agent-waiting-v1"
+)
+
+// The Agent reports these in order from its serial poll loop. Never publish
+// a normal readiness record before the Master has accepted a poll.
+func (r *runtime) waitingForMaster() error {
+	if r.options.Role != "agent" {
+		return errors.New("only an Agent can report waiting for the Master")
+	}
+	return r.writeStartupRecord(waitingFormat)
+}
+
 func (r *runtime) ready() error {
-	r.once.Do(func() {
-		if r.options.ReadyFile == "" {
-			return
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "format\toss-transfer-ready-v1\npid\t%d\nbootId\t%s\nlaunchId\t%s\nrole\t%s\nversion\t%s\nreadyAt\t%s\n", os.Getpid(), r.bootID, r.launchID, r.options.Role, r.options.Version, time.Now().UTC().Format(time.RFC3339Nano))
-		f, err := os.CreateTemp(filepath.Dir(r.options.ReadyFile), ".ready-*")
-		if err != nil {
-			r.readyErr = err
-			return
-		}
-		defer os.Remove(f.Name())
-		if err = privateFile(f); err == nil {
-			_, err = io.WriteString(f, b.String())
-		}
-		if err == nil {
-			err = f.Sync()
-		}
-		err = errors.Join(err, f.Close())
-		if err == nil {
-			err = os.Rename(f.Name(), r.options.ReadyFile)
-		}
-		r.readyErr = err
-	})
+	r.once.Do(func() { r.readyErr = r.writeStartupRecord(readyFormat) })
 	return r.readyErr
+}
+
+func (r *runtime) writeStartupRecord(format string) error {
+	if r.options.ReadyFile == "" {
+		return nil
+	}
+	var b strings.Builder
+	stamp := "readyAt"
+	if format == waitingFormat {
+		stamp = "waitingAt"
+	}
+	fmt.Fprintf(&b, "format\t%s\npid\t%d\nbootId\t%s\nlaunchId\t%s\nrole\t%s\nversion\t%s\n%s\t%s\n", format, os.Getpid(), r.bootID, r.launchID, r.options.Role, r.options.Version, stamp, time.Now().UTC().Format(time.RFC3339Nano))
+	f, err := os.CreateTemp(filepath.Dir(r.options.ReadyFile), ".ready-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = privateFile(f); err == nil {
+		_, err = io.WriteString(f, b.String())
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), r.options.ReadyFile)
+	}
+	return err
 }
 func (r *runtime) close() {
 	if r.options.ReadyFile != "" {
@@ -186,6 +234,15 @@ func (r *runtime) finish(err error) {
 // CheckReady validates the invocation nonce, process ID, role and release. The
 // installer obtains PID from the service manager, not from this marker.
 func CheckReady(path, launchID, role, version string, pid int) error {
+	return checkStartupRecord(path, launchID, role, version, pid, readyFormat)
+}
+
+// CheckAgentWaiting checks local progress only, never authenticated readiness.
+func CheckAgentWaiting(path, launchID, version string, pid int) error {
+	return checkStartupRecord(path, launchID, "agent", version, pid, waitingFormat)
+}
+
+func checkStartupRecord(path, launchID, role, version string, pid int, format string) error {
 	if !noncePattern.MatchString(launchID) || pid < 1 {
 		return errors.New("invalid readiness expectation")
 	}
@@ -208,7 +265,7 @@ func CheckReady(path, launchID, role, version string, pid int) error {
 		}
 		fields[k] = v
 	}
-	if len(fields) != 7 || fields["format"] != "oss-transfer-ready-v1" || fields["pid"] != strconv.Itoa(pid) || fields["launchId"] != launchID || fields["role"] != role || fields["version"] != version || !noncePattern.MatchString(fields["bootId"]) {
+	if len(fields) != 7 || fields["format"] != format || fields["pid"] != strconv.Itoa(pid) || fields["launchId"] != launchID || fields["role"] != role || fields["version"] != version || !noncePattern.MatchString(fields["bootId"]) {
 		return errors.New("service has not confirmed this startup")
 	}
 	return nil

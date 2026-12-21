@@ -48,6 +48,7 @@ func run() error {
 	restoreState := flag.String("restore-state", "", "Restore a snapshot into a stopped existing database")
 	compactState := flag.String("compact-state", "", "Write a compact, verified copy of a stopped database to a new file")
 	checkReady := flag.Bool("check-ready", false, "Verify an installer startup record")
+	checkWaiting := flag.Bool("check-waiting-for-master", false, "Verify local Agent startup during a disconnected upgrade")
 	expectPID := flag.Int("expect-pid", 0, "Service manager PID for readiness verification")
 	expectLaunch := flag.String("expect-launch-id", "", "Installer startup ID for readiness verification")
 	enrollOnly := flag.Bool("enroll-only", false, "Enroll durably and exit without starting transfers")
@@ -135,6 +136,12 @@ func run() error {
 			return err
 		}
 	}
+	if *checkWaiting {
+		if *configPath == "" || *checkConfig || *checkReady || *enrollOnly || *backupState != "" || *restoreState != "" || *compactState != "" {
+			return errors.New("--check-waiting-for-master requires --config without other operations")
+		}
+		return servicehost.CheckAgentWaiting(config.ReadyFile, *expectLaunch, version, *expectPID)
+	}
 	if *backupState != "" || *restoreState != "" || *compactState != "" {
 		if *configPath == "" || *checkConfig || *checkReady || *enrollOnly || (*backupState != "" && *restoreState != "" || *backupState != "" && *compactState != "" || *restoreState != "" && *compactState != "") {
 			return errors.New("choose one of --backup-state, --restore-state or --compact-state with --config and no other checks or enrollment")
@@ -174,9 +181,10 @@ func run() error {
 		fmt.Printf("Agent enrolled: %s\n", runtime.Session().NodeID)
 		return nil
 	}
-	return servicehost.Run(servicehost.Options{Name: config.ServiceName, Role: "agent", Version: version, ReadyFile: config.ReadyFile, LogFile: config.LogFile}, func(ctx context.Context, ready func() error) error {
+	return servicehost.RunWithStartup(servicehost.Options{Name: config.ServiceName, Role: "agent", Version: version, ReadyFile: config.ReadyFile, LogFile: config.LogFile}, func(ctx context.Context, startup servicehost.Startup) error {
+		options.OnWaitingForMaster = startup.WaitingForMaster
 		updater := softwareupdate.New(softwareupdate.Options{Role: "agent", Version: version, Commit: commit, DataDirectory: config.DataDirectory, ConfigPath: *configPath, ServiceName: config.ServiceName})
-		return serve(ctx, config, options, updater, ready)
+		return serve(ctx, config, options, updater, startup.Ready)
 	})
 }
 func serve(ctx context.Context, config servicehost.Config, options agent.Options, updater softwareupdate.Controller, ready func() error) error {

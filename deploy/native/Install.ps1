@@ -916,6 +916,7 @@ Protect-Directory $work
 $changed = $false
 $installationSucceeded = $false
 $agentMaintenanceStarted = $false
+$script:agentWaitingForMaster = $false
 $enrollmentAttempted = $false
 $enrollmentJoined = $false
 $script:enrollmentOutput = ''
@@ -1105,7 +1106,7 @@ function Finish-TemporaryBackup {
     if (-not $backup) { return }
     if ($existing) {
         Maintain-Backups 'complete'
-        if ($script:backupMaintenanceSucceeded) { Maintain-Backups 'prune' }
+        if ($script:backupMaintenanceSucceeded -and -not $script:agentWaitingForMaster) { Maintain-Backups 'prune' }
         if (Test-Path -LiteralPath $backup) { Write-Warning "Temporary backup retained at $backup" -WarningAction Continue }
     } else { Remove-TemporaryBackup }
 }
@@ -1153,6 +1154,7 @@ function Stop-OwnedService {
     if ($current -and $current.Status -ne 'Stopped') { Stop-Service -Name $ServiceName; $current.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(50)) }
 }
 function Prepare-Start {
+    $script:agentWaitingForMaster = $false
     $script:startupLogLines = 0
     if (Test-Path -LiteralPath $script:logFile -PathType Leaf) {
         $script:startupLogLines = (Get-Content -LiteralPath $script:logFile | Measure-Object).Count
@@ -1166,6 +1168,19 @@ function Prepare-Start {
     # The service reads this as LocalSystem, independently of its installer.
     Protect-File ($script:readyFile+'.request')
 }
+function Finish-AgentMaintenance {
+    if (-not $script:agentMaintenanceStarted) { return }
+    if ($script:agentWaitingForMaster) {
+        Write-Warning (Get-InstallText 'Agent upgrade protection expires automatically within 30 minutes.' '任务保护最长 30 分钟后自动解除。') -WarningAction Continue
+        return
+    }
+    try {
+        Invoke-Native $candidate @('--config',$config,'--upgrade-maintenance','end','--upgrade-maintenance-file',(Join-Path $work 'agent-maintenance.json')) 2>$null | Out-Null
+        $script:agentMaintenanceStarted = $false
+    } catch {
+        Write-Warning (Get-InstallText 'Agent upgrade protection may still be active. It expires automatically within 30 minutes.' '任务保护可能仍在生效，最长 30 分钟后自动解除。') -WarningAction Continue
+    }
+}
 function Wait-Ready {
     Write-Host ((Get-InstallText 'Waiting for {0} to become ready...' '正在等待 {0} 就绪...') -f $ServiceName)
     $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeout)
@@ -1174,6 +1189,13 @@ function Wait-Ready {
         if ($current -and $current.ProcessId -gt 0) {
             & $binary --config $config --check-ready --expect-pid $current.ProcessId --expect-launch-id $script:launchId 2>$null
             if ($LASTEXITCODE -eq 0 -and $current.State -eq 'Running') { return }
+            if ($Role -eq 'agent' -and $existing -and -not $enrollmentRequested -and $current.State -eq 'Running' -and (Test-Path -LiteralPath $script:readyFile -PathType Leaf)) {
+                & $binary --config $config --check-waiting-for-master --expect-pid $current.ProcessId --expect-launch-id $script:launchId 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    $script:agentWaitingForMaster = $true
+                    return
+                }
+            }
         }
         Start-Sleep -Seconds 1
     }
@@ -1259,7 +1281,11 @@ function Show-MasterAccess {
     Write-Host ((Get-InstallText 'Web console: {0}' '访问地址：{0}') -f $url) -ForegroundColor Cyan
 }
 function Show-InstallationSummary {
-    Write-Host ((Get-InstallText "`nInstallation successful: {0} {1}" "`n安装成功：{0} {1}") -f $Role,$version) -ForegroundColor Green
+    if ($Role -eq 'agent' -and $script:agentWaitingForMaster) {
+        Write-Host ((Get-InstallText 'Agent {0} upgraded locally, waiting for the Master. The Agent will reconnect automatically.' 'Agent {0} 本机升级完成，等待连接 Master。Agent 会自动重连。') -f $version)
+    } else {
+        Write-Host ((Get-InstallText "`nInstallation successful: {0} {1}" "`n安装成功：{0} {1}") -f $Role,$version) -ForegroundColor Green
+    }
     Show-MasterAccess
     Write-Host ((Get-InstallText 'Service: {0}' '服务：{0}') -f $ServiceName)
     Write-Host ('Installation: '+$InstallDir)
@@ -1412,8 +1438,13 @@ try {
         }
         if ($Role -eq 'agent' -and -not $enrollmentRequested) {
             Write-Host (Get-InstallText 'Protecting Agent tasks during the upgrade...' '正在保留 Agent 上的任务进度...')
-            Invoke-Native $candidate @('--config',$config,'--upgrade-maintenance','begin','--upgrade-maintenance-file',(Join-Path $work 'agent-maintenance.json')) | Out-Null
-            $agentMaintenanceStarted = $true
+            # Old Agents and offline Masters may not provide a local grant.
+            try {
+                Invoke-Native $candidate @('--config',$config,'--upgrade-maintenance','begin','--upgrade-maintenance-file',(Join-Path $work 'agent-maintenance.json')) 2>$null | Out-Null
+                $agentMaintenanceStarted = $true
+            } catch {
+                Write-Warning (Get-InstallText 'Continuing the local upgrade without confirmed protection. Other nodes may take over tasks while this Agent is offline.' '未确认任务保护，继续本地升级。Agent 离线期间，其他节点可能接管任务。') -WarningAction Continue
+            }
         }
         $changed = $true
         Write-Host ((Get-InstallText 'Stopping {0} before the database backup...' '正在停止 {0}，随后备份数据库...') -f $ServiceName)
@@ -1477,12 +1508,7 @@ try {
     Start-Service -Name $ServiceName
     Wait-Ready
     Publish-MasterPackages
-    if ($agentMaintenanceStarted) {
-        try {
-            Invoke-Native $candidate @('--config',$config,'--upgrade-maintenance','end','--upgrade-maintenance-file',(Join-Path $work 'agent-maintenance.json')) | Out-Null
-            $agentMaintenanceStarted = $false
-        } catch { Write-Warning 'Could not end Agent upgrade maintenance; it expires automatically within 30 minutes.' }
-    }
+    Finish-AgentMaintenance
     Show-InstallationSummary
     if (-not ($Role -eq 'master' -and $WithAgent)) { Show-InitialCredentials }
     if ($autoAdopt -and (Test-Path -LiteralPath $retainedVersion)) {
@@ -1533,10 +1559,7 @@ try {
                 }
                 if ($wasRunning) {
                     Prepare-Start; Start-Service -Name $ServiceName; Wait-Ready
-                    if ($agentMaintenanceStarted) {
-                        Invoke-Native $candidate @('--config',$config,'--upgrade-maintenance','end','--upgrade-maintenance-file',(Join-Path $work 'agent-maintenance.json')) | Out-Null
-                        $agentMaintenanceStarted = $false
-                    }
+                    Finish-AgentMaintenance
                 }
             } else {
                 $created = Service-Record

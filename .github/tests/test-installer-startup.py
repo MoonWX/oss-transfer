@@ -254,6 +254,36 @@ startup_log_lines=0; startup_previous_attempt=100; startup_timeout=3
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Waiting for', result.stdout)
 
+    def test_waiting_marker_requires_an_existing_agent_without_an_invitation(self):
+        # No real waiting: use a second, authenticated poll for every case
+        # that isn't permitted to finish offline on the first poll.
+        self.shim("master", """
+if [ "$3" = --check-ready ]; then
+    if [ -e "$QA_ROOT/first" ]; then exit 0; fi
+    touch "$QA_ROOT/first"
+    exit 1
+fi
+printf '%s' "$*" > "$QA_ROOT/pending"
+[ "$3 $4 $5 $6 $7" = '--check-waiting-for-master --expect-pid 812 --expect-launch-id qa' ]
+""")
+        for role, existed, join, pending in (('agent',1,0,True), ('agent',0,1,False),
+                                             ('agent',1,1,False), ('agent',0,0,False), ('master',1,0,False)):
+            with self.subTest(role=role, existed=existed, join=join):
+                (self.root/'first').unlink(missing_ok=True)
+                (self.root/'pending').unlink(missing_ok=True)
+                body = f'role={role}; existed={existed}; enrollment_requested={join}\n' + """
+ready_file=$QA_ROOT/ready
+touch "$ready_file"
+sleep() { :; }
+agent_waiting_for_master=0
+wait_ready
+echo "waiting=$agent_waiting_for_master"
+"""
+                result = self.run_shell(body, QA_OWN_PID='812')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'waiting={int(pending)}', result.stdout)
+                self.assertEqual((self.root/'pending').exists(), pending)
+
     def test_new_service_failure_exits_before_timeout_and_redacts_message(self):
         result = self.run_shell('wait_ready', QA_LOG='Service failed: private-endpoint-password\n')
         self.assertNotEqual(result.returncode, 0)
@@ -495,36 +525,54 @@ class AgentMaintenanceTests(unittest.TestCase):
         candidate.write_text('''#!/bin/bash
 set -euo pipefail
 case "$3" in
-  --upgrade-maintenance) printf '%s\\n' "$4" >> "$TEST_ROOT/events"; exit "$TEST_MAINTENANCE_STATUS" ;;
-  --backup-state) printf 'backup\\n' >> "$TEST_ROOT/events" ;;
+  --upgrade-maintenance)
+    printf '%s\\n' "$4" >> "$TEST_ROOT/events"
+    if [[ "$TEST_MAINTENANCE_STATUS" != 0 ]]; then printf '%s\\n' "$TEST_DETAIL" >&2; fi
+    exit "$TEST_MAINTENANCE_STATUS" ;;
+  --backup-state) printf 'backup\\n' >> "$TEST_ROOT/events"; exit "$TEST_BACKUP_STATUS" ;;
   *) exit 99 ;;
 esac
 ''')
         candidate.chmod(0o755)
 
-    def invoke(self, body, status=0):
+    def invoke(self, body, status=0, detail='private maintenance failure', backup_status=0):
         script = '''set -euo pipefail
 work=$TEST_ROOT; filename=candidate; config=$TEST_ROOT/service.json; backup=$TEST_ROOT/backup
-role=agent; service_name=test-agent; agent_maintenance_started=0; enrollment_requested=0
+role=agent; service_name=test-agent; agent_maintenance_started=0; agent_waiting_for_master=0; enrollment_requested=0
 stop_service() { printf 'stop\\n' >> "$TEST_ROOT/events"; }
 rollback() { printf 'rollback\\n' >> "$TEST_ROOT/events"; exit 9; }
 ''' + installer_say(self.source) + body
         result = subprocess.run(['bash','-c',script], text=True, capture_output=True, timeout=5,
-                                env=dict(os.environ, TEST_ROOT=str(self.root), TEST_MAINTENANCE_STATUS=str(status)))
+                                env=dict(os.environ, TEST_ROOT=str(self.root), TEST_MAINTENANCE_STATUS=str(status),
+                                         TEST_DETAIL=detail, TEST_BACKUP_STATUS=str(backup_status)))
         self.assertNotIn('command not found', result.stderr)
         return result
 
-    def test_failed_maintenance_never_stops_agent_or_backs_up_database(self):
+    def maintenance_and_backup(self):
         start = self.source.index('  if [[ "$role" == agent && "$enrollment_requested" == 0 ]]; then\n    say \'Protecting Agent tasks')
         end = self.source.index('\nelif [[ -n "$adopt_config" ]]; then', start)
-        section = self.source[start:end]
-        failed = self.invoke(section, status=7)
-        self.assertEqual(failed.returncode, 7, failed.stderr)
-        self.assertEqual((self.root/'events').read_text().splitlines(), ['begin'])
-        (self.root/'events').unlink()
-        passed = self.invoke(section)
-        self.assertEqual(passed.returncode, 0, passed.stderr)
-        self.assertEqual((self.root/'events').read_text().splitlines(), ['begin','stop','backup'])
+        finish = self.source.index('finish_agent_maintenance() {')
+        return (self.source[finish:self.source.index('\nrollback() {', finish)] + '\n'
+                + self.source[start:end] + '\nfinish_agent_maintenance\n')
+
+    def test_maintenance_is_optional_but_backup_is_mandatory(self):
+        for detail in ('lstat cli-local-auth.json: no such file or directory', 'unsupported maintenance',
+                       'HTTP 401', 'HTTP 409', 'Master unreachable'):
+            with self.subTest(detail=detail):
+                result = self.invoke(self.maintenance_and_backup(), status=7, detail=detail)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('may take over tasks', result.stderr)
+                self.assertNotIn(detail, result.stdout + result.stderr)
+                self.assertEqual((self.root/'events').read_text().splitlines(), ['begin', 'stop', 'backup'])
+                (self.root/'events').unlink()
+        result = self.invoke(self.maintenance_and_backup(), status=7, backup_status=4)
+        self.assertEqual(result.returncode, 9, result.stderr)
+        self.assertEqual((self.root/'events').read_text().splitlines(), ['begin', 'stop', 'backup', 'rollback'])
+
+    def test_successful_maintenance_is_ended(self):
+        result = self.invoke(self.maintenance_and_backup())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root/'events').read_text().splitlines(), ['begin', 'stop', 'backup', 'end'])
 
     def test_explicit_rejoin_backs_up_without_authenticating_with_revoked_identity(self):
         start = self.source.index('  if [[ "$role" == agent && "$enrollment_requested" == 0 ]]; then\n    say \'Protecting Agent tasks')
@@ -541,8 +589,16 @@ rollback() { printf 'rollback\\n' >> "$TEST_ROOT/events"; exit 9; }
         failed = self.invoke(body,status=7)
         self.assertEqual(failed.returncode,0,failed.stderr)
         self.assertIn('expires automatically',failed.stderr)
+        self.assertNotIn('private maintenance failure', failed.stderr)
         self.assertEqual((self.root/'events').read_text().splitlines(),['end'])
         self.assertIn('healthy',failed.stdout)
+
+    def test_disconnected_agent_keeps_existing_protection_until_expiry(self):
+        section = self.source[self.source.index('finish_agent_maintenance() {'):self.source.index('\nrollback() {')]
+        result = self.invoke(section + '\nagent_maintenance_started=1\nagent_waiting_for_master=1\nfinish_agent_maintenance')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root/'events').exists())
+        self.assertIn('expires automatically', result.stderr)
 
     def test_end_only_follows_successful_readiness(self):
         start=self.source.rindex('\nprepare_start\n')
@@ -662,7 +718,7 @@ esac
 ''')
         candidate.chmod(0o755)
 
-    def invoke(self, existed, fail=''):
+    def invoke(self, existed, fail='', waiting=False):
         source = self.source
         functions = installer_say(source)
         functions += source[source.index('maintain_backups() {'):source.index('\ncheck_backup_space() {')]
@@ -675,7 +731,7 @@ esac
 work=$TEST_ROOT/work; filename=candidate
 backup_dir=$TEST_ROOT/backups; backup=$TEST_BACKUP; owned_backup=$backup
 config=$TEST_ROOT/service.json; ready_file=$TEST_ROOT/ready
-existed=$TEST_EXISTED; service_name=oss-transfer-agent; cli_migrated=0
+existed=$TEST_EXISTED; service_name=oss-transfer-agent; cli_migrated=0; agent_waiting_for_master=$TEST_WAITING
 platform=linux; had_unit=1; was_enabled=1
 launch_id=''' + 'b' * 64 + '''
 prepare_start() { printf '%s\\n' "$launch_id" > "$ready_file.request"; }
@@ -688,7 +744,7 @@ rollback() { printf rollback > "$TEST_ROOT/rollback"; exit 7; }
 ''' + functions + '\ntrap cleanup EXIT\ntrap rollback ERR INT TERM\n' + finish + '\nprintf installed\n'
         result = subprocess.run(['bash','-c',body], text=True, capture_output=True, timeout=5,
                                 env=dict(os.environ, TEST_ROOT=str(self.root), TEST_BACKUP=str(self.backup),
-                                         TEST_EXISTED=str(existed), TEST_FAIL=fail))
+                                         TEST_EXISTED=str(existed), TEST_FAIL=fail, TEST_WAITING=str(int(waiting))))
         self.assertNotIn('command not found', result.stderr)
         return result
 
@@ -701,6 +757,14 @@ rollback() { printf rollback > "$TEST_ROOT/rollback"; exit 7; }
         self.assertEqual((self.root/'maintenance').read_text().splitlines(), ['complete','prune'])
         self.assertFalse(self.backup.exists())
         self.assertNotIn('Backup retained', result.stderr)
+        self.assert_unknown_preserved()
+
+    def test_offline_upgrade_keeps_current_snapshot_for_later_cleanup(self):
+        result = self.invoke(1, waiting=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root/'maintenance').read_text().splitlines(), ['complete'])
+        self.assertTrue(self.backup.exists())
+        self.assertIn('Backup retained', result.stderr)
         self.assert_unknown_preserved()
 
     def test_successful_cli_replacement_or_adoption_removes_current_backup(self):

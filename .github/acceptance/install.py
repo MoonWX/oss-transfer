@@ -495,7 +495,19 @@ func main(){
         require(len(keys)==1,'Agent database key is missing before re-enrollment')
         address=self.api('/api/master/nodes')['nodes'][0]['address']
         self.api('/api/master/nodes/'+address,{'maxConcurrentChildren':7,'objectsPerChild':3},method='PUT')
+        self.agent_grant(member_id)
+        # A pre-grant installation still has its enrolled identity. Exercise
+        # this in the isolated service tree, never using the Master's token.
+        (self.root/'agent/data/cli-local-auth.json').unlink()
+        self.install('agent',upgrade=True)
         original_grant=self.agent_grant(member_id)
+        require(config.read_bytes()==config_bytes,'Local upgrade changed Agent configuration')
+        require(all(path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest()==digest
+                    for path,digest in keys.items()),'Local upgrade replaced the Agent database key')
+        settings=self.api('/api/master/worker-status',unwrap=False)['workers'][address]['executionStatus']
+        require(settings.get('maxConcurrentChildren')==7 and settings.get('objectsPerChild')==3,
+                'Local upgrade reset the persisted node concurrency')
+        self.record('agent_upgrade_without_local_grant_preserves_identity_key_configuration_and_settings')
         self.api('/api/master/nodes/'+address,method='DELETE')
         require(not self.api('/api/master/nodes')['nodes'],'Deleted Agent remains in the cluster')
         self.api('/api/master/nodes',token=original_grant,expected=401)
@@ -504,10 +516,15 @@ func main(){
                 'Used invitation did not reach enrollment authorization')
         require(not self.api('/api/master/nodes')['nodes'],'Used invitation restored a removed Agent')
         self.api('/api/master/nodes',token=original_grant,expected=401)
-        # An ordinary upgrade cannot use a revoked grant to bypass admission.
-        refused=self.install('agent',upgrade=True,expect=1,timeout=10)
-        require('Agent upgrade maintenance rejected by Master (HTTP 401)' in refused.stdout,
-                'Revoked upgrade did not fail at the maintenance authorization check')
+        # The local grant is optional. The real Agent enrollment is not.
+        log=self.root/'agent/data/logs/service.log'
+        offset=log.stat().st_size
+        self.install('agent',upgrade=True,expect=1,timeout=10)
+        with log.open('rb') as stream:
+            stream.seek(offset)
+            require(b'enrollment was revoked' in stream.read(),
+                    'Upgrade did not check the revoked Agent identity on startup')
+        self.api('/api/master/nodes',token=original_grant,expected=401)
         require(not self.api('/api/master/nodes')['nodes'],'Ordinary upgrade resurrected a removed Agent')
         self.record('removed_agent_requires_fresh_invitation_and_keeps_old_grant_revoked')
 

@@ -44,6 +44,9 @@ type Options struct {
 	Executor      agenttransport.Executor
 	// OnReady is called after an authenticated Master poll succeeds.
 	OnReady func() error
+	// OnWaitingForMaster reports a transient first poll failure separately
+	// from authenticated readiness. The runner keeps reconnecting.
+	OnWaitingForMaster func() error
 	// OnCLIAuth publishes a dedicated cluster administration grant to private
 	// local storage. Its failures never stop Agent execution or readiness.
 	OnCLIAuth func(token string) error
@@ -290,7 +293,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		defer func() { cancel(); <-done }()
 	}
 	readyFailures := make(chan error, 1)
-	connected := &readyTransport{Transport: transport, ready: a.options.OnReady, failed: func(err error) { readyFailures <- err; cancel() }, logf: a.options.Logf, master: a.identity.MasterURL, now: time.Now}
+	connected := &readyTransport{
+		Transport: transport, ready: a.options.OnReady, waiting: a.options.OnWaitingForMaster,
+		failed: func(err error) { readyFailures <- err; cancel() },
+		logf:   a.options.Logf, master: a.identity.MasterURL, now: time.Now,
+	}
 	err = agenttransport.NewRunner(connected, executor, journal, agenttransport.RunnerOptions{}).Run(ctx)
 	select {
 	case failed := <-readyFailures:
@@ -338,9 +345,10 @@ func (e runtimeExecutor) Execute(ctx context.Context, command agenttransport.Com
 // restoring an old enrollment is not proof.
 type readyTransport struct {
 	agenttransport.Transport
-	once   sync.Once
-	ready  func() error
-	failed func(error)
+	once    sync.Once
+	ready   func() error
+	waiting func() error
+	failed  func(error)
 	// The connection state the service log last reported. Polls run one
 	// at a time.
 	logf      func(format string, args ...any)
@@ -373,6 +381,16 @@ func (t *readyTransport) logConnection(ctx context.Context, err error) {
 func (t *readyTransport) Poll(ctx context.Context) (agenttransport.Command, error) {
 	command, err := t.Transport.Poll(ctx)
 	t.logConnection(ctx, err)
+	// Polls are serialized. A later disconnect must never downgrade readiness,
+	// nor should a second, different failure mask a rejected first poll.
+	if waiting := t.waiting; waiting != nil {
+		t.waiting = nil
+		if ctx.Err() == nil && agenttransport.MasterUnavailable(err) {
+			if publishErr := waiting(); publishErr != nil {
+				t.failed(publishErr)
+			}
+		}
+	}
 	if err == nil || errors.Is(err, agenttransport.ErrNoCommand) {
 		t.once.Do(func() {
 			if t.ready != nil {

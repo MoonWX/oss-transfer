@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -172,6 +173,23 @@ func (t *HTTPTransport) request(ctx context.Context, path, method string, body [
 	r.Header.Set("Content-Type", "application/json")
 	return t.client.Do(r)
 }
+
+type pollStatusError int
+
+func (s pollStatusError) Error() string { return fmt.Sprintf("agent poll returned HTTP %d", s) }
+
+// MasterUnavailable is deliberately narrower than "the runner will retry".
+// Rejected credentials, TLS validation and malformed replies are not proof
+// that a locally upgraded Agent is simply waiting for its Master.
+func MasterUnavailable(err error) bool {
+	var status pollStatusError
+	if errors.As(err, &status) {
+		return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+	}
+	var op *net.OpError
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &op) && op.Op == "dial")
+}
+
 func (t *HTTPTransport) Poll(ctx context.Context) (Command, error) {
 	path := PollPath
 	if !t.connected.Load() {
@@ -192,7 +210,7 @@ func (t *HTTPTransport) Poll(ctx context.Context) (Command, error) {
 		return Command{}, sessionError(resp)
 	}
 	if resp.StatusCode != 200 {
-		return Command{}, fmt.Errorf("agent poll returned HTTP %d", resp.StatusCode)
+		return Command{}, pollStatusError(resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(t.maxPayload)+64*1024+1))
 	if err != nil {

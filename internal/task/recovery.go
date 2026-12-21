@@ -77,6 +77,9 @@ func (r *Repository) CreateRecovery(ctx context.Context, receipt string, sources
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if err := indexRecovery(tx, ids, false); err != nil {
+			return err
+		}
 		return tx.Put(recoveryReceipts, receipt, ids)
 	})
 	if err != nil {

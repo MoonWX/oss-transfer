@@ -328,7 +328,9 @@ export default function TaskBandwidth({
   return (
     <Box sx={{ mb: 2.5 }}>
       {children(
-        hideUnavailable && !status?.canEdit ? null : !status && loading ? (
+        (hideUnavailable && !status?.canEdit) ||
+          (completed && status?.limitMbps == null) ? null : !status &&
+          loading ? (
           <Stack direction="row" alignItems="center" gap={0.75} role="status">
             <CircularProgress size={16} />
             <Typography variant="caption" color="text.secondary">

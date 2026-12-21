@@ -7,7 +7,14 @@ import {
   type NodeLabels,
 } from "../lib/nodeRegistry";
 import type { NodeRegistry } from "../lib/nodeRegistry";
-import { parentTaskFilterStates, taskStatusGroup } from "../lib/taskStatus";
+import RecoveryOutcome from "../components/RecoveryOutcome";
+import {
+  parentTaskFilterStates,
+  taskStatusGroup,
+  displayStatus,
+  outstandingFailures,
+  type RecoverySummary,
+} from "../lib/taskStatus";
 import {
   isValidElement,
   useCallback,
@@ -154,7 +161,11 @@ import { RuleSummary } from "../components/TransferCriteria";
 import { SyncChip, SyncSummary } from "../components/SyncSummary";
 import { isLocalDirection } from "../lib/transferDraft";
 
-type Task = Record<string, any> & { taskIndex: number; status: string };
+type Task = Record<string, any> & {
+  taskIndex: number;
+  status: string;
+  recoverySummary?: RecoverySummary;
+};
 const isLocal = (task: Task) => isLocalDirection(task.direction);
 const isExploring = (task: Task) =>
   task.ossTaskGroup === true &&
@@ -246,7 +257,7 @@ function SubtaskProgress({ task }: { task: Record<string, any> }) {
 function TaskStatus({ task }: { task: Task }) {
   if (task.syncState && task.status === "RUNNING")
     return <SyncChip state={task.syncState} />;
-  return <StatusChip status={task.status} />;
+  return <StatusChip status={displayStatus(task)} />;
 }
 const directionLabel = (task: Task) =>
   task.direction === "URL_TO_OSS"
@@ -378,7 +389,7 @@ const canStopTask = (task: Task) =>
   ].includes(task.status);
 const canResumeTask = (task: Task) =>
   !isExploring(task) &&
-  ["FAILED", "PARTIAL_FAILED", "STOPPED"].includes(task.status);
+  ["FAILED", "PARTIAL_FAILED", "STOPPED"].includes(displayStatus(task));
 const recoveryLabel = (tasks: Task[]) => {
   const stopped = tasks.some((task) => task.status === "STOPPED");
   const failed = tasks.some((task) =>
@@ -449,6 +460,24 @@ const canDeleteTask = (task: Task) =>
   ].includes(task.status);
 function Metrics({ data }: { data: any }) {
   useI18n();
+  const failures = (data?.tasks ?? []).reduce(
+    (total: { objects: number; tasks: number }, row: Task) => {
+      if (row.recoverySummary) {
+        total.objects -=
+          Number(row.failedObjectCount || 0) - outstandingFailures(row);
+        if (
+          displayStatus(row) === "RECOVERED" &&
+          ["FAILED", "PARTIAL_FAILED"].includes(row.status)
+        )
+          total.tasks--;
+      }
+      return total;
+    },
+    {
+      objects: Number(data?.totalFailedObjectCount || 0),
+      tasks: (data?.failedTasks || 0) + (data?.partialFailedTasks || 0),
+    },
+  );
   const cards = [
     {
       label: tr("迁移任务"),
@@ -478,11 +507,9 @@ function Metrics({ data }: { data: any }) {
     },
     {
       label: tr("失败对象"),
-      value: formatNumber(data?.totalFailedObjectCount),
+      value: formatNumber(Math.max(0, failures.objects)),
       detail: tr("{value1} 个失败或部分失败任务", {
-        value1: formatNumber(
-          (data?.failedTasks || 0) + (data?.partialFailedTasks || 0),
-        ),
+        value1: formatNumber(Math.max(0, failures.tasks)),
       }),
       icon: <WarningAmberRounded />,
       color: "warning.main",
@@ -923,6 +950,7 @@ function TaskDetail({
   const comparisonLink = current
     ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
     : "";
+  const outcome = current?.recoverySummary;
   const redirectable =
     !!current && canRedirect(current) && reportAvailable(current);
   const redirectDisabled = busy || !!recoveryState || partialShown;
@@ -1201,8 +1229,8 @@ function TaskDetail({
             </IconButton>
           </Stack>
           <TaskBandwidth
-            completed={current.status === "COMPLETED"}
-            hideUnavailable={redirectable}
+            completed={current.status === "COMPLETED" || !!outcome}
+            hideUnavailable={redirectable || !!outcome}
             live={liveTask}
             key={current.taskIndex}
             taskId={current.taskIndex}
@@ -1284,13 +1312,14 @@ function TaskDetail({
                     {tr("换目标补传")}
                   </Button>
                 )}
-                {redirectable && attention?.code !== "OBJECTS_FAILED" && (
-                  <ExportUnfinished
-                    tasks={[current]}
-                    disabled={redirectDisabled}
-                  />
-                )}
-                {limitControl}
+                {redirectable &&
+                  (outcome || attention?.code !== "OBJECTS_FAILED") && (
+                    <ExportUnfinished
+                      tasks={[current]}
+                      disabled={redirectDisabled}
+                    />
+                  )}
+                {!outcome && limitControl}
                 <Stack
                   direction="row"
                   alignItems="center"
@@ -1442,7 +1471,24 @@ function TaskDetail({
               {tr("任务信息不完整，请刷新或检查执行节点。")}
             </Alert>
           )}
-          {errorLines.length > 0 && (
+          {outcome && (
+            <RecoveryOutcome
+              summary={outcome}
+              originalStatus={current.status}
+              originalMessage={[attention?.message, ...errorLines]
+                .filter(Boolean)
+                .join(" ")}
+              exceptionLink={
+                current.failedObjectCount > 0
+                  ? "/exceptions?taskId=" +
+                    current.taskIndex +
+                    "&type=" +
+                    (local ? "local" : "oss")
+                  : undefined
+              }
+            />
+          )}
+          {!outcome && errorLines.length > 0 && (
             <Alert
               severity="error"
               sx={{ mb: 2, overflowWrap: "anywhere" }}
@@ -1453,7 +1499,7 @@ function TaskDetail({
               ))}
             </Alert>
           )}
-          {attention?.message && (
+          {!outcome && attention?.message && (
             <Alert
               severity={attention.severity === "warning" ? "warning" : "error"}
               sx={{
@@ -1647,7 +1693,9 @@ function TaskDetail({
             alignItems="center"
             sx={{ mb: 2 }}
           >
-            <Typography variant="h6">{tr("传输统计")}</Typography>
+            <Typography variant="h6">
+              {outcome ? tr("原目标传输统计") : tr("传输统计")}
+            </Typography>
             {comparisonLink && !showSkipNote && (
               <Button
                 size="small"
@@ -1668,6 +1716,15 @@ function TaskDetail({
           <TransferHistory
             key={`${current.taskIndex}:${current.generation}`}
             points={attentionTask?.transferHistory}
+            initialMinutes={attentionTask?.transferHistoryMinutes}
+            result={
+              current.status === "COMPLETED"
+                ? {
+                    written: Number(current.putObjectCount || 0),
+                    skipped: Number(current.skippedObjectCount || 0),
+                  }
+                : undefined
+            }
             taskId={current.taskIndex}
             generation={current.generation}
             active={
@@ -1677,8 +1734,9 @@ function TaskDetail({
           />
           <ScanProgress activity={current.scanActivity} />
           {showSkipNote && <SkippedNotCompared comparison={comparisonLink} />}
-          {(current.failedObjectCount > 0 ||
-            ["FAILED", "PARTIAL_FAILED"].includes(current.status)) &&
+          {!outcome &&
+            (current.failedObjectCount > 0 ||
+              ["FAILED", "PARTIAL_FAILED"].includes(current.status)) &&
             (current.legacyHistorical ? (
               // A task converted from v4.0.x: its failed objects are only in
               // its task report, so the exception records would be empty.
@@ -2176,7 +2234,11 @@ export default function TasksPage({
     );
   const detailSnapshot = useApi<{ data: Task }>(
     detailId !== undefined ? `/api/master/tasks/${detailId}` : null,
-    detailFinished && !linkedTask.failedObjectCount ? 0 : refreshMs,
+    detailFinished &&
+      !linkedTask.failedObjectCount &&
+      !linkedTask.recoverySummary
+      ? 0
+      : refreshMs,
   );
   // The last detail request may have started just before the status poll
   // observed completion. Fetch the durable end point once before going idle.
@@ -2281,14 +2343,24 @@ export default function TasksPage({
       a[1].localeCompare(b[1], locale),
     );
   }, [registry.data, tasks, worker, locale, nodeLabel]);
-  const detailTask = linkedTask || detailSnapshot.data?.data;
+  // A newly accepted plan may appear in the detail response before the
+  // next list refresh. Never carry it over to a different run.
+  const detailTask =
+    linkedTask &&
+    !linkedTask.recoverySummary &&
+    snapshot?.recoverySummary &&
+    linkedTask.taskIndex === snapshot.taskIndex &&
+    linkedTask.generation === snapshot.generation &&
+    linkedTask.status === snapshot.status
+      ? { ...linkedTask, recoverySummary: snapshot.recoverySummary }
+      : linkedTask || snapshot;
   const actionCandidates = detailTask ? mergeTasks(tasks, [detailTask]) : tasks;
   const filtered = useMemo(
     () =>
       tasks
         .filter(
           (t) =>
-            (!status || taskStatusGroup(t.status) === status) &&
+            (!status || taskStatusGroup(displayStatus(t)) === status) &&
             (!direction || (t.direction || "OSS_TO_OSS") === direction) &&
             (!worker || taskWorkers(t).includes(worker)) &&
             (!query ||
@@ -2657,6 +2729,46 @@ export default function TasksPage({
     </Stack>
   );
   const rowProgress = (task: Task) => {
+    const summary = task.recoverySummary;
+    if (summary) {
+      const total = Number(task.listObjectCount);
+      const processed = Math.min(
+        total,
+        Number(task.putObjectCount || 0) +
+          Number(task.skippedObjectCount || 0) +
+          summary.written,
+      );
+      const done = summary.status === "RECOVERED";
+      const percent =
+        total > 0 ? Math.min(done ? 100 : 99.9, (processed * 100) / total) : 0;
+      return (
+        <Box data-testid="recovery-progress" sx={{ minWidth: 120 }}>
+          <Stack direction="row" justifyContent="space-between" gap={1}>
+            <Typography variant="caption" color="text.secondary">
+              {formatNumber(processed)} / {formatNumber(total)}
+            </Typography>
+            <Typography variant="caption">{Math.floor(percent)}%</Typography>
+          </Stack>
+          <LinearProgress
+            variant="determinate"
+            color={
+              done
+                ? "success"
+                : summary.status === "RECOVERING"
+                  ? "primary"
+                  : "warning"
+            }
+            value={percent}
+            sx={{
+              height: 4,
+              borderRadius: radii.pill,
+              mt: 0.7,
+              bgcolor: "action.hover",
+            }}
+          />
+        </Box>
+      );
+    }
     if (task.syncState?.ready && task.status === "RUNNING") {
       return (
         <Box data-testid="sync-volume">
@@ -3343,7 +3455,7 @@ export default function TasksPage({
                               {formatNumber(task.failedObjectCount)}
                             </Typography>
                           </Tooltip>
-                        ) : task.failedObjectCount > 0 ? (
+                        ) : outstandingFailures(task) > 0 ? (
                           <Button
                             size="small"
                             color="warning"
@@ -3351,7 +3463,7 @@ export default function TasksPage({
                             to={`/exceptions?taskId=${task.taskIndex}&type=${isLocal(task) ? "local" : "oss"}`}
                             sx={{ px: 0, minWidth: 0 }}
                           >
-                            {formatNumber(task.failedObjectCount)}
+                            {formatNumber(outstandingFailures(task))}
                           </Button>
                         ) : (
                           <Typography variant="body2" color="text.secondary">

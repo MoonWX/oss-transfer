@@ -212,6 +212,8 @@ func (r *Repository) PurgePage(ctx context.Context, id int64) (p Parent, done bo
 			for _, entry := range [][2]string{
 				{"master-task-storage-proofs", strconv.FormatInt(id, 10)},
 				{"master-task-legacy-original", key(id)},
+				{completedCharts, key(id)},
+				{recoveryLinks, key(id)},
 			} {
 				deleted, err := deleteCleanupExact(tx, entry[0], entry[1])
 				if err != nil {

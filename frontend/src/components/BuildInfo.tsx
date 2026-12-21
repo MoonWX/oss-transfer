@@ -27,9 +27,9 @@ export function BuildInfo() {
       color="text.secondary"
       sx={{
         display: "flex",
-        flexWrap: "wrap",
-        columnGap: 1,
-        // The version and the build age share two lines of the sidebar foot.
+        flexDirection: "column",
+        alignItems: "flex-start",
+        lineHeight: 1.6,
         px: 2,
         pt: 1.5,
         fontSize: 11,
@@ -53,7 +53,12 @@ export function BuildInfo() {
         component="time"
         dateTime={builtAt}
         title={builtTime.toLocaleString(getLocale())}
-        sx={{ whiteSpace: "nowrap" }}
+        sx={{
+          whiteSpace: "nowrap",
+          maxWidth: "100%",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
       >
         {t("构建于 {age}", {
           age: buildAge(now, builtTime.getTime(), getLocale()),

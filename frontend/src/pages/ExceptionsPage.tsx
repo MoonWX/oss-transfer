@@ -1,3 +1,4 @@
+import { displayStatus } from "../lib/taskStatus";
 import { t as tr, useI18n, getLocale } from "../lib/i18n";
 import { useNodeLabels, useWorkerStatus } from "../lib/workerStatus";
 import {
@@ -1387,14 +1388,19 @@ export default function ExceptionsPage() {
             >
               {tr("任务 #{id}", { id: actionTaskId })}
             </Link>
-            {actionSnapshot && <StatusChip status={actionSnapshot.status} />}
-            {canRetryRunningFailures(
-              actionSnapshot && { ...actionSnapshot, taskIndex: actionTaskId },
-            ) &&
-            runningRetryAllowed(
-              recovery.states[actionTaskId],
-              actionSnapshot,
-            ) ? (
+            {actionSnapshot && (
+              <StatusChip status={displayStatus(actionSnapshot)} />
+            )}
+            {actionSnapshot?.recoverySummary ? null : canRetryRunningFailures(
+                actionSnapshot && {
+                  ...actionSnapshot,
+                  taskIndex: actionTaskId,
+                },
+              ) &&
+              runningRetryAllowed(
+                recovery.states[actionTaskId],
+                actionSnapshot,
+              ) ? (
               <RunningFailureRetry
                 task={{ ...actionSnapshot!, taskIndex: actionTaskId }}
                 size="small"

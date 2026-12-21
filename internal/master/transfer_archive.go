@@ -2,12 +2,14 @@ package master
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/state"
+	"github.com/MoonWX/oss-transfer/internal/task"
 )
 
 // Store only the numeric chart samples. They are disposable observations,
@@ -210,5 +212,12 @@ func (t *taskRuntime) restoreHistory() error {
 		s.minutes.restore(maxTransferMinutes, s.last-transferLongWindow.Milliseconds())
 	}
 	t.history = loaded
+	// Upgrade surviving pre-snapshot histories before new live jobs can
+	// evict them. Only the bounded hot set is inspected on startup.
+	for id, series := range loaded {
+		if err := t.freezeChart(id, series.generation, true); err != nil && !errors.Is(err, task.ErrNotFound) {
+			log.Printf("restore final transfer chart for task %d: %v", id, err)
+		}
+	}
 	return nil
 }

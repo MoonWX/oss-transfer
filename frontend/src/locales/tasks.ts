@@ -1,4 +1,44 @@
 export const tasksMessages: Record<string, { en: string; ja: string }> = {
+  补传中: { en: "Recovering", ja: "再転送中" },
+  已补传: { en: "Recovered", ja: "再転送済み" },
+  补传未完成: { en: "Recovery incomplete", ja: "再転送未完了" },
+  待核对: { en: "Needs review", ja: "要確認" },
+  原目标记录: { en: "Original result", ja: "元の転送結果" },
+  补传任务: { en: "Recovery tasks", ja: "再転送タスク" },
+  原目标传输统计: {
+    en: "Original destination statistics",
+    ja: "元の転送先の統計",
+  },
+  "已向新目标补传 {n} 个对象": {
+    en: "Copied {n} objects to the new destinations.",
+    ja: "新しい転送先に {n} 件を再転送しました。",
+  },
+  "已补传 {written} / {total} 个对象": {
+    en: "Recovered {written} of {total} objects",
+    ja: "{total} 件中 {written} 件を再転送しました。",
+  },
+  "已补传 {written} 个对象，{remaining} 个待核对": {
+    en: "Recovered {written} objects. Check {remaining} more.",
+    ja: "{written} 件を再転送しました。{remaining} 件は確認が必要です。",
+  },
+  "已补传 {written} 个对象，{remaining} 个未完成": {
+    en: "Recovered {written} objects. {remaining} remain.",
+    ja: "{written} 件を再転送しました。残り {remaining} 件です。",
+  },
+  "已跳过 {n} 个对象，请核对源和新目标。": {
+    en: "Compare the {n} skipped objects at the source and new destination.",
+    ja: "スキップした {n} 件を転送元と新しい転送先で照合してください。",
+  },
+  "部分对象无法确认写入结果，请检查任务报告。": {
+    en: "Some writes are unconfirmed. Check the task report.",
+    ja: "一部の書き込み結果を確認できません。タスクレポートを確認してください。",
+  },
+  没有可迁移的对象: {
+    en: "No objects to transfer",
+    ja: "転送対象のオブジェクトはありません。",
+  },
+  "结束前 {n} 分钟": { en: "Final {n} min", ja: "終了前 {n} 分" },
+  "结束前 {n} 小时": { en: "Final {n} h", ja: "終了前 {n} 時間" },
   创建补传任务: { en: "Create recovery tasks", ja: "再転送タスクを作成" },
   "扫描或结果不完整，请核对清单中的 summary.json。": {
     en: "Some results or scanned files are missing. Check summary.json.",
@@ -54,9 +94,13 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "No files are eligible for automatic retry.",
     ja: "自動で再転送できるファイルはありません。",
   },
-  "按源端当前版本补传。跳过目标已有文件，原任务保持不变。": {
-    en: "Copies current source versions. Existing files are skipped. Original tasks stay unchanged.",
-    ja: "転送元の現行バージョンを使用し、転送先の既存ファイルはスキップします。元のタスクは変更しません。",
+  "按源端当前版本补传，跳过目标已有文件。保留原目标记录。": {
+    en: "Copies the current source versions and skips existing files. Original destination records are retained.",
+    ja: "転送元の現行バージョンを使用し、転送先の既存ファイルはスキップします。元の転送先の記録は保持されます。",
+  },
+  "按原目标的未传清单重新分配，可能重复补传。": {
+    en: "Using the original destination’s list again may copy some files twice.",
+    ja: "元の転送先の未転送一覧で再割り当てするため、一部のファイルが重複して転送される場合があります。",
   },
   调整目标: { en: "Edit destinations", ja: "転送先を編集" },
   预览分配: { en: "Preview allocation", ja: "割り当てを確認" },

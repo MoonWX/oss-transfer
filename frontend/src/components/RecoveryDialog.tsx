@@ -1,3 +1,4 @@
+import { displayStatus, type RecoverySummary } from "../lib/taskStatus";
 import { useRef, useState } from "react";
 import {
   AddRounded,
@@ -29,6 +30,7 @@ import SelectField from "./SelectField";
 import { OssFields, type Connection } from "./StorageFields";
 
 export type RecoveryTask = {
+  recoverySummary?: RecoverySummary;
   taskIndex: number;
   status: string;
   direction?: string;
@@ -47,6 +49,7 @@ export type RecoveryTask = {
 };
 
 export const canRedirect = (task: RecoveryTask) =>
+  !["RECOVERING", "RECOVERED"].includes(displayStatus(task)) &&
   ["PARTIAL_FAILED", "FAILED", "STOPPED"].includes(task.status) &&
   (task.direction === "OSS_TO_LOCAL" || task.direction === "OSS_TO_OSS") &&
   !task.syncState &&
@@ -652,7 +655,10 @@ export default function RecoveryDialog({
           </Alert>
         )}
         <Alert severity="warning">
-          {t("按源端当前版本补传。跳过目标已有文件，原任务保持不变。")}
+          {t("按源端当前版本补传，跳过目标已有文件。保留原目标记录。")}
+          {tasks.some((task) => task.recoverySummary) && (
+            <Box>{t("按原目标的未传清单重新分配，可能重复补传。")}</Box>
+          )}
           {!!review && (
             <Box>
               {t(

@@ -24,6 +24,18 @@ export function formatBytes(value: unknown) {
   return `${(n / 1024 ** index).toLocaleString(getLocale(), { maximumFractionDigits: index ? 1 : 0 })} ${["B", "KiB", "MiB", "GiB", "TiB", "PiB"][index]}`;
 }
 export const statusLabels: Record<string, string> = {
+  get RECOVERING() {
+    return t("补传中");
+  },
+  get RECOVERED() {
+    return t("已补传");
+  },
+  get RECOVERY_REVIEW() {
+    return t("待核对");
+  },
+  get RECOVERY_INCOMPLETE() {
+    return t("补传未完成");
+  },
   get PENDING() {
     return t("排队中");
   },
@@ -64,6 +76,10 @@ export function StatusChip({ status }: { status?: string }) {
     string,
     "default" | "info" | "success" | "warning" | "error"
   > = {
+    RECOVERING: "info",
+    RECOVERED: "success",
+    RECOVERY_INCOMPLETE: "warning",
+    RECOVERY_REVIEW: "warning",
     RUNNING: "info",
     STOPPING: "warning",
     RESUMING: "info",

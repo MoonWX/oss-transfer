@@ -680,7 +680,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	// subsequent RPC. Finalizing the recorded run needs no new Agent work.
 	// Continuous tasks still go through the transition to listening below.
 	if p.Sync == nil && p.ScanComplete && p.ReadyToFinish() {
-		_, err = t.repo.FinishIfReady(p.ID, p.Generation)
+		_, err = t.finishIfReady(p.ID, p.Generation)
 		return err
 	}
 	// A listening task does not poll storage or Agents. The ordinary lease
@@ -740,7 +740,14 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 		t.forgetStopObservation(p.ID)
 		return nil
 	}
-	defer t.sampleRates(ctx, p)
+	// A completed run has already frozen its final chart. A later RPC
+	// cannot contribute another live sample to that window.
+	ended := false
+	defer func(sample task.Parent) {
+		if !ended {
+			t.sampleRates(ctx, sample)
+		}
+	}(p)
 	t.takeNoRoom(p.ID)
 	defer t.takeNoRoom(p.ID)
 	snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
@@ -780,7 +787,6 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	defer func() { resultErr = errors.Join(memberErr, membershipErr, resultErr) }()
 	// A node that refused a child task for lack of room waits, which the
 	// step says unless the task has ended.
-	ended := false
 	defer func() {
 		if !ended {
 			memberErr = errors.Join(memberErr, t.noRoomProblems(p, t.takeNoRoom(p.ID)))
@@ -810,7 +816,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	if !available[p.ScannerNode().ID] && !p.Listening() {
 		// A completed persisted manifest and confirmed child outcomes are
 		// sufficient to finish; the scanner need not reconnect just to repeat them.
-		finished, err := t.repo.FinishIfReady(p.ID, p.Generation)
+		finished, err := t.finishIfReady(p.ID, p.Generation)
 		if err != nil {
 			return err
 		}
@@ -936,7 +942,7 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 			t.reallocateWoken(ctx, current, available)
 		}
 	}
-	finished, err := t.repo.FinishIfReady(p.ID, p.Generation)
+	finished, err := t.finishIfReady(p.ID, p.Generation)
 	if finished {
 		memberErr, ended = nil, true
 	}

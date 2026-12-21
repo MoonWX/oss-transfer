@@ -1,3 +1,4 @@
+import { displayStatus, type RecoverySummary } from "./taskStatus";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError, getToken } from "./api";
 
@@ -263,6 +264,7 @@ export function runningRetryAllowed(
 }
 
 export type RecoveryTaskSnapshot = {
+  recoverySummary?: RecoverySummary;
   status: string;
   generation?: number;
   failedObjectCount?: number;
@@ -273,7 +275,7 @@ export type RecoveryTaskSnapshot = {
 export function canRetrySnapshot(snapshot?: RecoveryTaskSnapshot) {
   return (
     !!snapshot &&
-    ["PARTIAL_FAILED", "FAILED", "STOPPED"].includes(snapshot.status) &&
+    ["PARTIAL_FAILED", "FAILED", "STOPPED"].includes(displayStatus(snapshot)) &&
     Number.isSafeInteger(snapshot.generation) &&
     Number(snapshot.generation) > 0
   );
@@ -360,7 +362,8 @@ export function useVisibleRecoveryTasks(
             "PENDING",
             "CREATED",
             "AWAITING_RECOVERY",
-          ].includes(value.status)
+            "RECOVERING",
+          ].includes(displayStatus(value))
         );
       });
       if (pending.length) void refresh(pending);

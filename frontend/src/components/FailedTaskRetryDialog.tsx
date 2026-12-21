@@ -1,3 +1,4 @@
+import { displayStatus } from "../lib/taskStatus";
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
@@ -84,7 +85,7 @@ export default function FailedTaskRetryDialog({
         if (!controller.signal.aborted)
           setTasks(
             items.filter((task) =>
-              ["FAILED", "PARTIAL_FAILED"].includes(task.status),
+              ["FAILED", "PARTIAL_FAILED"].includes(displayStatus(task)),
             ),
           );
       })

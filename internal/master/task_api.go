@@ -119,6 +119,9 @@ func installTaskRoutes(s *Server) error {
 	s.mux.HandleFunc("DELETE /api/master/callback-drafts/{id}", s.adminOnly(s.callbackDraftHTTP))
 	s.mux.HandleFunc("POST /api/hooks/{provider}/{id}/{token}", s.callbackHTTP)
 	s.mux.HandleFunc("POST /api/hooks/{provider}/{id}", s.callbackHTTP)
+	if err := s.tasks.repo.EnsureRecoveryIndex(); err != nil {
+		return err
+	}
 	if err := s.tasks.repo.EnsureListingIndex(); err != nil {
 		return err
 	}
@@ -181,7 +184,7 @@ func readTaskRows(w http.ResponseWriter, r *http.Request) ([]taskCreateRequest, 
 					return nil, false
 				}
 			}
-			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond estimatedRemainingSeconds averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory writeTimings stageCounts") {
+			for _, name := range strings.Fields("taskIndex status syncState listObjectCount listObjectSize putObjectCount putObjectSize failedObjectCount failedObjectSize skippedObjectCount skippedObjectSize createTime startTime endTime scanComplete currentSpeedBytesPerSecond estimatedRemainingSeconds averageSpeedBytesPerSecond averageSpeedIncludesInFlight transferredBytes inFlightBytes inFlightObjectCount inFlightObjectBytes failedChildCount liveProgress unreportedNodes progressPercent progressBasis requestRates parentTaskId shardId shardIndex attempt autoStart storageId participatingWorkerNodes taskBandwidthScopeId errorCode errorMessage duration activeDurationMillis activeStartedAt durationEstimated durationIncomplete sharedCheckSkipped recoverySummary recoveryOf childTaskId subtaskNumber ossTaskGroup creationStatus childCount partial generation observedAt executionNodes executionNodeName executionNodeAddress executionNodeLabel workerNodeLabel executionNodeIdentityOnly executionMembership scanActivity transferBasis transferHistory transferHistoryMinutes writeTimings stageCounts") {
 				delete(fields, name)
 			}
 			for _, name := range []string{"inventoryManifestId", "localFileEntries", "localPath", "nodeBindings", "listQpsLimit", "headQpsLimit", "putQpsLimit", "bandwidthBitsPerSecond"} {
@@ -1259,12 +1262,18 @@ func (s *Server) taskStatusHTTP(w http.ResponseWriter, r *http.Request) {
 	rows := []map[string]any{}
 	result := map[string]any{"success": true, "partial": partial, "pageComplete": true, "hasMore": truncated, "tasks": rows, "pendingTasks": 0, "runningTasks": 0, "listDoneTasks": 0, "completedTasks": 0, "failedTasks": 0, "partialFailedTasks": 0, "stoppedTasks": 0, "totalPutObjectCount": int64(0), "totalPutObjectSize": int64(0), "totalTransferredBytes": int64(0), "totalFailedObjectCount": int64(0)}
 	q := r.URL.Query()
+	summaries, err := s.tasks.repo.RecoverySummaries(parents)
+	if err != nil {
+		fail(w, 500, "Cannot read task history")
+		return
+	}
 	displays := s.nodeDisplaySnapshot()
 	for _, p := range parents {
 		if p.Deleted || p.Purged {
 			continue
 		}
-		if q.Get("status") != "" && taskStatusGroup(q.Get("status")) != taskStatusGroup(p.Status) {
+		summary, recovered := summaries[p.ID]
+		if filter := q.Get("status"); filter != "" && taskStatusGroup(filter) != taskStatusGroup(p.Status) && filter != summary.Status {
 			continue
 		}
 		if q.Get("sourceBucket") != "" && q.Get("sourceBucket") != p.Spec.Source.Bucket {
@@ -1286,6 +1295,9 @@ func (s *Server) taskStatusHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		row := s.taskView(p, displays)
+		if recovered {
+			row["recoverySummary"] = summary
+		}
 		rows = append(rows, row)
 		metric := map[string]string{"RUNNING": "runningTasks", "WAITING": "pendingTasks", "COMPLETED": "completedTasks", "FAILED": "failedTasks", "PARTIAL_FAILED": "partialFailedTasks", "STOPPED": "stoppedTasks"}[taskStatusGroup(p.Status)]
 		if metric != "" {
@@ -1328,6 +1340,12 @@ func (s *Server) taskDetailHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := s.taskView(p)
+	if summaries, err := s.tasks.repo.RecoverySummaries([]task.Parent{p}); err != nil {
+		fail(w, 500, "Cannot read task history")
+		return
+	} else if summary, ok := summaries[p.ID]; ok {
+		row["recoverySummary"] = summary
+	}
 	window := transferWindow
 	if raw := r.URL.Query().Get("historyMinutes"); raw != "" {
 		switch raw {
@@ -1339,7 +1357,14 @@ func (s *Server) taskDetailHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if points := s.tasks.transferHistoryFor(p, window); len(points) > 0 {
+	points := s.tasks.transferHistoryFor(p, window)
+	if p.Status == "COMPLETED" && len(points) < 2 && !r.URL.Query().Has("historyMinutes") {
+		if longer := s.tasks.transferHistoryFor(p, transferLongWindow); len(longer) > len(points) {
+			row["transferHistoryMinutes"] = int(transferLongWindow.Minutes())
+			points = longer
+		}
+	}
+	if len(points) > 0 {
 		row["transferHistory"] = points
 	}
 	s.addTaskAttention(r.Context(), row, p)

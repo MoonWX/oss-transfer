@@ -1,3 +1,4 @@
+import type { RecoverySummary } from "./taskStatus";
 import { api, getToken } from "./api";
 import { throwIfAborted } from "./abort";
 import { t } from "./i18n";
@@ -11,6 +12,7 @@ type Endpoint = {
 };
 
 export type TaskCatalogEntry = {
+  recoverySummary?: RecoverySummary;
   taskIndex: number;
   status: string;
   generation?: number;

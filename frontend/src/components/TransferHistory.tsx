@@ -27,8 +27,14 @@ const time = (at: number, withDate = false, seconds = true) =>
     ...(seconds ? { second: "2-digit" } : {}),
   });
 const ranges = [1, 5, 10, 30, 60, 360, 1440];
-const rangeLabel = (m: number) =>
-  m < 60 ? t("最近 {n} 分钟", { n: m }) : t("最近 {n} 小时", { n: m / 60 });
+const rangeLabel = (m: number, ended: boolean) =>
+  ended
+    ? m < 60
+      ? t("结束前 {n} 分钟", { n: m })
+      : t("结束前 {n} 小时", { n: m / 60 })
+    : m < 60
+      ? t("最近 {n} 分钟", { n: m })
+      : t("最近 {n} 小时", { n: m / 60 });
 const menuStyle = {
   fontSize: 12.5,
   color: "primary.main",
@@ -50,15 +56,103 @@ type HistoryProps = {
   generation?: number;
   refreshMs: number;
   active: boolean;
+  initialMinutes?: number;
+  result?: { written: number; skipped: number };
 };
+
+// Very short jobs and older tasks may have no usable rate samples. Display
+// their durable outcome instead of inventing a time series from an average.
+function CompletedResult({
+  written,
+  skipped,
+}: NonNullable<HistoryProps["result"]>) {
+  useI18n();
+  const total = written + skipped;
+  if (!(total > 0))
+    return (
+      <Box sx={{ mb: 3, typography: "body2", color: "text.secondary" }}>
+        {t("没有可迁移的对象")}
+      </Box>
+    );
+  const label = t("已迁移 {transferred} 个对象 · 已跳过 {skipped} 个对象", {
+    transferred: formatNumber(written),
+    skipped: formatNumber(skipped),
+  });
+  return (
+    <Box
+      data-testid="transfer-result"
+      role="img"
+      aria-label={label}
+      sx={{ mb: 3 }}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          height: 10,
+          borderRadius: 5,
+          overflow: "hidden",
+          mb: 1,
+          gap: written && skipped ? "2px" : 0,
+        }}
+      >
+        {written > 0 && (
+          <Box sx={{ flex: written, minWidth: 2, bgcolor: "primary.main" }} />
+        )}
+        {skipped > 0 && (
+          <Box sx={{ flex: skipped, minWidth: 2, bgcolor: "text.disabled" }} />
+        )}
+      </Box>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 2,
+          flexWrap: "wrap",
+          typography: "caption",
+          color: "text.secondary",
+        }}
+      >
+        {[
+          [t("已迁移"), written, "primary.main"],
+          [t("已跳过"), skipped, "text.disabled"],
+        ].map(
+          ([name, n, color]) =>
+            Number(n) > 0 && (
+              <Box
+                key={name}
+                sx={{ display: "flex", alignItems: "center", gap: 0.65 }}
+              >
+                <Box
+                  sx={{
+                    height: 8,
+                    width: 8,
+                    bgcolor: color,
+                    borderRadius: "50%",
+                  }}
+                />
+                {name}{" "}
+                {formatNumber((100 * Number(n)) / total, {
+                  maximumFractionDigits: 1,
+                })}
+                %
+              </Box>
+            ),
+        )}
+      </Box>
+    </Box>
+  );
+}
 export default function TransferHistory({ points, ...props }: HistoryProps) {
   if (
     !points ||
     points.length < 2 ||
-    points[0].at >= points[points.length - 1].at
+    points[0].at >= points[points.length - 1].at ||
+    // Only the initial count and the commit can land inside a single
+    // sampling interval. Two identical clock labels obscure the result.
+    (props.result && points.length === 2 && points[1].at - points[0].at < 1000)
   )
-    return null;
-  return <Trends points={points} {...props} />;
+    return props.result ? <CompletedResult {...props.result} /> : null;
+  return <Trends key={props.initialMinutes ?? 10} points={points} {...props} />;
 }
 
 function Trends({
@@ -66,12 +160,22 @@ function Trends({
   taskId,
   generation,
   active: running,
+  initialMinutes = 10,
   refreshMs,
 }: HistoryProps & { points: TransferPoint[] }) {
   useI18n();
   const [selected, setSelected] = useState<Metric>("speed");
   const [at, setAt] = useState<number>();
-  const [range, setRange] = useState(10);
+  const [selectedRange, setRange] = useState(initialMinutes);
+  const minuteOnly = initialMinutes > 10;
+  const canShowRange = (m: number) =>
+    (!minuteOnly || m > 10) &&
+    (running ||
+      (!minuteOnly && m > 10) ||
+      raw[raw.length - 2].at >= raw[raw.length - 1].at - m * 60000);
+  // A zoom selected while running may no longer contain two observations
+  // when the final count arrives after a gap.
+  const range = canShowRange(selectedRange) ? selectedRange : initialMinutes;
   const [average, setAverage] = useState(5);
   // The usual detail request already carries ten minutes. Fetch aggregates
   // only for a longer range, at most once a minute, never for a list row.
@@ -82,7 +186,9 @@ function Trends({
       transferHistory?: TransferPoint[];
     };
   }>(
-    range > 10 ? `/api/master/tasks/${taskId}?historyMinutes=${range}` : null,
+    range > 10 && !minuteOnly
+      ? `/api/master/tasks/${taskId}?historyMinutes=${range}`
+      : null,
     running && refreshMs ? Math.max(refreshMs, 60_000) : 0,
   );
   // Reconcile a completed run immediately instead of leaving the last
@@ -100,27 +206,42 @@ function Trends({
     (generation == null || generation === series.generation)
       ? series.transferHistory
       : undefined;
-  const minutes = !!archived?.length;
-  const source = minutes ? archived! : raw;
+  // A short run may fit in one minute bucket. Keep the finer history
+  // visible when a longer window has no usable series.
+  const usable =
+    archived &&
+    archived.length >= 2 &&
+    archived[0].at < archived[archived.length - 1].at;
+  const minutes = minuteOnly || !!usable;
+  const source = usable ? archived : raw;
   const fill = useId();
   const options = [
     ["speed", t("传输速度")],
     ["objects", t("已迁移对象")],
     ["requests", t("请求速率")],
   ] as const;
-  const available = options.filter(([key]) =>
-    source.some((p) => reading(p, key) != null),
-  );
+  const cutoff = source[source.length - 1].at - range * 60_000;
+  const available = options.filter(([key]) => {
+    // A completion point only records the object count. Do not default
+    // to an isolated speed sample when we have a real count progression.
+    const first = source.findIndex(
+      (p) => p.at >= cutoff && reading(p, key) != null,
+    );
+    return (
+      first >= 0 &&
+      (running || source.some((p, i) => i > first && reading(p, key) != null))
+    );
+  });
   const metric =
     available.find(([key]) => key === selected)?.[0] ??
     available[0]?.[0] ??
     "speed";
   const points = useMemo(() => {
-    if (minutes) return source;
-    const data = average === 30 ? smoothTransfer(source, metric) : source;
-    const cutoff = data[data.length - 1].at - range * 60_000;
+    if (minutes && !minuteOnly) return source;
+    const data =
+      !minutes && average === 30 ? smoothTransfer(source, metric) : source;
     return data.filter((v) => v.at >= cutoff);
-  }, [source, average, metric, range, minutes]);
+  }, [source, average, metric, cutoff, minutes, minuteOnly]);
   const { top, divisions, order, unit, coordinates, segments } = useMemo(
     () => plotTransfer(points, metric, minutes),
     [points, metric, minutes],
@@ -212,7 +333,7 @@ function Trends({
           gap: 0.5,
         }}
       >
-        {metric === "objects" ? null : range > 10 ? (
+        {metric === "objects" ? null : minutes ? (
           <Box
             component="span"
             sx={{ color: "text.secondary", fontSize: 12.5, pl: 0.5 }}
@@ -251,9 +372,9 @@ function Trends({
             setRange(Number(e.target.value));
           }}
         >
-          {ranges.map((m) => (
+          {ranges.filter(canShowRange).map((m) => (
             <MenuItem key={m} value={m}>
-              {rangeLabel(m)}
+              {rangeLabel(m, !running)}
             </MenuItem>
           ))}
         </Select>
@@ -269,7 +390,6 @@ function Trends({
       <Box
         aria-busy={range > 10 && !minutes && extended.loading}
         sx={{
-          visibility: range > 10 && !minutes ? "hidden" : "visible",
           display: "grid",
           gridTemplateColumns: "max-content minmax(0,1fr)",
           columnGap: 1.25,

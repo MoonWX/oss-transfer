@@ -257,12 +257,14 @@ func TestRecoveryTransferLocalAndBucketEndToEnd(t *testing.T) {
 	if replay := recoveryCall(t, f, "create", r, 200)["taskIds"]; !reflect.DeepEqual(got, replay) {
 		t.Fatal("duplicated tasks", got, replay)
 	}
+	checkRecoveryView(t, f, p.ID, "RECOVERING", 0, 0)
 	for _, id := range got {
 		child := run(int64(id.(float64)))
 		if child.Status != "COMPLETED" || child.Spec.RecoveryOf != p.ID || child.Spec.ConflictPolicy != execution.ConflictSkip || !inventory.ValidID(child.Spec.InventoryID) {
 			t.Fatal("recovery failed", child.Status, child.Error, child.Counters)
 		}
 	}
+	checkRecoveryView(t, f, p.ID, "RECOVERY_REVIEW", 2, 1)
 	for filename, want := range map[string]string{filepath.Join(root, "photos", "000"): "object-0", filepath.Join(dest, "photos", "001"): "object-1", filepath.Join(dest, "photos", "002"): "keep"} {
 		data, err := os.ReadFile(filename)
 		if err != nil || string(data) != want {
@@ -363,6 +365,14 @@ func TestRecoveryBatchIsAtomicAndReplayable(t *testing.T) {
 		if _, err := repo.Assign(p.ID, p.Generation, 1, []transferstore.Object{{Key: "b"}}); !errors.Is(err, inventory.ErrConflict) {
 			t.Fatal("accepted unrelated key", err)
 		}
+		checkRecoveryView(t, g.f, p.Spec.RecoveryOf, "RECOVERING", 0, 0)
+		part := *g
+		part.parent = p
+		part.failures.set()
+		part.assign([]string{[]string{"a", "d"}[i]})
+		part.run(1)
+		part.finish("COMPLETED")
+		checkRecoveryView(t, g.f, p.Spec.RecoveryOf, "RECOVERED", 1, 0)
 	}
 }
 
@@ -383,5 +393,29 @@ func TestRecoveryChecksLocalNamesAndNestedRoots(t *testing.T) {
 	}
 	if !errors.Is(a.checkLocalPaths(), errRecoveryCollision) {
 		t.Fatal("file and parent directory conflict missed")
+	}
+}
+
+func checkRecoveryView(t *testing.T, f *agentHTTPFixture, id int64, want string, written, skipped int64) {
+	t.Helper()
+	for _, url := range []string{"/api/master/status", fmt.Sprintf("/api/master/tasks/%d", id)} {
+		code, res := inventoryCall(t, f, "GET", url, "", f.admin, nil)
+		if code != 200 {
+			t.Fatal(code, res)
+		}
+		row, _ := res["data"].(map[string]any)
+		if rows, ok := res["tasks"].([]any); ok {
+			for _, item := range rows {
+				current := item.(map[string]any)
+				if current["taskIndex"] == float64(id) {
+					row = current
+					break
+				}
+			}
+		}
+		status, _ := row["recoverySummary"].(map[string]any)
+		if row["status"] != "PARTIAL_FAILED" || status["status"] != want || status["written"] != float64(written) || status["skipped"] != float64(skipped) {
+			t.Fatalf("%s: expected original counters and %s, got %v (%v)", url, want, status, row["status"])
+		}
 	}
 }

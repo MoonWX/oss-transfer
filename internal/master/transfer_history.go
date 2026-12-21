@@ -220,12 +220,28 @@ func (t *taskRuntime) transferHistory(p task.Parent) []transferPoint {
 	return t.transferHistoryFor(p, transferWindow)
 }
 func (t *taskRuntime) transferHistoryFor(p task.Parent, window time.Duration) []transferPoint {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	s := t.history[p.ID]
-	if s == nil || s.generation != p.Generation || p.Deleted || p.Purged {
+	if p.Deleted || p.Purged {
 		return nil
 	}
+	t.mu.Lock()
+	var points []transferPoint
+	var restored bool
+	if s := t.history[p.ID]; s != nil && s.generation == p.Generation {
+		points = s.window(p, window)
+		restored = s.resume
+	}
+	t.mu.Unlock()
+	// A restart can load the previous periodic checkpoint even though the
+	// final snapshot has already committed. Prefer the snapshot in that case.
+	if p.Status == "COMPLETED" && (restored || len(points) < 2) {
+		if saved := t.savedChart(p, window); len(saved) >= 2 || len(saved) > len(points) {
+			return saved
+		}
+	}
+	return points
+}
+
+func (s *transferSeries) window(p task.Parent, window time.Duration) []transferPoint {
 	// JSON encoding must never see slots being overwritten by the sampler.
 	// Completion can overtake the next rate sample. Use the durable result
 	// at the actual finish time without manufacturing a final rate or

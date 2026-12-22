@@ -780,9 +780,23 @@ func main(){
                     shutil.rmtree(binaries)
                 else:
                     (binaries/('oss-transfer-'+role+('.exe' if self.system=='Windows' else ''))).unlink()
-            self.install('master')
+            release = self.release
+            if remove_metadata and self.system != 'Windows':
+                # A single public script and the platform archive suffice.
+                # Keep the official manifest, including both omitted hashes.
+                release = self.root/'one installer'
+                release.mkdir()
+                for name in ('install.sh','manifest.tsv',f'oss-transfer-{self.os_name}-{self.arch}.tar.gz'):
+                    shutil.copyfile(self.release/name,release/name)
+            self.install('master',release=release)
             self.login()
-            self.install('agent')
+            self.install('agent',release=release)
+            if release != self.release:
+                for name in ('install.sh','native-install.sh','Install.ps1'):
+                    cached = self.root/'master/data/packages'/name
+                    require(cached.read_bytes()==(self.release/name).read_bytes(),'Incorrect cached installer: '+name)
+                require(len(list(release.iterdir()))==3,'Installer modified the offline folder')
+                self.record('single_offline_installer_rebuilds_verified_agent_assets')
             require(config.read_bytes()==config_bytes and agent_config.read_bytes()==agent_bytes,
                     'Reinstallation changed retained configuration')
             require(all(path.exists() and hashlib.sha256(path.read_bytes()).hexdigest()==digest

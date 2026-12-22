@@ -265,10 +265,20 @@ test("native Agent commands precede Docker and switching tabs preserves join cre
   await expect(
     dialog.getByRole("button", { name: /公网（自动选择）|从 Master 下载/ }),
   ).toHaveCount(0);
-  // Hosts without systemd or Docker: the management script or the program.
+  // The same installer also supervises a manually extracted Agent.
   await dialog.getByRole("tab", { name: "手动运行", exact: true }).click();
+  const launchMethod = dialog.getByRole("group", {
+    name: "手动运行",
+    exact: true,
+  });
+  await expect(
+    launchMethod.getByRole("button", { name: "install.sh", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    dialog.getByText(/Agent 在后台运行，异常退出后自动重启/),
+  ).toBeVisible();
   await expect(dialog.getByLabel("手动运行 指令", { exact: true })).toHaveValue(
-    `./oss-transfer-run.sh agent start --join-url '${joinUrl}'`,
+    `bash install.sh run agent start --join-url '${joinUrl}'`,
   );
   await dialog
     .getByRole("button", { name: "直接运行程序", exact: true })
@@ -287,7 +297,7 @@ test("native Agent commands precede Docker and switching tabs preserves join cre
   expect(state.writes).toHaveLength(0);
 });
 
-const manualScript = `./oss-transfer-run.sh agent start --join-url '${joinUrl}'`;
+const manualScript = `bash install.sh run agent start --join-url '${joinUrl}'`;
 for (const [method, commands, tabs, value] of [
   [
     "Linux / macOS / FreeBSD",

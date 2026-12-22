@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/MoonWX/oss-transfer/internal/softwareupdate"
 )
 
 func TestAPILanguageNegotiation(t *testing.T) {
@@ -179,6 +181,16 @@ func TestAPILocalizationKeepsUnknownErrorsAndUserValues(t *testing.T) {
 		w, _ := localizedAPI(httptest.NewRecorder(), r)
 		if got := localize(w, "存储连接已保存"); got != "存储连接已保存" {
 			t.Fatal(fmt.Sprintf("legacy response changed: %q", got))
+		}
+	}
+}
+
+func TestManualUpdateGuidanceAcrossAgentVersions(t *testing.T) {
+	const oldAgentMessage = "This node was started with oss-transfer-run.sh, which online updates do not manage; to update it, stop it with the script, replace the programs with those of the new release, and start it again with the same data directory"
+	for locale, want := range map[string]string{"zh-CN": "原数据目录", "en-US": "same data directory", "ja-JP": "同じデータディレクトリ"} {
+		got := localizeMessage(locale, softwareupdate.ManualUpdateMessage)
+		if strings.Contains(got, "oss-transfer-run.sh") || !strings.Contains(got, want) || localizeMessage(locale, oldAgentMessage) != got {
+			t.Errorf("%s: manual update guidance differs across Agent versions or loses the data directory warning: %q", locale, got)
 		}
 	}
 }

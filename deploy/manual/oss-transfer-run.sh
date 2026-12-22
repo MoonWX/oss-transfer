@@ -92,7 +92,17 @@ transfer_prune_state() {
 }
 # END embedded data cleanup
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
+manual_command=$0
+# BEGIN manual commands
+usage() {
+  cat <<EOF
+Usage: bash $manual_command master start [--listen HOST:PORT] [--data DIR]
+       bash $manual_command agent start [--join-url URL] [--data DIR]
+       bash $manual_command master|agent stop|restart|status|logs [--data DIR]
+       bash $manual_command master|agent uninstall [--data DIR] [--keep-data] [--dry-run] [--yes]
+EOF
+  exit "${1:-2}"
+}
 [[ "${1:-}" != --help && "${1:-}" != -h ]] || usage 0
 if [[ "${1:-}" == --uninstall && "${2:-}" == --role && $# -ge 3 ]]; then
   selected=$3; shift 3; set -- "$selected" uninstall "$@"
@@ -341,8 +351,8 @@ start() {
       echo "$password"
       echo "首次登录后需要修改密码。 / Change the password at the first sign-in."
     else
-      echo "本次启动没有生成新的初始密码。如果尚未修改首次启动时显示的初始密码（$log 中 “Initial password” 一行），它仍然有效。忘记密码时，先运行 $0 master stop，再运行 $binary --data-dir $data --reset-admin-password"
-      echo "This start created no new initial password. The initial password shown at the first start (the \"Initial password\" line in $log) stays valid until it is changed. If you forgot the password, run $0 master stop, then $binary --data-dir $data --reset-admin-password"
+      echo "本次启动没有生成新的初始密码。如果尚未修改首次启动时显示的初始密码（$log 中 “Initial password” 一行），它仍然有效。忘记密码时，先运行 bash $manual_command master stop，再运行 $binary --data-dir $data --reset-admin-password"
+      echo "This start created no new initial password. The initial password shown at the first start (the \"Initial password\" line in $log) stays valid until it is changed. If you forgot the password, run bash $manual_command master stop, then $binary --data-dir $data --reset-admin-password"
     fi
   fi
   host=${listen%:*} port=${listen##*:}

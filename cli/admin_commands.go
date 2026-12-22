@@ -172,7 +172,7 @@ func runNodeAdmin(client *ApiClient, action string, args []string) (map[string]i
 			}
 			result, err := client.Delete("/nodes/" + url.PathEscape(original))
 			if err == nil {
-				setCLISummary(result, strings.TrimSuffix(client.locale.format("已移除执行节点 %s。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点数据仍保留。按部署方式预览卸载范围。\n  install.sh --uninstall --role agent --dry-run\n  Install.ps1 -Uninstall -Role agent -DryRun\n  oss-transfer-run.sh agent uninstall --dry-run\n", original), "\n"))
+				setCLISummary(result, strings.TrimSuffix(client.locale.format("已移除执行节点 %s。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点数据仍保留。按部署方式预览卸载范围。\n  bash install.sh --uninstall --role agent --dry-run\n  .\\Install.ps1 -Uninstall -Role agent -DryRun\n  bash install.sh run agent uninstall --dry-run\n", original), "\n"))
 			}
 			return result, err
 		}

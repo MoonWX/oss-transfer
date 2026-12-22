@@ -592,10 +592,8 @@ func TestAgentRemoveConfirmsWithoutChangingJSON(t *testing.T) {
 	}
 }
 
-// A removed Agent in a container keeps running idle, Install.ps1 has no
-// uninstall option and oss-transfer-run.sh has no --uninstall. The removal
-// confirmation says what happens for each deployment instead of telling
-// every host to run the installer with --uninstall.
+// Node removal keeps local data. Each deployment mode needs a runnable
+// command to preview the files that a subsequent uninstall would remove.
 func TestNodeRemoveExplainsEachDeployment(t *testing.T) {
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		adminTestJSON(t, w, map[string]interface{}{"success": true, "data": map[string]interface{}{"nodes": []interface{}{}}})
@@ -604,9 +602,9 @@ func TestNodeRemoveExplainsEachDeployment(t *testing.T) {
 		lang  string
 		wants []string
 	}{
-		{"zh", []string{"已移除执行节点 agent2。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点数据仍保留。", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
-		{"en", []string{"Removed node agent2. A containerized Agent stays idle. Other Agents exit and do not restart. Node data is retained.", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
-		{"ja", []string{"ノード agent2 を削除しました。コンテナの Agent は待機し、他の Agent は終了して再起動しません。ノードのデータは残ります。", "install.sh --uninstall --role agent --dry-run", "Install.ps1 -Uninstall -Role agent -DryRun", "oss-transfer-run.sh agent uninstall --dry-run"}},
+		{"zh", []string{"已移除执行节点 agent2。容器内的 Agent 保持空闲，其他 Agent 退出且不再重启。节点数据仍保留。", "bash install.sh --uninstall --role agent --dry-run", ".\\Install.ps1 -Uninstall -Role agent -DryRun", "bash install.sh run agent uninstall --dry-run"}},
+		{"en", []string{"Removed node agent2. A containerized Agent stays idle. Other Agents exit and do not restart. Node data is retained.", "bash install.sh --uninstall --role agent --dry-run", ".\\Install.ps1 -Uninstall -Role agent -DryRun", "bash install.sh run agent uninstall --dry-run"}},
+		{"ja", []string{"ノード agent2 を削除しました。コンテナの Agent は待機し、他の Agent は終了して再起動しません。ノードのデータは残ります。", "bash install.sh --uninstall --role agent --dry-run", ".\\Install.ps1 -Uninstall -Role agent -DryRun", "bash install.sh run agent uninstall --dry-run"}},
 	} {
 		code, out, errout := runMockCLI(t, []string{"--lang", test.lang, "node", "remove", "agent2", "--yes"}, handler)
 		if code != 0 {

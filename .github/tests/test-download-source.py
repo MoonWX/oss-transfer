@@ -298,15 +298,16 @@ shutil.copyfile(source,args[args.index('-o')+1])
     def test_missing_manifest_and_archive_lists_required_files(self):
         source = self.root / "empty"
         source.mkdir()
-        for language, phrase in (("en", "Copy the complete release"), ("zh", "下载完整发布文件")):
+        for language, phrase in (("en", "Put install.sh"), ("zh", "请将同一版本的 install.sh")):
             result = subprocess.run(
                 ["bash", "-c", 'source "$1"; shift; transfer_local_prepare "$@"', "test", str(HELPER),
                  str(source), "linux", "amd64", str(self.package)],
                 env=dict(self.env, OSS_TRANSFER_INSTALL_LANG=language), capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(phrase, result.stderr)
-            for name in ("manifest.tsv", ARCHIVE, "native-install.sh"):
+            for name in ("manifest.tsv", ARCHIVE, "install.sh"):
                 self.assertIn(name, result.stderr)
+            self.assertNotIn("native-install.sh", result.stderr)
 
     def test_install_script_embeds_the_current_native_installer(self):
         source = (ROOT / "install.sh").read_text()
@@ -319,6 +320,13 @@ shutil.copyfile(source,args[args.index('-o')+1])
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (ROOT / "deploy/native/install.sh").read_bytes())
+
+    def test_embedded_windows_agent_installer_preserves_bom_and_contents(self):
+        block = (ROOT / 'install.sh').read_text().split('# BEGIN embedded offline assets\n', 1)[1].split(
+            '# END embedded offline assets\n', 1)[0]
+        result = subprocess.run(['bash', '-s'], input=(block + '\ntransfer_embedded_windows_installer\n').encode(),
+                                capture_output=True, check=True)
+        self.assertEqual(result.stdout, (ROOT / 'deploy/native/Install.ps1').read_bytes())
 
     def offline_installer(self, bundle, *arguments, cwd=None):
         self.public_installer_shims()
@@ -338,22 +346,87 @@ shutil.copyfile(source,args[args.index('-o')+1])
             path.write_text('#!/bin/sh\n' + body + '\n')
             path.chmod(0o755)
 
-    def test_copied_archive_and_installers_install_offline_without_manifest(self):
+    def test_one_script_and_archive_ignore_unsigned_neighboring_installers(self):
         bundle = self.root / 'bundle'
+        bundle.mkdir()
+        source = (ROOT / 'install.sh').read_text()
+        native = (ROOT / 'deploy/native/install.sh').read_text()
+        self.assertEqual(source.count(native), 1)
+        # Exercise the real wrapper, stopping at the service boundary.
+        probe = """#!/bin/bash
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --package-dir ]]; then
+    cd "$2" || exit 1
+    cmp -s "$0" native-install.sh || exit 2
+    cmp -s "$EXPECTED" Install.ps1 || exit 3
+    test -f install.sh && test -s manifest.tsv || exit 4
+    echo EMBEDDED_LOCAL
+    exit 99
+  fi
+  shift
+done
+exit 5
+"""
+        (bundle / 'install.sh').write_text(source.replace(native, probe))
+        shutil.copyfile(self.archive, bundle / ARCHIVE)
+        self.env['EXPECTED'] = str(ROOT / 'deploy/native/Install.ps1')
+        for extra in (False, True):
+            if extra:
+                (bundle / 'native-install.sh').write_text('#!/bin/bash\necho WRONG_INSTALLER\nexit 98\n')
+                (bundle / 'Install.ps1').write_text('unverified installer')
+            before = {f.name: f.read_bytes() for f in bundle.iterdir()}
+            result = self.offline_installer(bundle)
+            self.assertEqual(result.returncode, 99, result.stderr)
+            self.assertIn('Using local release files (offline): ' + str(bundle.resolve()), result.stdout)
+            self.assertIn('EMBEDDED_LOCAL', result.stdout)
+            self.assertNotIn('WRONG_INSTALLER', result.stdout)
+            self.assertNotIn('Download source', result.stdout)
+            self.assertFalse(self.log.exists(), 'offline installation made a network request')
+            self.assertEqual(before, {f.name: f.read_bytes() for f in bundle.iterdir()})
+
+    def test_manifest_symlinks_do_not_fall_back_to_archive_only_checks(self):
+        bundle = self.root / 'files'
         bundle.mkdir()
         shutil.copyfile(ROOT / 'install.sh', bundle / 'install.sh')
         shutil.copyfile(self.archive, bundle / ARCHIVE)
-        (bundle / 'native-install.sh').write_text('#!/bin/bash\nprintf "LOCAL_NATIVE\\n"\nprintf "%s\\n" "$@"\nexit 99\n')
+        target = self.root / 'outside.tsv'
+        (bundle / 'manifest.tsv').symlink_to(target)
+        for present in (False, True):
+            if present:
+                target.write_text('not a manifest')
+            result = self.offline_installer(bundle)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('regular file for manifest.tsv', result.stderr)
+            self.assertNotIn('No manifest.tsv found', result.stdout)
+            self.assertFalse(self.log.exists())
+
+    def test_local_manifest_requires_matching_embedded_or_supplied_native_installer(self):
+        bundle = self.root / 'files'
+        bundle.mkdir()
+        shutil.copyfile(ROOT / 'install.sh', bundle / 'install.sh')
+        original = (ROOT / 'deploy/native/install.sh').read_bytes()
+        native = bundle / 'native-install.sh'
+        def manifest(blob):
+            rows = ['format\toss-transfer-go-v1', 'version\t' + TAG[1:], 'commit\t' + COMMIT,
+                    f'asset\tnative-install.sh\t{hashlib.sha256(blob).hexdigest()}\t{len(blob)}']
+            (bundle / 'manifest.tsv').write_text('\n'.join(rows) + '\n')
+        manifest(original + b'# stale')
         result = self.offline_installer(bundle)
-        self.assertEqual(result.returncode, 99, result.stderr)
-        self.assertIn('Using local release files (offline): ' + str(bundle.resolve()), result.stdout)
-        self.assertIn('No manifest.tsv found', result.stdout)
-        self.assertIn('LOCAL_NATIVE\n', result.stdout)
-        self.assertIn('--package-dir\n', result.stdout)
-        self.assertNotIn('--release-url', result.stdout)
-        self.assertNotIn('Download source', result.stdout)
-        self.assertFalse(self.log.exists(), 'offline installation made a network request')
-        self.assertEqual({p.name for p in bundle.iterdir()}, {'install.sh', ARCHIVE, 'native-install.sh'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum mismatch', result.stderr)
+        manifest(original)
+        native.write_text('#!/bin/bash\necho WRONG_INSTALLER\n')
+        result = self.offline_installer(bundle)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum mismatch', result.stderr)
+        self.assertNotIn('WRONG_INSTALLER', result.stdout)
+        native.unlink()
+        native.symlink_to(self.root / 'missing')
+        result = self.offline_installer(bundle)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing release file', result.stderr)
+        self.assertFalse(self.log.exists())
+        self.assertFalse((self.root / 'service').exists())
 
     def test_offline_bundle_in_current_directory_rejects_other_version(self):
         bundle = self.root / 'bundle'

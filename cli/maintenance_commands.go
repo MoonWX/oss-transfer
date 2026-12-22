@@ -595,7 +595,7 @@ func softwareReasonText(out io.Writer, reason string) string {
 		"OFFLINE":                "节点离线，重新连接后可更新",
 		"LEGACY":                 "需先用安装脚本升级一次，之后可在线更新",
 		"CONTAINER":              "容器部署：请拉取新镜像并重建容器来更新",
-		"MANUAL":                 "手动运行（oss-transfer-run.sh）：请先停止，替换程序后再启动",
+		"MANUAL":                 "手动运行的节点不支持在线升级。请停止节点，替换程序后沿用原数据目录启动。",
 		"UNMANAGED":              "此安装方式不支持在线更新，请使用安装脚本升级",
 		"PERMISSION":             "服务权限不足，无法在线更新，请使用安装脚本升级",
 		"MISSING_DEPENDENCY":     "缺少在线更新所需的系统组件，请使用安装脚本升级",

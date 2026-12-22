@@ -231,8 +231,8 @@ transfer_github_prepare() (
 
 # Offline variant: build manifest.tsv for this host's platform archive copied
 # from a GitHub Release, without any network access. The archive's internal
-# SHA256SUMS and VERSION are still verified. Installers beside the archive, or
-# the NAME PATH fallbacks after DESTINATION, are recorded as release assets.
+# SHA256SUMS and VERSION are still verified. Prefer installer contents from
+# the invoking script over unverified files next to the archive.
 transfer_local_prepare() (
   set -o pipefail
   local source=$1 platform=$2 arch=$3 destination=$4 name installer candidate index
@@ -241,8 +241,8 @@ transfer_local_prepare() (
   [[ -d "$destination" && ! -L "$destination" ]] || { transfer_source_error 'Package directory must be a regular directory'; return 1; }
   if [[ ! -f "$source/$name" || -L "$source/$name" ]]; then
     transfer_source_error "$(transfer_source_text \
-      "$source has neither manifest.tsv nor $name. Copy the complete release (manifest.tsv, $name, install.sh, native-install.sh) from the GitHub Release or https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/ into one directory." \
-      "$source 中既没有 manifest.tsv，也没有本机所需的 ${name}。请从 GitHub Release 或 https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/ 下载完整发布文件（manifest.tsv、${name}、install.sh、native-install.sh）放入同一目录。")"
+      "Missing $name in $source. Put install.sh and $name from the same release together. Add manifest.tsv to verify the archive." \
+      "$source 中缺少 ${name}。请将同一版本的 install.sh 和 ${name} 放在一起。可同时放入 manifest.tsv 校验压缩包。")"
     return 1
   fi
   transfer_download_work=$(mktemp -d "$destination/.local-package.XXXXXX") || return 1
@@ -252,12 +252,13 @@ transfer_local_prepare() (
     "$(transfer_source_sha256 "$transfer_download_work/$name")" "$(wc -c < "$transfer_download_work/$name" | tr -d '[:space:]')" '' || return 1
   for installer in native-install.sh install.sh Install.ps1; do
     candidate=
-    if [[ -f "$source/$installer" && ! -L "$source/$installer" ]]; then candidate=$source/$installer
-    else
-      for ((index = 0; index + 1 < ${#fallbacks[@]}; index += 2)); do
-        if [[ "${fallbacks[index]}" == "$installer" && -f "${fallbacks[index+1]}" ]]; then candidate=${fallbacks[index+1]}; break; fi
-      done
-    fi
+    for ((index = 0; index + 1 < ${#fallbacks[@]}; index += 2)); do
+      if [[ "${fallbacks[index]}" == "$installer" && -f "${fallbacks[index+1]}" && ! -L "${fallbacks[index+1]}" ]]; then
+        candidate=${fallbacks[index+1]}
+        break
+      fi
+    done
+    if [[ -z "$candidate" && -f "$source/$installer" && ! -L "$source/$installer" ]]; then candidate=$source/$installer; fi
     [[ -n "$candidate" ]] || continue
     cp "$candidate" "$transfer_download_work/$installer" || return 1
     transfer_asset_row "$transfer_download_work/$installer" "$installer" >> "$transfer_download_work/manifest.tsv" || return 1

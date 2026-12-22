@@ -26,7 +26,7 @@ const text = {
   generate: { "zh-CN": "生成加入指令", "en-US": "Generate join commands" },
   copy: { "zh-CN": "复制指令", "en-US": "Copy command" },
   manual: { "zh-CN": "手动运行", "en-US": "Run manually" },
-  script: { "zh-CN": "管理脚本", "en-US": "Management script" },
+  script: { "zh-CN": "install.sh", "en-US": "install.sh" },
   testConnection: { "zh-CN": "测试连接", "en-US": "Test connection" },
   checkBucket: { "zh-CN": "检查指定存储桶", "en-US": "Check a bucket" },
   check: { "zh-CN": "检查", "en-US": "Check" },
@@ -54,7 +54,19 @@ async function open(page: Page, locale: Locale) {
 /** Outlines targets in red with numbered badges, as the README images do. */
 async function annotate(page: Page, targets: Locator[]) {
   const boxes = [];
-  for (const target of targets) boxes.push(await target.boundingBox());
+  for (const target of targets) {
+    const box = await target.boundingBox();
+    // A floating label extends above its input's border.
+    const label = target.locator("label").first();
+    if (box && (await label.count())) {
+      const bounds = await label.boundingBox();
+      if (bounds && bounds.y < box.y) {
+        box.height += box.y - bounds.y;
+        box.y = bounds.y;
+      }
+    }
+    boxes.push(box);
+  }
   await page.evaluate((boxes) => {
     document.querySelectorAll("[data-doc-mark]").forEach((e) => e.remove());
     boxes.forEach((box, index) => {
@@ -75,11 +87,24 @@ async function annotate(page: Page, targets: Locator[]) {
         zIndex: "2147483646",
         pointerEvents: "none",
       });
+      // Keep the badge clear of a field directly above the button.
+      const above = boxes[index - 1];
+      const gap = above ? box.y - above.y - above.height : Infinity;
+      const side =
+        above &&
+        box.x >= above.x &&
+        box.x < above.x + above.width &&
+        gap >= 0 &&
+        gap < 2 * pad + 15 &&
+        box.x + box.width + pad + 15 < innerWidth;
+      const badgeX = side ? box.x + box.width + pad : box.x - pad;
+      const badgeY =
+        side || box.height >= 60 ? box.y + box.height / 2 : box.y - pad;
       badge.textContent = String(index + 1);
       Object.assign(badge.style, {
         position: "fixed",
-        left: `${Math.max(4, box.x - pad - 15)}px`,
-        top: `${Math.max(4, box.y - pad - 15)}px`,
+        left: `${Math.max(4, badgeX - 15)}px`,
+        top: `${Math.max(4, badgeY - 15)}px`,
         width: "30px",
         height: "30px",
         borderRadius: "50%",
@@ -180,6 +205,9 @@ for (const { locale, suffix } of locales) {
     await save(page, dialog, "join-command", suffix);
 
     await dialog.getByRole("tab", { name: text.manual[locale] }).click();
+    await expect(
+      dialog.getByRole("button", { name: text.script[locale], exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
     await page.waitForTimeout(400);
     await annotate(page, [
       dialog.getByRole("tab", { name: text.manual[locale] }),

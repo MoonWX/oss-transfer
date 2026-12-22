@@ -246,7 +246,7 @@ export default function AgentInvitationDialog({
   }
   const joinLink = invitation?.joinUrl ?? "";
   const quotedLink = "'" + joinLink.replaceAll("'", "'\\''") + "'";
-  const manualScript = `./oss-transfer-run.sh agent start --join-url ${quotedLink}`;
+  const manualScript = `bash install.sh run agent start --join-url ${quotedLink}`;
   const manualBinary = `./oss-transfer-agent --join-url ${quotedLink} --data-dir ./data/agent`;
   const methods = (
     [
@@ -289,7 +289,7 @@ export default function AgentInvitationDialog({
         command: invitation?.joinUrl ? manualScript : undefined,
         variants: invitation?.joinUrl
           ? ([
-              ["script", t("管理脚本"), manualScript],
+              ["script", "install.sh", manualScript],
               ["binary", t("直接运行程序"), manualBinary],
             ] as DockerOption[])
           : undefined,
@@ -483,7 +483,9 @@ export default function AgentInvitationDialog({
                     onChange={(_, next: DockerVariant | null) =>
                       next && setDockerVariant(next)
                     }
-                    aria-label={t("Docker 运行环境")}
+                    aria-label={
+                      manualTab ? t("手动运行") : t("Docker 运行环境")
+                    }
                     sx={{ mb: 2, flexWrap: "wrap" }}
                   >
                     {method.variants.map(([value, label]) => (
@@ -501,10 +503,10 @@ export default function AgentInvitationDialog({
                   >
                     {variant?.[0] === "binary"
                       ? t(
-                          "适用于没有 systemd 也不用 Docker 的主机：在解压后的发布包目录中运行。加入后再启动时只需 --data-dir，进程退出后不会自动重启。",
+                          "在解压后的程序目录中运行。加入后再启动只需 --data-dir。进程退出后不会自动重启。",
                         )
                       : t(
-                          "适用于没有 systemd 也不用 Docker 的主机：在解压后的发布包目录中放好 oss-transfer-run.sh 后运行，它负责后台运行、异常退出后重启和日志。下载方法见 README 的“手动运行”一节。",
+                          "将 install.sh 放在解压后的程序目录中。Agent 在后台运行，异常退出后自动重启。",
                         )}
                   </Typography>
                 )}

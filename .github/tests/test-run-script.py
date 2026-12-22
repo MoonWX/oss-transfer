@@ -78,13 +78,45 @@ class RunScriptTests(unittest.TestCase):
 
     def run_script(self, role, action, *options):
         environment = {key: value for key, value in os.environ.items() if key != "OSS_TRANSFER_LAUNCHER"}
-        return subprocess.run(["bash", str(self.script), role, action, *options], cwd=self.root, env=environment,
+        entry = ["run"] if self.script.name == "install.sh" else []
+        return subprocess.run(["bash", str(self.script), *entry, role, action, *options], cwd=self.root, env=environment,
                               encoding="utf-8", errors="backslashreplace", capture_output=True, timeout=120)
 
     def unrelated_process(self):
         process = subprocess.Popen(["sleep", "300"])
         self.unrelated.append(process)
         return process
+
+    def test_public_installer_runs_beside_extracted_programs_without_a_service(self):
+        installer = self.root / "install.sh"
+        shutil.copy(ROOT / "install.sh", installer)
+        self.script.unlink()
+        self.script = installer
+        # No alternate launcher, privileged install or working-directory lookup.
+        other_dir = self.root / "another directory"
+        other_dir.mkdir()
+        def run(*args):
+            return subprocess.run(["bash", str(installer), "run", *args], cwd=other_dir,
+                                  capture_output=True, text=True, timeout=120)
+        self.assertIn("install.sh run master start", run("--help").stdout)
+        result = run("master", "start", "--listen", "127.0.0.1:18808")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.data("master") / "launcher").read_text().strip(), "run-script")
+        self.assertEqual(run("master", "status").returncode, 0)
+        self.assertEqual(run("master", "uninstall", "--dry-run").returncode, 0)
+        self.assertEqual(run("master", "status").returncode, 0)
+        self.assertEqual(run("master", "uninstall", "--keep-data", "--yes").returncode, 0)
+        self.assertTrue((self.data("master") / "master.db").is_file())
+        self.assertTrue(installer.is_file())
+        self.assertEqual(list(other_dir.iterdir()), [])
+
+    def test_piped_manual_command_refuses_to_run_working_directory_programs(self):
+        result = subprocess.run(["bash", "-s", "--", "run", "master", "start"],
+                                input=(ROOT / "install.sh").read_bytes(), cwd=self.root,
+                                capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Save install.sh", result.stderr)
+        self.assertFalse((self.root / "data").exists())
 
     def test_uninstall_stops_only_the_selected_role_and_removes_its_state(self):
         cli = self.root/'oss-transfer-cli'

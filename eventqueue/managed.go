@@ -10,6 +10,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
@@ -18,15 +19,16 @@ import (
 // One process per subscription keeps cloud SDK state, credentials and broker
 // discovery isolated. Only its parent can access the anonymous pipes.
 type managedQueue struct {
-	ctx      context.Context
-	opened   atomic.Bool
-	service  *service
-	route    q.Route
-	messages chan q.Message
-	problems chan string
-	mu       sync.Mutex
-	sequence uint64
-	waiting  chan bool
+	ctx       context.Context
+	opened    atomic.Bool
+	service   *service
+	route     q.Route
+	messages  chan q.Message
+	problems  chan string
+	mu        sync.Mutex
+	sequence  uint64
+	waiting   chan bool
+	kafkaDone chan struct{}
 }
 
 type controlPipe struct {
@@ -44,8 +46,7 @@ func runManaged() error {
 	if err := server.RegisterName("Queue", client); err != nil {
 		return errors.New("cannot start private queue service")
 	}
-	// As soon as the parent closes its input (including SIGKILL), exit even if
-	// a driver is stuck inside an external SDK call. A lease will be replayed.
+	// EOF cancels outstanding deliveries even if an RPC is still waiting.
 	pipe := controlPipe{Reader: os.Stdin, Writer: os.Stdout}
 	finished := make(chan struct{})
 	go func() { server.ServeConn(cancelOnEOF{pipe, cancel}); close(finished) }()
@@ -53,7 +54,24 @@ func runManaged() error {
 	case <-ctx.Done():
 	case <-finished:
 	}
+	cancel()
+	// Give Kafka a bounded chance to release its assignments. Do not depend
+	// on the Master still being alive to reap a stuck child.
+	client.waitForKafka()
 	return nil
+}
+
+func (m *managedQueue) waitForKafka() {
+	m.mu.Lock()
+	done := m.kafkaDone
+	m.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+	}
 }
 
 type cancelOnEOF struct {
@@ -115,10 +133,23 @@ func (m *managedQueue) Open(in q.Launch, res *q.Result) error {
 		}
 	}
 	m.mu.Lock()
+	if m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return m.ctx.Err()
+	}
 	m.service = s
 	m.route = r
+	if c.Type == "kafka" {
+		m.kafkaDone = make(chan struct{})
+	}
+	done := m.kafkaDone
 	m.mu.Unlock()
-	go s.relay(m.ctx)
+	go func() {
+		if done != nil {
+			defer close(done)
+		}
+		s.relay(m.ctx)
+	}()
 	res.OK = true
 	return nil
 }

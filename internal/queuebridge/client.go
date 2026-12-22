@@ -49,6 +49,18 @@ type pipes struct {
 
 func (p pipes) Close() error { return errors.Join(p.WriteCloser.Close(), p.ReadCloser.Close()) }
 
+// Notify the managed Kafka consumer through its private input pipe. A hard
+// kill leaves its partition assignments in place until the session expires.
+// WaitDelay still kills an unresponsive child, including one stuck in a write.
+func allowKafkaLeave(cmd *exec.Cmd, input io.WriteCloser) {
+	cmd.Cancel = func() error {
+		// Closing a pipe can itself block behind an outstanding write. Let
+		// os/exec start the kill timer without waiting for that write.
+		go func() { _ = input.Close() }()
+		return nil
+	}
+}
+
 type Client struct {
 	cmd    *exec.Cmd
 	rpc    *rpc.Client
@@ -115,11 +127,20 @@ func launch(ctx context.Context, program string, s q.Launch) (*Client, q.Result,
 		_ = writer.Close()
 		return nil, ready, q.ErrUnavailable
 	}
+	graceful := !s.Probe && s.Connection.Type == "kafka"
+	if graceful {
+		allowKafkaLeave(cmd, writer)
+	}
 	if err = cmd.Start(); err != nil {
 		stop()
 		_ = reader.Close()
 		_ = writer.Close()
 		return nil, ready, q.ErrUnavailable
+	}
+	if graceful {
+		// Keep stdout readable for the last RPC reply. Otherwise SIGPIPE can
+		// terminate the consumer before it leaves. Cmd.Wait owns the real fd.
+		reader = io.NopCloser(reader)
 	}
 	c := &Client{cmd: cmd, rpc: rpc.NewClient(pipes{reader, writer}), cancel: stop}
 	start, cancel := context.WithTimeout(ctx, 15*time.Second)

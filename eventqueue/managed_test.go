@@ -6,9 +6,75 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
+
+func TestManagedKafkaEOFWaitsForLeaveWithoutSettlingPendingMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		leaving, release := make(chan struct{}), make(chan struct{})
+		old := drivers["kafka"]
+		defer func() { drivers["kafka"] = old }()
+		drivers["kafka"] = func(json.RawMessage, bool, bool) (driver, error) {
+			return driver{consume: func(ctx context.Context, accept deliver) error {
+				err := accept(ctx, []byte(`{"bucket":"source","keys":["unconfirmed"]}`))
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("consumer returned %v for an unsettled delivery", err)
+				}
+				close(leaving)
+				<-release
+				return err
+			}}, nil
+		}
+		m := &managedQueue{ctx: ctx, messages: make(chan q.Message)}
+		conn := q.Connection{Profile: q.Profile{ID: strings.Repeat("1", 32), Name: "test", Type: "kafka", Address: "127.0.0.1:9092", Plaintext: true}}
+		r := q.Route{ID: strings.Repeat("2", 32), TaskID: 1, Bucket: "source", Binding: q.Binding{
+			ConnectionID: conn.ID, Mode: q.Direct, Channel: "input", Group: "test", Format: "webhook",
+		}}
+		var result q.Result
+		if err := m.Open(q.Launch{Version: q.Protocol, Connection: conn, Route: r}, &result); err != nil || !result.OK {
+			t.Fatalf("open: %v, %+v", err, result)
+		}
+		msg := <-m.messages
+		input := cancelOnEOF{controlPipe{Reader: strings.NewReader("")}, cancel}
+		_, _ = input.Read(make([]byte, 1))
+		<-leaving
+		exited := make(chan struct{})
+		go func() { m.waitForKafka(); close(exited) }()
+		synctest.Wait()
+		select {
+		case <-exited:
+			t.Error("returned before the consumer left the group")
+		default:
+		}
+		close(release)
+		synctest.Wait()
+		select {
+		case <-exited:
+		default:
+			t.Error("did not return when the consumer finished")
+		}
+		var ok bool
+		if err := m.Settle(q.Receipt{Sequence: msg.Sequence, Success: true}, &ok); err != nil || ok {
+			t.Fatalf("late receipt after cancellation: %v, %t", err, ok)
+		}
+	})
+}
+
+func TestManagedKafkaLeaveDoesNotWaitForever(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &managedQueue{kafkaDone: make(chan struct{})}
+		before := time.Now()
+		m.waitForKafka()
+		if !time.Now().After(before) {
+			t.Fatal("skipped the shutdown grace period")
+		}
+	})
+}
 
 func TestManagedDriverFieldsAndQuarantine(t *testing.T) {
 	for _, k := range []string{"OSS_QUEUE_PASSWORD", "OSS_QUEUE_TOKEN", "OSS_QUEUE_AK", "OSS_QUEUE_SK", "OSS_QUEUE_BUS", "ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIBABA_CLOUD_SECURITY_TOKEN"} {

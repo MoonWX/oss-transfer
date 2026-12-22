@@ -59,7 +59,10 @@ type SharedProbeRoot struct {
 }
 
 func OpenSharedProbeRoot(directory string) (*SharedProbeRoot, error) {
-	ctx := context.Background()
+	return OpenSharedProbeRootContext(context.Background(), directory)
+}
+
+func OpenSharedProbeRootContext(ctx context.Context, directory string) (*SharedProbeRoot, error) {
 	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
 	if err != nil {
 		return nil, err
@@ -84,6 +87,12 @@ func (r *SharedProbeRoot) Close() error     { return r.root.Close() }
 // not share a lock, so a stalled mount does not block unrelated preflights.
 func (r *SharedProbeRoot) Ensure(ctx context.Context, probe SharedProbe) error {
 	return ensureSharedProbe(ctx, r.root, probe)
+}
+
+// Verify reads the marker through the same handle as Identity.
+func (r *SharedProbeRoot) Verify(ctx context.Context, probe SharedProbe) error {
+	_, err := readSharedProbe(ctx, r.root, probe)
+	return err
 }
 
 func (r *SharedProbeRoot) Cleanup(ctx context.Context, probe SharedProbe) error {

@@ -478,6 +478,18 @@ func verifySharedFingerprints(ctx context.Context, directory string, expected []
 		return err
 	}
 	defer root.Close()
+	return verifyFingerprintsIn(ctx, root, expected, memo)
+}
+
+// VerifyFingerprints checks the sample through the same handle as Identity.
+func (r *SharedProbeRoot) VerifyFingerprints(ctx context.Context, expected []SharedFingerprint, memo *SharedFingerprintMemo) error {
+	if err := ValidateSharedFingerprints(expected); err != nil {
+		return err
+	}
+	return verifyFingerprintsIn(ctx, r.root, expected, memo)
+}
+
+func verifyFingerprintsIn(ctx context.Context, root *os.Root, expected []SharedFingerprint, memo *SharedFingerprintMemo) error {
 	if len(expected) == 0 {
 		walk, err := walkFingerprintCandidates(ctx, root, 0, false, false)
 		if err != nil {
@@ -497,7 +509,7 @@ func verifySharedFingerprints(ctx context.Context, directory string, expected []
 			differences = append(differences, SharedFingerprintDifference{Path: want.Path, Status: SharedFingerprintUnreadable, Message: "this Agent's operating system cannot open this name"})
 			continue
 		}
-		got, err := memo.fingerprint(ctx, root, directory, want.Path)
+		got, err := memo.fingerprint(ctx, root, root.Name(), want.Path)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}

@@ -20,6 +20,7 @@ type Local struct {
 	root         *os.Root
 	scope        string
 	rootPath     string
+	rootIdentity string
 	tempRegistry LocalTempRegistry
 	ranged       LocalRangedOptions
 	localIO      LocalIOLimiter
@@ -50,8 +51,12 @@ func NewLocal(root string) (*Local, error) {
 		_ = r.Close()
 		return nil, err
 	}
-	return &Local{root: r, scope: absolute + identity, rootPath: absolute, ranged: LocalRangedOptions{MinSize: defaultRangedMinSize, ChunkSize: defaultLocalChunkSize, PartConcurrency: defaultLocalPartConcurrency}}, nil
+	return &Local{root: r, scope: absolute + identity, rootPath: absolute, rootIdentity: identity, ranged: LocalRangedOptions{MinSize: defaultRangedMinSize, ChunkSize: defaultLocalChunkSize, PartConcurrency: defaultLocalPartConcurrency}}, nil
 }
+
+// RootIdentity identifies the open directory on this Agent, even if a
+// different directory later appears at the configured path.
+func (s *Local) RootIdentity() string { return s.rootIdentity }
 
 func (s *Local) Close() error { return s.root.Close() }
 

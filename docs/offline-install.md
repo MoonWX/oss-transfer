@@ -33,7 +33,9 @@ If you have machines on other platforms, download their archives as well. Each p
 
 Apple Silicon corresponds to `arm64`. Linux also has `armv7`, `riscv64` and `loong64` packages with the same naming pattern.
 
-Without `manifest.tsv`, `install.sh` verifies the programs inside the archive and creates a temporary manifest. The Master can then serve only its own platform offline. To serve other platforms, include the release manifest and the corresponding archives.
+The optional `manifest.tsv` records the size and SHA-256 of the entire archive. With just the archive, the script checks `VERSION`, the platform and `SHA256SUMS` inside the archive, then verifies the Master, Agent and CLI. Internal checks detect corruption but cannot establish the origin of the archive. If you obtained a SHA-256 value separately from a trusted source, use `--package FILE --sha256 HASH`. A mismatch stops installation.
+
+To serve Agents on other platforms offline, include `manifest.tsv` and the corresponding archives from the same release. Select the whole folder with `--package-dir`.
 
 To install directly on a Windows host, prepare `Install.ps1` and the corresponding Windows ZIP archive in a separate folder.
 
@@ -45,7 +47,15 @@ Copy the whole folder to the offline host. The archives do not need to be extrac
 sudo bash install.sh --role master
 ```
 
-When the installer finds release files in its own directory (or the current directory), it uses them directly, prints `Using local release files (offline): <folder>`, and does not access the network. If you pass `--version`, it must match the version of the files in the folder. Use `--package-dir DIR` to point to a different folder, or `--source github|jdoss` to download instead.
+The script checks its own directory first, then the current directory. Use `--package-dir DIR` for a release folder or select one archive directly. Quote paths containing spaces.
+
+```bash
+sudo bash install.sh --role master --package "/mnt/usb/oss-transfer-linux-amd64.tar.gz"
+```
+
+If you brought only `install.sh` and the default download sources are unreachable, the script looks for verified packages from local Master and Agent installations, including those removed with `--keep-data`. Use `--offline` to skip download probes. If no usable cache exists, the script shows the file name, download links and destination. Enter an archive path at the prompt, or copy the file to the suggested location and press Enter.
+
+The script shows which version it reused. It cannot check for a newer release while offline. If you specify `--version`, the archive must match it. To upgrade to another release, bring its archive. For custom installations, reuse the original `--root-dir` or `--install-dir` option.
 
 During installation the script asks whether to install an Agent on the same host. If you choose to install one, it joins the cluster automatically with no further configuration. The installer finishes with `=== master <version> · Installed successfully ===`, the web console address and the initial password.
 

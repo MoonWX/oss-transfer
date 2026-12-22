@@ -33,7 +33,9 @@ done
 
 Apple Silicon 对应 `arm64`。Linux 还有 `armv7`、`riscv64` 和 `loong64` 的包，命名方式一样。
 
-没有 `manifest.tsv` 时，`install.sh` 会校验压缩包中的程序并在临时目录内生成清单。此时 Master 只能离线分发本机平台包。若执行节点使用其他平台，请同时复制 `manifest.tsv` 和对应的压缩包。
+`manifest.tsv` 可选，记录整个压缩包的大小和 SHA-256。只有压缩包时，脚本核对包内的 `VERSION`、平台和 `SHA256SUMS`，再检查 Master、Agent 和 CLI。包内校验可以发现文件损坏，无法单独证明来源。若已从可信渠道另行取得压缩包的 SHA-256，可使用 `--package 文件路径 --sha256 摘要`，校验失败时停止安装。
+
+需要为其他平台的执行节点离线分发程序时，请同时准备同一版本的 `manifest.tsv` 和对应平台的压缩包，使用 `--package-dir` 指定整个目录。
 
 在 Windows 主机直接安装时，请单独准备 `Install.ps1` 和对应的 Windows ZIP 包。
 
@@ -45,7 +47,15 @@ Apple Silicon 对应 `arm64`。Linux 还有 `armv7`、`riscv64` 和 `loong64` �
 sudo bash install.sh --role master
 ```
 
-安装脚本检测到脚本所在文件夹（或当前文件夹）中有发布文件时，会直接使用它们，输出 `使用本地安装包目录（离线）: <文件夹>`，不访问网络。如果指定了 `--version`，该版本必须与这些文件的版本一致。需要使用其他文件夹时加 `--package-dir DIR`；需要改为在线下载时加 `--source github|jdoss`。
+脚本先检查自身所在目录，再检查当前目录。可用 `--package-dir 目录` 指定发布文件夹，也可以直接指定一个压缩包，路径包含空格时请加引号。
+
+```bash
+sudo bash install.sh --role master --package "/mnt/usb/oss-transfer-linux-amd64.tar.gz"
+```
+
+若只带了 `install.sh`，默认下载源不可达时，脚本会查找本机已安装或保留数据的 Master 和 Agent 缓存。加 `--offline` 可跳过下载源探测。没有可用缓存时，脚本列出所需文件、下载地址和保存路径。在提示处输入压缩包路径，或把文件放到指定位置后按回车。
+
+脚本会显示复用的版本。离线时无法确认它是否为最新版本。指定 `--version` 时只接受匹配的安装包。升级到其他版本时，请携带该版本的压缩包。自定义安装目录请沿用原来的 `--root-dir` 或 `--install-dir`。
 
 安装过程中脚本会询问是否同时安装本机执行节点。如果选择安装，该节点会自动加入集群，无需额外配置。安装结束时输出 `=== master <版本号> · 安装成功 ===`，以及访问地址和初始密码。
 

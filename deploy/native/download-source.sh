@@ -10,6 +10,26 @@ transfer_source_sha256() (
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 )
 
+# Credentials, installation records and automatic cache hits must stay under
+# the installing account's control. Allow the sticky system temp directory.
+transfer_trusted_file() {
+  local path=$1 mode
+  [[ "$path" == /* && "$path/" != */../* && "$path" != *[$'\t\r\n']* && -f "$path" && ! -L "$path" && -O "$path" ]] || return 1
+  while [[ -n "$path" && "$path" != / ]]; do
+    if [[ "$OSTYPE" == darwin* || "$OSTYPE" == freebsd* ]]; then mode=$(stat -Lf '%Lp' "$path") || return 1
+    else mode=$(stat -c '%a' "$path") || return 1; fi
+    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    if [[ -L "$path" ]]; then
+      [[ "$OSTYPE" == darwin* && "$path" =~ ^/(var|tmp|etc)$ ]] || return 1
+    else
+      [[ -O "$path" ]] || return 1
+    fi
+    (( (8#$mode & 0022) == 0 )) || [[ -d "$path" && -k "$path" ]] || return 1
+    ((EUID == 0)) || break
+    path=${path%/*}
+  done
+}
+
 transfer_source_error() { printf 'Error: %s\n' "$*" >&2; return 1; }
 
 # Parse JSON rather than relying on the API's whitespace or property ordering.
@@ -233,13 +253,21 @@ transfer_github_prepare() (
 # from a GitHub Release, without any network access. The archive's internal
 # SHA256SUMS and VERSION are still verified. Prefer installer contents from
 # the invoking script over unverified files next to the archive.
-transfer_local_prepare() (
+transfer_local_prepare() {
+  transfer_prepare_archive "$1/oss-transfer-$2-$3.tar.gz" "$2" "$3" "$4" '' '' "${@:5}"
+}
+
+# Validate the private copy before extracting anything. A cached archive is
+# pinned by the installation record, independently of SHA256SUMS inside it.
+transfer_prepare_archive() (
   set -o pipefail
-  local source=$1 platform=$2 arch=$3 destination=$4 name installer candidate index
-  local -a fallbacks=("${@:5}")
+  local archive=$1 platform=$2 arch=$3 destination=$4 want_hash=$5 want_size=$6
+  local source name installer candidate index digest size
+  local -a fallbacks=("${@:7}")
   name=oss-transfer-$platform-$arch.tar.gz
+  source=$(dirname "$archive") || return 1
   [[ -d "$destination" && ! -L "$destination" ]] || { transfer_source_error 'Package directory must be a regular directory'; return 1; }
-  if [[ ! -f "$source/$name" || -L "$source/$name" ]]; then
+  if [[ ! -f "$archive" || -L "$archive" ]]; then
     transfer_source_error "$(transfer_source_text \
       "Missing $name in $source. Put install.sh and $name from the same release together. Add manifest.tsv to verify the archive." \
       "$source 中缺少 ${name}。请将同一版本的 install.sh 和 ${name} 放在一起。可同时放入 manifest.tsv 校验压缩包。")"
@@ -247,9 +275,14 @@ transfer_local_prepare() (
   fi
   transfer_download_work=$(mktemp -d "$destination/.local-package.XXXXXX") || return 1
   trap 'rm -rf -- "$transfer_download_work"' EXIT
-  cp "$source/$name" "$transfer_download_work/$name" || return 1
-  transfer_archive_manifest "$transfer_download_work" "$platform" "$arch" \
-    "$(transfer_source_sha256 "$transfer_download_work/$name")" "$(wc -c < "$transfer_download_work/$name" | tr -d '[:space:]')" '' || return 1
+  cp "$archive" "$transfer_download_work/$name" || return 1
+  size=$(wc -c < "$transfer_download_work/$name" | tr -d '[:space:]') || return 1
+  digest=$(transfer_source_sha256 "$transfer_download_work/$name") || return 1
+  if [[ ( -n "$want_hash" && "$digest" != "$want_hash" ) || ( -n "$want_size" && "$size" != "$want_size" ) ]]; then
+    transfer_source_error "$(transfer_source_text 'Archive checksum mismatch' '安装包大小或 SHA-256 不匹配')"
+    return 1
+  fi
+  transfer_archive_manifest "$transfer_download_work" "$platform" "$arch" "$digest" "$size" '' || return 1
   for installer in native-install.sh install.sh Install.ps1; do
     candidate=
     for ((index = 0; index + 1 < ${#fallbacks[@]}; index += 2)); do

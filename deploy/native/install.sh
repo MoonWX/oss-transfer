@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 # BEGIN embedded download source
+# shellcheck shell=bash
 # Embedded in the standalone Unix installers by scripts/sync-installer-source.py.
 # Location describes the public egress IP, including a configured HTTPS proxy.
 transfer_release_url() {
@@ -63,7 +64,7 @@ transfer_select_source() {
   selected=github; [[ "$country" != CN ]] || selected=jdoss
   if ! transfer_source_probe "$selected" "$version"; then
     other=jdoss; [[ "$selected" != jdoss ]] || other=github
-    transfer_source_probe "$other" "$version" || { printf 'No download source is reachable for %s.\n' "$version" >&2; return 1; }
+    transfer_source_probe "$other" "$version" || return 1
     printf '%s is unavailable; using %s.\n' "$selected" "$other" >&2
     selected=$other
   fi
@@ -81,6 +82,26 @@ transfer_source_sha256() (
   elif [[ -x /sbin/sha256 ]]; then /sbin/sha256 -q "$1"
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 )
+
+# Credentials, installation records and automatic cache hits must stay under
+# the installing account's control. Allow the sticky system temp directory.
+transfer_trusted_file() {
+  local path=$1 mode
+  [[ "$path" == /* && "$path/" != */../* && "$path" != *[$'\t\r\n']* && -f "$path" && ! -L "$path" && -O "$path" ]] || return 1
+  while [[ -n "$path" && "$path" != / ]]; do
+    if [[ "$OSTYPE" == darwin* || "$OSTYPE" == freebsd* ]]; then mode=$(stat -Lf '%Lp' "$path") || return 1
+    else mode=$(stat -c '%a' "$path") || return 1; fi
+    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    if [[ -L "$path" ]]; then
+      [[ "$OSTYPE" == darwin* && "$path" =~ ^/(var|tmp|etc)$ ]] || return 1
+    else
+      [[ -O "$path" ]] || return 1
+    fi
+    (( (8#$mode & 0022) == 0 )) || [[ -d "$path" && -k "$path" ]] || return 1
+    ((EUID == 0)) || break
+    path=${path%/*}
+  done
+}
 
 transfer_source_error() { printf 'Error: %s\n' "$*" >&2; return 1; }
 
@@ -305,13 +326,21 @@ transfer_github_prepare() (
 # from a GitHub Release, without any network access. The archive's internal
 # SHA256SUMS and VERSION are still verified. Prefer installer contents from
 # the invoking script over unverified files next to the archive.
-transfer_local_prepare() (
+transfer_local_prepare() {
+  transfer_prepare_archive "$1/oss-transfer-$2-$3.tar.gz" "$2" "$3" "$4" '' '' "${@:5}"
+}
+
+# Validate the private copy before extracting anything. A cached archive is
+# pinned by the installation record, independently of SHA256SUMS inside it.
+transfer_prepare_archive() (
   set -o pipefail
-  local source=$1 platform=$2 arch=$3 destination=$4 name installer candidate index
-  local -a fallbacks=("${@:5}")
+  local archive=$1 platform=$2 arch=$3 destination=$4 want_hash=$5 want_size=$6
+  local source name installer candidate index digest size
+  local -a fallbacks=("${@:7}")
   name=oss-transfer-$platform-$arch.tar.gz
+  source=$(dirname "$archive") || return 1
   [[ -d "$destination" && ! -L "$destination" ]] || { transfer_source_error 'Package directory must be a regular directory'; return 1; }
-  if [[ ! -f "$source/$name" || -L "$source/$name" ]]; then
+  if [[ ! -f "$archive" || -L "$archive" ]]; then
     transfer_source_error "$(transfer_source_text \
       "Missing $name in $source. Put install.sh and $name from the same release together. Add manifest.tsv to verify the archive." \
       "$source 中缺少 ${name}。请将同一版本的 install.sh 和 ${name} 放在一起。可同时放入 manifest.tsv 校验压缩包。")"
@@ -319,9 +348,14 @@ transfer_local_prepare() (
   fi
   transfer_download_work=$(mktemp -d "$destination/.local-package.XXXXXX") || return 1
   trap 'rm -rf -- "$transfer_download_work"' EXIT
-  cp "$source/$name" "$transfer_download_work/$name" || return 1
-  transfer_archive_manifest "$transfer_download_work" "$platform" "$arch" \
-    "$(transfer_source_sha256 "$transfer_download_work/$name")" "$(wc -c < "$transfer_download_work/$name" | tr -d '[:space:]')" '' || return 1
+  cp "$archive" "$transfer_download_work/$name" || return 1
+  size=$(wc -c < "$transfer_download_work/$name" | tr -d '[:space:]') || return 1
+  digest=$(transfer_source_sha256 "$transfer_download_work/$name") || return 1
+  if [[ ( -n "$want_hash" && "$digest" != "$want_hash" ) || ( -n "$want_size" && "$size" != "$want_size" ) ]]; then
+    transfer_source_error "$(transfer_source_text 'Archive checksum mismatch' '安装包大小或 SHA-256 不匹配')"
+    return 1
+  fi
+  transfer_archive_manifest "$transfer_download_work" "$platform" "$arch" "$digest" "$size" '' || return 1
   for installer in native-install.sh install.sh Install.ps1; do
     candidate=
     for ((index = 0; index + 1 < ${#fallbacks[@]}; index += 2)); do
@@ -640,20 +674,6 @@ queue_supported() {
   [[ "$role" == master && ( "$platform" == linux || "$platform" == darwin ) && ( "$arch" == amd64 || "$arch" == arm64 ) ]] &&
     ! transfer_version_older "$version" 4.1.51
 }
-# Never execute a program selected by a writable record or path as root.
-queue_trusted() {
-  local path=$1 mode
-  [[ -f "$path" && ! -L "$path" && -O "$path" ]] || return 1
-  while [[ -n "$path" && "$path" != / ]]; do
-    if [[ "$platform" == darwin ]]; then mode=$(stat -Lf '%Lp' "$path") || return 1
-    else mode=$(stat -c '%a' "$path") || return 1; fi
-    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
-    [[ -O "$path" || ( "$platform" == darwin && -L "$path" ) ]] || return 1
-    (( (8#$mode & 0022) == 0 )) || [[ -d "$path" && -k "$path" ]] || return 1
-    ((EUID == 0)) || break
-    path=${path%/*}
-  done
-}
 clean_queue_stage() {
   if [[ -n "${queue_stage:-}" ]]; then rm -rf -- "$queue_stage"; fi
 }
@@ -671,7 +691,7 @@ queue_digest() {
 }
 queue_is_current() {
   local digest
-  [[ -x "$queue_path" && -f "$metadata" && ! -L "$metadata" ]] && queue_trusted "$queue_path" || return 1
+  [[ -x "$queue_path" && -f "$metadata" && ! -L "$metadata" ]] && transfer_trusted_file "$queue_path" || return 1
   digest=$(metadata_field "$metadata" queueSHA256)
   [[ "$digest" =~ ^[a-f0-9]{64}$ && $(sha256 "$queue_path") == "$digest" ]]
 }
@@ -708,7 +728,7 @@ prepare_queue() {
     fail "$(say 'Master, CLI and queue component builds differ. Use the same platform package.' 'Master、CLI 和队列组件的版本、提交号或平台不符，请使用同一平台包。')"
   chmod 755 "$bundle/oss-transfer-queue"
   if [[ -f "$queue_path" ]]; then
-    queue_trusted "$queue_path" || fail "$(say "Unsafe queue component permissions: $queue_path" "队列组件权限不安全：$queue_path")"
+    transfer_trusted_file "$queue_path" || fail "$(say "Unsafe queue component permissions: $queue_path" "队列组件权限不安全：$queue_path")"
     queue_previous=$(sha256 "$queue_path")
     if [[ "$queue_previous" == "$queue_sha" && -x "$queue_path" ]]; then return 0; fi
     if [[ -f "$metadata" && ! -L "$metadata" ]]; then recorded=$(metadata_field "$metadata" queueSHA256); fi
@@ -717,10 +737,10 @@ prepare_queue() {
       # if it is byte-for-byte identical to the old managed CLI's payload.
       old_cli=${previous_cli:-}
       [[ "$cli" != "$cli_path" && -z "$recorded" && -n "$old_cli" && "$old_cli" == "$cli_path" ]] &&
-        queue_trusted "$metadata" && queue_trusted "$old_cli" &&
+        transfer_trusted_file "$metadata" && transfer_trusted_file "$old_cli" &&
         export_queue "$old_cli" "$queue_stage/old" >/dev/null 2>&1 &&
         [[ $(queue_digest "$queue_stage/old") == "$queue_previous" ]] ||
-        fail "$(say "Unrecognized file kept at $queue_path. Check it and move it aside before retrying." "已保留来源不明的文件 $queue_path，请核实并移走后重试。")"
+        fail "$(say "Unrecognized file kept at $queue_path. Check it and move it aside before retrying." "已保留来源不明的文件 ${queue_path}，请核实并移走后重试。")"
     fi
   fi
 }
@@ -745,7 +765,7 @@ repair_queue() {
   metadata=$install_dir/install.tsv
   binary=$install_dir/oss-transfer-master
   queue_path=$install_dir/oss-transfer-queue
-  queue_trusted "$metadata" && queue_trusted "$binary" && [[ -x "$binary" && $(metadata_field "$metadata" role) == master ]] ||
+  transfer_trusted_file "$metadata" && transfer_trusted_file "$binary" && [[ -x "$binary" && $(metadata_field "$metadata" role) == master ]] ||
     fail "$(say "No trusted Master installation in $install_dir." "$install_dir 下没有可信的 Master 安装记录或程序。")"
   original=$(sha256 "$metadata")
   service_name=${service_name:-$(metadata_field "$metadata" serviceName)}
@@ -757,7 +777,7 @@ repair_queue() {
   cli_path=${cli_path:-$(metadata_field "$metadata" cliPath)}
   [[ -n "$cli_path" ]] || cli_path=$install_dir/oss-transfer-cli
   safe_path "$(dirname "$cli_path")"
-  [[ "$cli_path" == */oss-transfer-cli && -x "$cli_path" ]] && queue_trusted "$cli_path" ||
+  [[ "$cli_path" == */oss-transfer-cli && -x "$cli_path" ]] && transfer_trusted_file "$cli_path" ||
     fail "$(say 'Missing or unsafe CLI. Pass --cli-path with the matching oss-transfer-cli.' 'CLI 缺失或权限不安全，请用 --cli-path 指定配套的 oss-transfer-cli。')"
   prepare_queue "$binary" "$cli_path"
   [[ -n "$queue_sha" ]] || return 0
@@ -902,7 +922,7 @@ plan_remove_file() {
 }
 plan_uninstall() {
   local directory=$1 metadata=$1/install.tsv item_role item_service item_config item_unit item_cli item_backup item_data item_root
-  local binary expected config_parent shared other suffix item_version
+  local binary expected config_parent shared other suffix item_version item_hash
   item_role=$(metadata_field "$metadata" role)
   item_service=$(metadata_field "$metadata" serviceName)
   item_config=$(metadata_field "$metadata" config)
@@ -984,7 +1004,11 @@ plan_uninstall() {
     # one over it asks first, and the reinstall command names this version.
     item_version=$(metadata_field "$metadata" version)
     [[ "$item_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || item_version=
-    [[ -z "$item_version" ]] || uninstall_actions+=("version	$config_parent	$item_version")
+    # Keep the digest outside the package cache across --keep-data. The first
+    # line remains the version read by previous installers.
+    item_hash=$(metadata_field "$metadata" archiveSHA256)
+    [[ "$item_hash" =~ ^[0-9a-f]{64}$ ]] || item_hash=
+    [[ -z "$item_version" ]] || uninstall_actions+=("version	$config_parent	$item_version	$item_hash")
     uninstall_reinstall+=("$item_role	$item_version	$directory	$config_parent	$item_root")
   else
     plan_remove_file "$item_config" "$(say Configuration 配置)"
@@ -1086,7 +1110,7 @@ reinstall_commands() {
   done
 }
 run_uninstall() {
-  local directory answer item kind first second leftover suffix
+  local directory answer item kind first second third leftover suffix
   local -a leftovers=()
   if [[ -n "$install_dir" ]]; then
     safe_path "$install_dir"
@@ -1140,7 +1164,7 @@ run_uninstall() {
     remove_owned_service "$first" "$second"
   done
   for item in ${uninstall_actions[@]+"${uninstall_actions[@]}"}; do
-    IFS=$'\t' read -r kind first second <<< "$item"
+    IFS=$'\t' read -r kind first second third <<< "$item"
     case "$kind" in
       file) rm -f -- "$first";;
       data)
@@ -1172,7 +1196,10 @@ run_uninstall() {
         fi;;
       version)
         if [[ -d "$first" && ! -L "$first" && ! -L "$first/installed-version" ]]; then
-          printf '%s\n' "$second" > "$first/installed-version"
+          {
+            printf '%s\n' "$second"
+            if [[ -n "$third" ]]; then printf 'archiveSHA256\t%s\n' "$third"; fi
+          } > "$first/installed-version"
         fi;;
       rmdir)
         if [[ -d "$first" && ! -L "$first" ]]; then
@@ -1700,6 +1727,9 @@ cli_filename=oss-transfer-cli-$platform-$arch
 cli_record=$(awk -F '\t' -v os="$platform" -v arch="$arch" '$1=="file" && $2==os && $3==arch && $4=="cli" {print $5 "\t" $6 "\t" $7}' "$work/manifest.tsv")
 IFS=$'\t' read -r cli_listed cli_checksum cli_length <<< "$cli_record"
 [[ "$cli_listed" == "$cli_filename" && "$cli_checksum" =~ ^[a-f0-9]{64}$ && "$cli_length" =~ ^[0-9]+$ && "$cli_record" != *$'\n'* ]] || fail 'Missing or invalid CLI manifest entry'
+archive_name='' archive_checksum='' previous_archive=''
+if [[ -f "$metadata" && ! -L "$metadata" ]]; then previous_archive=$(metadata_field "$metadata" archiveSHA256)
+elif [[ -f "$config_dir/installed-version" && ! -L "$config_dir/installed-version" ]]; then previous_archive=$(metadata_field "$config_dir/installed-version" archiveSHA256); fi
 if awk -F '\t' '$1=="archive" {found=1} END {exit !found}' "$work/manifest.tsv"; then
   archive_root=oss-transfer-$platform-$arch
   archive_name=$archive_root.tar.gz
@@ -1759,6 +1789,26 @@ if [[ "$role" == master && -n "${archive_name:-}" ]]; then
     fi
   fi
 fi
+# A standalone Agent has no Master package directory. Keep only the current
+# host archive. Never remove a directory or replace an unrecognized file.
+publish_agent_archive() {
+  local folder=$data_dir/packages target=$data_dir/packages/$archive_name old staged
+  [[ "$role" == agent && -n "$archive_name" ]] || return 0
+  [[ ! -L "$folder" ]] || return 1
+  [[ -d "$folder" ]] || mkdir -m 700 "$folder" || return 1
+  [[ -O "$folder" && ! -L "$target" ]] || return 1
+  if [[ -e "$target" ]]; then
+    transfer_trusted_file "$target" || return 1
+    old=$(sha256 "$target") || return 1
+    [[ "$old" != "$archive_checksum" ]] || return 0
+    [[ "$old" == "$previous_archive" ]] || return 1
+  fi
+  staged=$(mktemp "$folder/.archive.XXXXXX") || return 1
+  if ! cp "$work/$archive_name" "$staged" || [[ $(sha256 "$staged") != "$archive_checksum" ]] || ! mv -f "$staged" "$target"; then
+    rm -f -- "$staged"
+    return 1
+  fi
+}
 publish_master_packages() {
   [[ -n "$master_packages" ]] || return 0
   local destination=$data_dir/packages staged previous
@@ -2325,6 +2375,7 @@ if [[ -n "$queue_sha" ]]; then publish_queue; fi
 if ((existed == 0)); then cp "$work/service.json" "$config"; chmod 600 "$config"; fi
 printf 'role\t%s\nserviceName\t%s\nconfig\t%s\nunit\t%s\nversion\t%s\n' "$role" "$service_name" "$config" "$unit" "$version" > "$metadata"
 printf 'cliPath\t%s\nbackupDir\t%s\ndataDir\t%s\n' "$cli_path" "$backup_dir" "$data_dir" >> "$metadata"
+if [[ -n "${archive_checksum:-}" ]]; then printf 'archiveSHA256\t%s\n' "$archive_checksum" >> "$metadata"; fi
 if [[ -n "${queue_sha:-}" ]]; then printf 'queueSHA256\t%s\n' "$queue_sha" >> "$metadata"; fi
 if [[ "$install_dir" == "$root_dir/$role/bin" && "$config_dir" == "$root_dir/$role/config" && "$data_dir" == "$root_dir/$role/data" ]]; then
   printf 'rootDir\t%s\n' "$root_dir" >> "$metadata"
@@ -2421,6 +2472,9 @@ if ! publish_master_packages; then
     print_initial_credentials
   fi
   fail "$(say 'Service installed, but could not retain Agent packages; rerun the installer to repair the package cache' '服务已就绪，但 Agent 安装包保存失败。请重新运行安装脚本修复。')"
+fi
+if ! publish_agent_archive; then
+  say 'Agent installed. Could not cache the archive for offline use.' 'Agent 已安装，离线安装包未能缓存。' >&2
 fi
 # The installation record now names the release that uses the data.
 rm -f -- "$config_dir/installed-version"

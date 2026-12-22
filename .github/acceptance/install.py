@@ -795,6 +795,13 @@ func main(){
                 for name in ('install.sh','native-install.sh','Install.ps1'):
                     cached = self.root/'master/data/packages'/name
                     require(cached.read_bytes()==(self.release/name).read_bytes(),'Incorrect cached installer: '+name)
+                archive_name = f'oss-transfer-{self.os_name}-{self.arch}.tar.gz'
+                digest = hashlib.sha256((release/archive_name).read_bytes()).hexdigest()
+                for role in ('master','agent'):
+                    cached = self.root/role/'data/packages'/archive_name
+                    record = (self.root/role/'bin/install.tsv').read_text().splitlines()
+                    require('archiveSHA256\t'+digest in record, 'Missing archive digest for '+role)
+                    require(hashlib.sha256(cached.read_bytes()).hexdigest()==digest, 'Incorrect cached archive for '+role)
                 require(len(list(release.iterdir()))==3,'Installer modified the offline folder')
                 self.record('single_offline_installer_rebuilds_verified_agent_assets')
             require(config.read_bytes()==config_bytes and agent_config.read_bytes()==agent_bytes,

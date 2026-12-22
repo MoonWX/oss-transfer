@@ -443,6 +443,213 @@ exit 5
         self.assertIn('本地安装包版本为 4.1.5，不是 9.9.9', result.stderr)
         self.assertFalse(self.log.exists(), 'offline installation made a network request')
 
+    def disconnected(self, *args, role='master', locale='zh'):
+        # Keep the real wrapper, its archive verifier and its staging logic.
+        # Stop before installing services or executing fixture programs.
+        self.public_installer_shims()
+        folder = self.root / 'script only'
+        folder.mkdir(exist_ok=True)
+        entry = folder / 'install.sh'
+        native = (ROOT / 'deploy/native/install.sh').read_text()
+        probe = '''#!/bin/bash
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --package-dir ]]; then
+        cmp -s "$2/oss-transfer-linux-amd64.tar.gz" "$EXPECTED" || exit 85
+        cmp -s "$0" "$2/native-install.sh" || exit 86
+        echo VERIFIED_LOCAL
+        exit 99
+    fi
+    shift
+done
+exit 87
+'''
+        entry.write_text((ROOT / 'install.sh').read_text().replace(native, probe))
+        self.log.unlink(missing_ok=True)
+        result = subprocess.run(
+            ['bash', str(entry), '--role', role, '--yes', '--lang', locale,
+             '--root-dir', str(self.root.resolve() / 'cluster'), *args],
+            env=dict(self.env, TMPDIR=str(self.root.resolve()), DOWNLOAD_MAP='{}', EXPECTED=str(self.archive)),
+            cwd=folder, text=True, capture_output=True, timeout=60,
+        )
+        self.assertNotIn('NEVER_EXECUTE', result.stdout + result.stderr)
+        self.assertNotIn('WRONG_INSTALLER', result.stdout + result.stderr)
+        self.assertNotIn('unbound variable', result.stderr)
+        self.assertFalse(list(self.root.glob('oss-transfer-setup.*')))
+        return result
+
+    def seed_cache(self, role='master', legacy=False):
+        home = self.root.resolve() / 'cluster' / role
+        programs = home / 'bin'
+        programs.mkdir(parents=True)
+        data = home / 'data'
+        cache = data / 'packages'
+        cache.mkdir(parents=True)
+        local = cache / ARCHIVE
+        shutil.copyfile(self.archive, local)
+        sha = hashlib.sha256(local.read_bytes()).hexdigest()
+        record = f'role\t{role}\nversion\t{TAG[1:]}\ndataDir\t{data}\n'
+        if not legacy:
+            record += f'archiveSHA256\t{sha}\n'
+        (programs / 'install.tsv').write_text(record)
+        if role == 'master':
+            (cache / 'manifest.tsv').write_text(
+                f'format\toss-transfer-go-v1\nversion\t{TAG[1:]}\ncommit\t{COMMIT}\n'
+                f'archive\tlinux\tamd64\t{ARCHIVE}\t{sha}\t{local.stat().st_size}\n')
+            (cache / 'native-install.sh').write_text('#!/bin/bash\necho WRONG_INSTALLER\n')
+            with tarfile.open(local) as package:
+                (programs / 'oss-transfer-master').write_bytes(package.extractfile(PREFIX + 'oss-transfer-master').read())
+        return local
+
+    def test_disconnected_prints_versioned_links_and_absolute_destination(self):
+        for version, path, tag, lang in [('latest', 'latest/download', 'latest', 'zh'),
+                                         ('4.1.55-rc.1', 'download/v4.1.55-rc.1', 'v4.1.55-rc.1', 'en')]:
+            with self.subTest(version=version):
+                result = self.disconnected('--version', version, locale=lang)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(self.log.exists())
+                self.assertIn(f'https://github.com/MoonWX/oss-transfer/releases/{path}/{ARCHIVE}', result.stderr)
+                self.assertIn(f'https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/{tag}/{ARCHIVE}', result.stderr)
+                self.assertIn(str(self.root.resolve() / 'script only' / ARCHIVE), result.stderr)
+                self.assertIn('--package ', result.stderr)
+                self.assertNotIn('Cannot select a download source', result.stderr)
+                self.assertIn('无法连接下载源' if lang == 'zh' else 'Download sources unavailable', result.stderr)
+                self.assertFalse((self.root / 'cluster').exists())
+
+    def test_automatic_and_forced_offline_reuse_existing_master(self):
+        local = self.seed_cache()
+        for options in [(), ('--offline',)]:
+            result = self.disconnected('--upgrade', *options)
+            self.assertEqual(result.returncode, 99, result.stderr)
+            self.assertIn('VERIFIED_LOCAL', result.stdout)
+            self.assertIn('缓存 ' + TAG, result.stdout)
+            self.assertIn('无法检查更新', result.stdout)
+            self.assertEqual(self.log.exists(), not options)
+        self.assertEqual(local.read_bytes(), self.archive.read_bytes())
+
+    def test_standalone_agent_cache_requires_its_recorded_digest(self):
+        local = self.seed_cache('agent')
+        result = self.disconnected('--offline', '--version', TAG, role='agent')
+        self.assertEqual(result.returncode, 99, result.stderr)
+        self.assertFalse(self.log.exists())
+        local.write_bytes(local.read_bytes() + b'changed')
+        result = self.disconnected('--offline', role='agent')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('缓存校验失败', result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_legacy_master_cache_needs_matching_installed_binary(self):
+        local = self.seed_cache(legacy=True)
+        result = self.disconnected('--offline', '--version', TAG)
+        self.assertEqual(result.returncode, 99, result.stderr)
+        (local.parents[2] / 'bin' / 'oss-transfer-master').write_bytes(b'another build')
+        result = self.disconnected('--offline')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('缓存校验失败', result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_cache_does_not_override_pin_or_allow_implicit_downgrade(self):
+        self.seed_cache()
+        result = self.disconnected('--offline', '--version', '4.1.10')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('/v4.1.10/' + ARCHIVE, result.stderr)
+        self.assertFalse(self.log.exists())
+        agent = self.root / 'cluster/agent/bin'
+        agent.mkdir(parents=True)
+        (agent / 'install.tsv').write_text('role\tagent\nversion\t4.1.10\n')
+        result = self.disconnected('--upgrade', '--offline', '--force', role='agent')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('VERIFIED_LOCAL', result.stdout)
+
+    def test_cache_rejects_rewritten_manifest_archive_pair_and_unsafe_paths(self):
+        local = self.seed_cache()
+        manifest = local.parent / 'manifest.tsv'
+        original = manifest.read_text()
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        for attack in ('pair', 'link', 'permissions', 'duplicate', 'commit', 'size'):
+            with self.subTest(attack=attack):
+                manifest.write_text(original)
+                local.unlink()
+                shutil.copyfile(self.archive, local)
+                if attack == 'pair':
+                    local.write_bytes(local.read_bytes() + b'padding')
+                    manifest.write_text(original.replace(digest, hashlib.sha256(local.read_bytes()).hexdigest())
+                                        .replace(f'\t{self.archive.stat().st_size}\n', f'\t{local.stat().st_size}\n'))
+                elif attack == 'link':
+                    local.unlink()
+                    local.symlink_to(self.archive)
+                elif attack == 'permissions':
+                    local.chmod(0o666)
+                elif attack == 'duplicate':
+                    manifest.write_text(original + original.splitlines()[-1] + '\n')
+                elif attack == 'commit':
+                    manifest.write_text(original.replace(COMMIT, 'b' * 40))
+                elif attack == 'size':
+                    manifest.write_text(original.replace(f'\t{local.stat().st_size}\n', '\t1\n'))
+                result = self.disconnected('--offline')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('缓存校验失败', result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_malformed_receipt_cannot_be_treated_as_a_legacy_installation(self):
+        self.seed_cache()
+        record = self.root / 'cluster/master/bin/install.tsv'
+        for invalid in ('archiveSHA256\t\n', 'archiveSHA256\t' + 'a'*64 + '\narchiveSHA256\t\n'):
+            record.write_text(record.read_text().split('archiveSHA256')[0] + invalid)
+            result = self.disconnected('--offline')
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('缓存校验失败', result.stderr)
+            self.assertFalse(self.log.exists())
+
+    def test_package_directory_checks_archive_before_loading_supplied_installer(self):
+        local = self.seed_cache()
+        script = local.parent / 'native-install.sh'
+        manifest = local.parent / 'manifest.tsv'
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        with manifest.open('a') as stream:
+            stream.write(f'asset\tnative-install.sh\t{digest}\t{script.stat().st_size}\n')
+        local.write_bytes(b'x' * local.stat().st_size)
+        result = self.disconnected('--package-dir', local.parent, '--upgrade')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('SHA-256', result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_explicit_file_with_spaces_and_optional_digest_has_no_network_fallback(self):
+        self.seed_cache()
+        file = self.root / '重新命名 archived file.tar.gz'
+        shutil.copyfile(self.archive, file)
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        result = self.disconnected('--package', file, '--sha256', digest.upper())
+        self.assertEqual(result.returncode, 99, result.stderr)
+        self.assertIn(str(file), result.stdout)
+        self.assertFalse(self.log.exists())
+        for options in [('--sha256', 'f'*64), ('--sha256', 'short'), ('--version', '4.1.77'),
+                        ('--source', 'github'), ('--package-dir', self.root)]:
+            with self.subTest(options=options):
+                result = self.disconnected('--package', file, *options)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertFalse(self.log.exists())
+        file.unlink()
+        file.symlink_to(self.archive)
+        result = self.disconnected('--package', file)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(ARCHIVE, result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_package_file_cannot_bypass_adjacent_manifest(self):
+        local = self.seed_cache()
+        manifest = local.parent / 'manifest.tsv'
+        result = self.disconnected('--package', local)
+        self.assertEqual(result.returncode, 99, result.stderr)
+        manifest.write_text(manifest.read_text().replace(hashlib.sha256(local.read_bytes()).hexdigest(), 'f'*64))
+        result = self.disconnected('--package', local)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('SHA-256', result.stderr)
+        self.assertFalse(self.log.exists())
+        local.unlink()
+        result = self.disconnected('--package-dir', manifest.parent)
+        self.assertIn('/' + TAG + '/' + ARCHIVE, result.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_public_compose_installer_accepts_internally_prepared_github_package(self):
         result = self.public_installer('compose')
         self.assertNotEqual(result.returncode, 0)

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Embedded in the standalone Unix installers by scripts/sync-installer-source.py.
 # Location describes the public egress IP, including a configured HTTPS proxy.
 transfer_release_url() {
@@ -58,7 +59,7 @@ transfer_select_source() {
   selected=github; [[ "$country" != CN ]] || selected=jdoss
   if ! transfer_source_probe "$selected" "$version"; then
     other=jdoss; [[ "$selected" != jdoss ]] || other=github
-    transfer_source_probe "$other" "$version" || { printf 'No download source is reachable for %s.\n' "$version" >&2; return 1; }
+    transfer_source_probe "$other" "$version" || return 1
     printf '%s is unavailable; using %s.\n' "$selected" "$other" >&2
     selected=$other
   fi

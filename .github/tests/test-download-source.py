@@ -311,7 +311,12 @@ shutil.copyfile(source,args[args.index('-o')+1])
     def test_install_script_embeds_the_current_native_installer(self):
         source = (ROOT / "install.sh").read_text()
         block = source.split("# BEGIN embedded native installer\n", 1)[1].split("# END embedded native installer\n", 1)[0]
-        result = subprocess.run(["bash", "-c", block + "\ntransfer_embedded_native_installer"], capture_output=True)
+        # The embedded installer can exceed Linux's limit for a single argument.
+        result = subprocess.run(
+            ["bash", "-s"],
+            input=(block + "\ntransfer_embedded_native_installer\n").encode("utf-8"),
+            capture_output=True,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (ROOT / "deploy/native/install.sh").read_bytes())
 

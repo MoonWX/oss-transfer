@@ -123,6 +123,48 @@ async function selectExternal(page: Page) {
   await page.getByLabel("主题", { exact: true }).fill("oss-events");
 }
 
+test("queue fields fit beside the sidebar and rule errors wait for input", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 1050 });
+  await setup(page, true, [{ ...profile, name: "Kafka · 北京测试" }]);
+  await selectExternal(page);
+  await choose(page, "接入方式", "队列直读");
+  await choose(page, "消息格式", "京东云 OSS");
+  const panel = page.getByTestId("create-callback");
+  const rule = panel.getByLabel("通知规则 ID");
+  await expect(rule).toHaveAttribute("required", "");
+  await expect(rule).toHaveAttribute("aria-invalid", "false");
+  await expect(box(page, "队列连接")).toHaveText("Kafka · 北京测试");
+  await page.evaluate(() => document.fonts.ready);
+  for (const select of await panel.getByRole("combobox").all()) {
+    expect(
+      await select.evaluate((el) =>
+        [el, ...el.querySelectorAll("span")].every(
+          (item) => item.scrollWidth <= item.clientWidth + 1,
+        ),
+      ),
+    ).toBe(true);
+  }
+  const channel = panel.getByLabel("主题", { exact: true });
+  expect(await channel.evaluate((el) => el.clientWidth)).toBeGreaterThan(
+    await rule.evaluate((el) => el.clientWidth),
+  );
+  await rule.focus();
+  await rule.blur();
+  await expect(rule).toHaveAttribute("aria-invalid", "true");
+  await rule.fill("../bad");
+  await expect(panel.getByText(/限 1 至 128 位/)).toBeVisible();
+  await rule.fill("oss-transfer.1");
+  await expect(rule).toHaveAttribute("aria-invalid", "false");
+  await panel
+    .getByRole("textbox", { name: "消费组", exact: true })
+    .fill("shared");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "源端删除不影响目标。" }),
+  ).toContainText("与其他任务共用消费组可能漏收事件。");
+});
+
 test("queue drafts and submit payloads contain only fields for the selected binding", () => {
   const q = {
     connectionId: key,

@@ -1777,7 +1777,13 @@ function TransferEditor({
                   {sourceCard}
                   {destinationCard}
                 </Box>
-                <Paper variant="outlined" sx={{ p: { xs: 2, md: 3 } }}>
+                <Paper
+                  variant="outlined"
+                  sx={{
+                    p: { xs: 2, md: 3 },
+                    container: "transfer / inline-size",
+                  }}
+                >
                   <TransferOptions
                     catalog={catalog}
                     form={form}

@@ -153,6 +153,33 @@ for (const [locale, labels, warning] of [
   });
 }
 
+for (const [locale, label] of [
+  ["en-US", "Comparison method"],
+  ["ja-JP", "比較方式"],
+] as const) {
+  test(`${locale} narrow comparison shows the complete metadata choice`, async ({
+    page,
+  }) => {
+    await mockApi(page);
+    await page.addInitScript(
+      (value) => localStorage.setItem("oss-transfer-language", value),
+      locale,
+    );
+    await page.setViewportSize({ width: 320, height: 860 });
+    await page.goto("/tools");
+    const method = page.getByRole("combobox", { name: label });
+    await expect(method).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(
+      await method.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth + 1 &&
+          el.scrollHeight <= el.clientHeight + 1,
+      ),
+    ).toBe(true);
+  });
+}
+
 test("single-page tasks keep page size but have no unused page jump", async ({
   page,
 }) => {

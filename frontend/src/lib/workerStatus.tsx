@@ -29,8 +29,6 @@ import {
 } from "./nodeRegistry";
 
 type State = ReturnType<typeof useApi<WorkerStatusResponse>> & {
-  receivedAt: number | null;
-  now: number;
   stale: boolean;
   nodeLabel: NodeLabels;
   registry: ReturnType<typeof useApi<{ data: NodeRegistry }>>;
@@ -73,15 +71,24 @@ export function WorkerStatusProvider({
   const seen = useRef(
     new Map<string, { processId: string; sequence: number }>(),
   );
-  const [receivedAt, setReceivedAt] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now);
+  // Registry refreshes can change the labels while the status request stalls.
+  // Only a new worker snapshot renews its lifetime.
+  const receivedAt = useRef(0);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    receivedAt.current = Date.now();
+  }, [workers.data]);
   useEffect(() => {
     if (!workers.data) return;
-    setReceivedAt(Date.now());
+    const remaining =
+      receivedAt.current + Math.max(30000, refreshMs * 2) - Date.now();
+    setExpired(remaining <= 0);
+    if (remaining <= 0) return;
+    const timer = setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(timer);
+  }, [workers.data, refreshMs]);
+  useEffect(() => {
+    if (!workers.data) return;
     const messages: string[] = [];
     let reduced = false;
     let recovering = false;
@@ -119,13 +126,10 @@ export function WorkerStatusProvider({
         reduced ? "warning" : recovering ? "info" : "success",
       );
   }, [workers.data, notify, nodeLabel]);
-  const stale =
-    !!workers.error ||
-    receivedAt === null ||
-    now - receivedAt > Math.max(30000, refreshMs * 2);
+  const stale = !!workers.error || !workers.data || expired;
   return (
     <WorkerStatusContext.Provider
-      value={{ ...workers, receivedAt, now, stale, nodeLabel, registry }}
+      value={{ ...workers, stale, nodeLabel, registry }}
     >
       {children}
     </WorkerStatusContext.Provider>

@@ -581,6 +581,13 @@ export function ComparisonForm({
           <SelectField
             fullWidth
             label={t("比对方式")}
+            sx={{
+              "& .MuiSelect-select": {
+                whiteSpace: "normal",
+                height: "auto",
+                overflowWrap: "anywhere",
+              },
+            }}
             value={mode}
             disabled={submitting}
             onChange={(e) => setChoice(e.target.value)}

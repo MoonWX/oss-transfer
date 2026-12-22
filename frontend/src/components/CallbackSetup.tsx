@@ -85,13 +85,16 @@ export function RuleField({
   disabled?: boolean;
   readOnly?: boolean;
 }) {
-  const invalid = !(optional && !rule) && !validRule.test(rule);
+  const [touched, setTouched] = useState(false);
+  const invalid = rule ? !validRule.test(rule) : !optional && touched;
   return (
     <TextField
       size="small"
       fullWidth
       sx={{ minWidth: 0 }}
       label={tr("通知规则 ID")}
+      required={!optional}
+      onBlur={() => setTouched(true)}
       value={rule}
       slotProps={{ inputLabel: { shrink: true }, input: { readOnly } }}
       disabled={disabled}

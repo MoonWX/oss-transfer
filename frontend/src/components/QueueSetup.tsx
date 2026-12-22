@@ -64,9 +64,11 @@ function Hint({ label, hint }: { label: string; hint: string }) {
 
 function Columns({
   template,
+  connection,
   children,
 }: {
   template: string;
+  connection?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -75,11 +77,16 @@ function Columns({
         display: "grid",
         minWidth: 0,
         gap: 1.5,
-        alignItems: "center",
-        gridTemplateColumns: {
-          xs: "minmax(0,1fr)",
-          sm: "repeat(2,minmax(0,1fr))",
-          md: template,
+        alignItems: "start",
+        gridTemplateColumns: "minmax(0,1fr)",
+        "@container transfer (520px <= width < 780px)": {
+          gridTemplateColumns: connection
+            ? "minmax(196px,1fr) minmax(0,1.58fr)"
+            : "repeat(2,minmax(0,1fr))",
+          "& > :last-child:nth-child(odd)": { gridColumn: "1 / -1" },
+        },
+        "@container transfer (min-width: 780px)": {
+          gridTemplateColumns: template,
         },
         "& > *": { minWidth: 0 },
         "& > .MuiButton-root": { whiteSpace: "nowrap" },
@@ -161,10 +168,12 @@ function QueueSwitch({
 }
 
 function ConnectionLabel({ profile }: { profile: QueueProfile }) {
+  const driver = queueFields(profile.type).name;
+  const hasDriver = profile.name.toLowerCase().includes(driver.toLowerCase());
   return (
     <Box
       component="span"
-      title={profile.name + " · " + queueFields(profile.type).name}
+      title={hasDriver ? profile.name : profile.name + " · " + driver}
       sx={{ display: "flex", minWidth: 0, alignItems: "baseline", gap: 1 }}
     >
       <Box
@@ -173,14 +182,16 @@ function ConnectionLabel({ profile }: { profile: QueueProfile }) {
       >
         {profile.name}
       </Box>
-      <Typography
-        component="span"
-        noWrap
-        variant="caption"
-        color="text.secondary"
-      >
-        {queueFields(profile.type).name}
-      </Typography>
+      {!hasDriver && (
+        <Typography
+          component="span"
+          noWrap
+          variant="caption"
+          color="text.secondary"
+        >
+          {driver}
+        </Typography>
+      )}
     </Box>
   );
 }
@@ -469,7 +480,7 @@ export function QueueSetup({
     return (
       <>
         <Columns template="minmax(186px,1.15fr) minmax(0,1fr) minmax(0,1fr)">
-          <Box sx={{ gridColumn: { sm: "1 / -1", md: "auto" } }}>{toggle}</Box>
+          {toggle}
           {method}
           <ProviderField
             placeholder={tr("全部来源")}
@@ -499,6 +510,7 @@ export function QueueSetup({
   return (
     <>
       <Columns
+        connection={!!profile}
         template={
           profile
             ? "minmax(186px,1fr) minmax(0,1.5fr) minmax(0,1fr)"

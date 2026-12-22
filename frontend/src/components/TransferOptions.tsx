@@ -66,7 +66,7 @@ export function TransferSelect({
         slotProps={{
           select: { SelectDisplayProps: { "aria-description": hint } },
         }}
-        sx={{ "& .MuiSelect-select": { pr: "70px !important" } }}
+        sx={{ "& .MuiSelect-select": { pr: "62px !important" } }}
       />
       <Tooltip arrow title={hint} describeChild enterTouchDelay={0}>
         <Box
@@ -121,9 +121,15 @@ export function TransferOptions({
       sx={{
         display: "grid",
         gap: 1.5,
-        gridTemplateColumns: {
-          xs: "1fr",
-          md: syncing
+        gridTemplateColumns: "minmax(0,1fr)",
+        "& > .MuiFormControl-root > .MuiInputBase-root": { flexGrow: 1 },
+        "& .MuiSelect-select": {
+          whiteSpace: "normal",
+          height: "auto",
+          overflowWrap: "anywhere",
+        },
+        "@container transfer (min-width: 520px)": {
+          gridTemplateColumns: syncing
             ? "minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr)"
             : canSync
               ? "minmax(0,1fr) minmax(0,1.5fr)"

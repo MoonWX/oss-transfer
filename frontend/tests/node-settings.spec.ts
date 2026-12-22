@@ -138,6 +138,24 @@ test("renaming and unavailable-node editing do not send an empty root replacemen
   });
 });
 
+test("disconnecting while editing blocks stale concurrency changes", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto("/nodes");
+  await expect(page.getByText("4 / 32", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "编辑节点", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "编辑节点", exact: true });
+  await dialog
+    .getByRole("spinbutton", { name: "子任务并发", exact: true })
+    .fill("16");
+  state.offline();
+  await expect(dialog.getByText("节点离线时无法调整并发。")).toBeVisible();
+  await expect(dialog.getByRole("spinbutton")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "保存节点" })).toBeDisabled();
+  expect(state.writes).toEqual([]);
+});
+
 test("node concurrency applies through the settings dialog and is retained when reopened", async ({
   page,
 }) => {

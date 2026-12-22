@@ -6,7 +6,6 @@ import {
   taskNodeLabels,
   type NodeLabels,
 } from "../lib/nodeRegistry";
-import type { NodeRegistry } from "../lib/nodeRegistry";
 import BatchComparisonDialog from "../components/BatchComparisonDialog";
 import RecoveryOutcome from "../components/RecoveryOutcome";
 import {
@@ -2231,10 +2230,7 @@ export default function TasksPage({
   const health = useWorkerStatus();
   const nodeLabel = useNodeLabels();
   const nodeHealth = useApi("/api/master/local-nodes", refreshMs);
-  const registry = useApi<{ data: NodeRegistry }>(
-    "/api/master/nodes",
-    refreshMs,
-  );
+  const registry = health.registry;
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [direction, setDirection] = useState("");
@@ -2935,9 +2931,19 @@ export default function TasksPage({
             <RefreshControls
               refreshLabel={tr("刷新任务")}
               onRefresh={() =>
-                Promise.all([refresh(), health.refresh(), nodeHealth.refresh()])
+                Promise.all([
+                  refresh(),
+                  health.refresh(),
+                  registry.refresh(),
+                  nodeHealth.refresh(),
+                ])
               }
-              loading={loading || health.loading || nodeHealth.loading}
+              loading={
+                loading ||
+                health.loading ||
+                registry.loading ||
+                nodeHealth.loading
+              }
             />
             <Button
               component={RouterLink}

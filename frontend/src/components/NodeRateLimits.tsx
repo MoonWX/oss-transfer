@@ -248,6 +248,7 @@ export default function NodeRateLimits({
               key={type}
               data-testid={`rate-${ip}-${type}`}
               sx={{
+                containerType: "inline-size",
                 border: 1,
                 borderColor:
                   reduced && !uncertain
@@ -313,12 +314,21 @@ export default function NodeRateLimits({
               <Box
                 sx={{
                   display: "grid",
-                  gridTemplateColumns: {
-                    xs: "1fr",
-                    sm: "repeat(3, minmax(0, 1fr))",
-                  },
+                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
                   gap: 1.25,
                   mt: 2,
+                  "@container (max-width: 360px)": {
+                    gridTemplateColumns: "minmax(0,1fr)",
+                    gap: 0.5,
+                    mt: 1.25,
+                    "& > *": {
+                      display: "flex",
+                      flexWrap: "wrap",
+                      columnGap: 1.25,
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                    },
+                  },
                 }}
               >
                 {[

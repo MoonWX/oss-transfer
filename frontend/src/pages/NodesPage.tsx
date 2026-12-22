@@ -81,6 +81,10 @@ import {
 import SelectField from "../components/SelectField";
 import { knownRuntimeMessage } from "../lib/runtimeMessages";
 
+function disconnected(node?: RegisteredNode, worker?: Worker) {
+  return !!worker?.offline || (!!node?.agent && node.online !== true);
+}
+
 function TransferConcurrencyMode({
   adaptive,
   childrenLimit,
@@ -249,11 +253,14 @@ export default function NodesPage() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const addRequested = params.get("add") === "1";
   const [detailNode, setDetailNode] = useState<RegisteredNode | null>(null);
+  const registeredByAddress = new Map(
+    registry.data?.data?.nodes?.map((node) => [node.address, node]),
+  );
   const knownWorkers = workers.data
     ? [
         ...new Set([
           ...Object.keys(workers.data.workers ?? {}),
-          ...(registry.data?.data?.nodes ?? []).map((node) => node.address),
+          ...registeredByAddress.keys(),
         ]),
       ]
     : [];
@@ -264,12 +271,10 @@ export default function NodesPage() {
       message: t("节点未返回状态，请检查节点服务和网络。"),
     },
   ]);
-  const reachable = entries.filter(([address, worker]) => {
-    const node = registry.data?.data?.nodes?.find(
-      (entry) => entry.address === address,
-    );
-    return worker.success && (!node?.agent || node.online === true);
-  }).length;
+  const reachable = entries.filter(
+    ([address, worker]) =>
+      worker.success && !disconnected(registeredByAddress.get(address), worker),
+  ).length;
   const refresh = () =>
     Promise.all([workers.refresh(), history.refresh(), registry.refresh()]);
   // Agents before local storage limits report no row for them. An offline
@@ -291,7 +296,9 @@ export default function NodesPage() {
     const worker = workers.data?.workers?.[node?.address ?? ""];
     const execution = worker?.executionStatus;
     const concurrencyEditable =
-      !!worker?.success && typeof execution?.objectsPerChild === "number";
+      !!worker?.success &&
+      !disconnected(node, worker) &&
+      typeof execution?.objectsPerChild === "number";
     setNodeEdit({
       original: node?.address ?? null,
       address: node?.address ?? "",
@@ -325,14 +332,19 @@ export default function NodesPage() {
         typeof execution?.maxConcurrentFinalizations === "number",
       // An Agent's connection comes from the registry: a connected Agent can
       // still fail to answer one status read.
-      online: node?.agent
-        ? node.online === true && !worker?.offline
-        : !!worker?.success,
+      online: node?.agent ? !disconnected(node, worker) : !!worker?.success,
       statusRead: !!worker?.success,
     });
   };
+  const lostConnection =
+    nodeEdit?.agent &&
+    nodeEdit.concurrencyEditable &&
+    disconnected(
+      registeredByAddress.get(nodeEdit.address),
+      workers.data?.workers?.[nodeEdit.address],
+    );
   async function saveNodeEdit() {
-    if (!nodeEdit) return;
+    if (!nodeEdit || lostConnection) return;
     if (!nodeEdit.address.trim()) {
       setNodeError(t("请输入节点标识。"));
       return;
@@ -642,9 +654,8 @@ export default function NodesPage() {
             }}
           >
             {entries.map(([ip, worker]) => {
-              const registered = registry.data?.data?.nodes?.find(
-                (node) => node.address === ip,
-              );
+              const registered = registeredByAddress.get(ip);
+              const offline = disconnected(registered, worker);
               const execution = worker.executionStatus;
               const activity = execution
                 ? [
@@ -758,19 +769,15 @@ export default function NodesPage() {
                         size="small"
                         variant="outlined"
                         color={
-                          (
-                            registered?.agent
-                              ? registered.online === true
-                              : worker.success
-                          )
+                          (registered?.agent ? !offline : worker.success)
                             ? "success"
                             : "error"
                         }
                         label={
                           registered?.agent
-                            ? registered.online
-                              ? t("在线")
-                              : t("离线")
+                            ? offline
+                              ? t("离线")
+                              : t("在线")
                             : worker.success
                               ? t("在线")
                               : t("无法连接")
@@ -832,9 +839,8 @@ export default function NodesPage() {
                       )}
                     </Stack>
                   )}
-                  {!worker.success ? (
-                    worker.offline ||
-                    (registered?.agent && registered.online !== true) ? (
+                  {!worker.success || offline ? (
+                    offline ? (
                       // The Master does not ask an Agent that is not connected.
                       <Alert severity="info" sx={{ mx: 2.5, mb: 2.5 }}>
                         {t("节点离线，重新连接后显示运行状态。")}
@@ -1146,7 +1152,7 @@ export default function NodesPage() {
               }
             />
             {nodeEdit?.agent &&
-              (nodeEdit.concurrencyEditable ? (
+              (nodeEdit.concurrencyEditable && !lostConnection ? (
                 <Stack spacing={1.5}>
                   {typeof nodeEdit.initialAdaptive === "boolean" && (
                     <TransferConcurrencyMode
@@ -1293,7 +1299,7 @@ export default function NodesPage() {
                 </Stack>
               ) : (
                 <Typography variant="body2" color="text.secondary">
-                  {!nodeEdit.online
+                  {!nodeEdit.online || lostConnection
                     ? t("节点离线时无法调整并发。")
                     : nodeEdit.statusRead
                       ? t("升级节点后可调整并发。")
@@ -1308,7 +1314,7 @@ export default function NodesPage() {
           </Button>
           <Button
             variant="contained"
-            disabled={nodeSaving}
+            disabled={nodeSaving || lostConnection}
             onClick={() => void saveNodeEdit()}
           >
             {nodeSaving ? t("正在保存…") : t("保存节点")}

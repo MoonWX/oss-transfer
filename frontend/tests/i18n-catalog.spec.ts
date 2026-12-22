@@ -2,12 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreMessages } from "../src/locales/core";
-import { adminMessages } from "../src/locales/admin";
-import { tasksMessages } from "../src/locales/tasks";
-import { updatesMessages } from "../src/locales/updates";
-import { comparisonMessages } from "../src/locales/comparison";
-import { buildCatalog } from "../src/locales/index.ts";
+import { buildCatalog, sourceCatalogs } from "../src/locales/index.ts";
 import { normalizeLocale, translate } from "../src/lib/i18n";
 import "./catalogs";
 
@@ -21,25 +16,26 @@ const parameters = (value: string) =>
   ].sort();
 
 test("all catalog entries have both translations and preserve interpolation parameters", () => {
-  for (const catalog of [
-    coreMessages,
-    adminMessages,
-    tasksMessages,
-    updatesMessages,
-    comparisonMessages,
-  ]) {
+  // One assertion reports all defects without tracing thousands of Playwright steps.
+  const issues: string[] = [];
+  for (const catalog of sourceCatalogs) {
     for (const [source, translations] of Object.entries(catalog)) {
+      const expected = parameters(source).join(", ");
       for (const locale of ["en", "ja"] as const) {
-        expect(translations[locale].trim(), `${locale}: ${source}`).not.toBe(
-          "",
-        );
-        expect(
-          parameters(translations[locale]),
-          `${locale}: ${source}`,
-        ).toEqual(parameters(source));
+        const text = translations[locale];
+        if (!text?.trim()) {
+          issues.push(`${locale}: empty translation for ${source}`);
+          continue;
+        }
+        const actual = parameters(text).join(", ");
+        if (actual !== expected)
+          issues.push(
+            `${locale}: ${source} expected [${expected}], got [${actual}]`,
+          );
       }
     }
   }
+  expect(issues).toEqual([]);
 });
 
 test("literal application message calls have translations", () => {

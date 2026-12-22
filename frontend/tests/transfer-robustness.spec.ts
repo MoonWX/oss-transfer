@@ -174,11 +174,13 @@ test("the task detail says when every node of a running task is offline", async 
   );
 });
 
-test("a download precheck shows the free space of a writable destination", async ({
+test("a download precheck shows free space in the selected units without probing again", async ({
   page,
 }) => {
   await mockApi(page);
+  let probes = 0;
   await page.route("**/api/master/local-transfers/validate", (route) => {
+    probes++;
     const body = route.request().postDataJSON();
     return route.fulfill({
       json: {
@@ -211,6 +213,14 @@ test("a download precheck shows the free space of a writable destination", async
   await page.getByRole("button", { name: "运行预检", exact: true }).click();
   await expect(page.getByText("节点预检通过", { exact: true })).toBeVisible();
   await expect(
-    page.getByText("目标目录可写，可用空间 12.3 GiB", { exact: true }),
+    page.getByText("可用空间：13.2 GB", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "账号设置" }).click();
+  await page.getByRole("menuitemradio", { name: "iB", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByText("可用空间：12.3 GiB", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("节点预检通过", { exact: true })).toBeVisible();
+  expect(probes).toBe(1);
 });

@@ -165,6 +165,30 @@ test("changing cadence retains task data and in-flight work without overlapping 
   ).toHaveLength(1);
 });
 
+test("task filters share each registry poll and refresh manually while paused", async ({
+  page,
+}) => {
+  await installPausedClock(page);
+  const requests = await mockApi(page);
+  await page.addInitScript((key) => localStorage.setItem(key, "0"), storageKey);
+  await page.goto("/tasks");
+  const refresh = page.getByRole("button", { name: "刷新任务" });
+  await advanceUntilVisible(page, refresh);
+  await expect(refresh).toBeEnabled();
+  const count = (path: string) =>
+    requests.filter((request) => request.path === "/api/master/" + path).length;
+  await chooseRefresh(page, "1 秒", true);
+  const previous = count("nodes");
+  const status = count("status");
+  await page.clock.fastForward(1000);
+  await expect.poll(() => count("status")).toBe(status + 1);
+  await expect(refresh).toBeEnabled();
+  await chooseRefresh(page, "暂停", true);
+  expect(count("nodes")).toBe(previous + 1);
+  await refresh.click();
+  await expect.poll(() => count("nodes")).toBe(previous + 2);
+});
+
 test("node polling uses one preference for all feeds, pauses in background and keeps manual refresh", async ({
   page,
 }) => {

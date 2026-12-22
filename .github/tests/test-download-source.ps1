@@ -7,7 +7,7 @@ $tokens=$null; $parseErrors=$null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer,[ref]$tokens,[ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 $names = @('Resolve-InstallLanguage','Get-InstallText','Test-OlderRelease','Get-RecordedVersion','Get-MasterAccessUrl','Show-MasterAccess','Show-InstallationSummary','Show-InitialCredentials','Normalize-ReleaseVersion','Normalize-ReleaseUrl','Test-MasterPackageUrl','Test-ReleaseDownloadUrl','Invoke-SourceRequest','Get-PublicIPCountry','Get-SourceMetadata','Resolve-DownloadSource','Get-RegularZipEntry','Read-ZipEntryText','Get-ZipEntryHash','New-ArchiveManifest','Add-InstallerAsset','New-GitHubPackage','Test-LocalReleaseFile','Find-LocalPackageDirectory','New-LocalPackage','Fetch','Prepare-MasterPackages','Assert-BackupSpace','Maintain-Backups','Commit-Start','Write-UTF8','Assert-DirectoryPath','Assert-RegularFile','Read-PublishedMasterOrigin','Read-InstallationRoot','Resolve-LocalAgentRoot','Protect-File','Protect-Directory','Resolve-BackupDirectory','Prepare-BackupDirectory','New-TemporaryBackup','Remove-TemporaryBackup','Finish-TemporaryBackup')
-$names += 'Remove-InstalledFile'
+$names += @('Remove-InstalledFile','Assert-RequestedRelease','New-LocalAgentCheck','Get-LocalAgentMembership')
 foreach ($definition in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names},$true)) {
     . ([ScriptBlock]::Create($definition.Extent.Text))
 }
@@ -244,6 +244,7 @@ try {
         $script:startupLogLines = 2
         $summary = Show-InstallationSummary 6>&1 | Out-String
         Assert ($summary.Contains('安装成功：master 4.1.22') -and $summary.Contains('访问地址：http://10.1.2.3:18088')) 'Completion missed the actual configured address.'
+        Assert ($summary.Contains('限制来源 IP')) 'Wildcard listener omitted the access warning.'
         Assert ($summary.Contains('数据目录：') -and $summary.Contains('配置文件：') -and $summary.Contains('日志：')) 'Completion paths were not localized.'
         $credentials = Show-InitialCredentials 6>&1 | Out-String
         Assert ($credentials.Contains('初始管理员：admin') -and $credentials.Contains('初始密码：new-password')) 'This launch credentials were not localized.'
@@ -254,6 +255,27 @@ try {
         Assert ((Show-InstallationSummary 6>&1 | Out-String).Contains('Web console: http://10.1.2.3:18088')) 'English summary lost the console URL.'
         [IO.File]::WriteAllText($config,'{}',[Text.UTF8Encoding]::new($false))
         Assert ((Show-MasterAccess 6>&1 | Out-String).Contains('http://10.1.2.3:1685')) 'Older configuration without listen did not use the backend default.'
+        [IO.File]::WriteAllText($config,'{"listen":"[::]:18088"}',[Text.UTF8Encoding]::new($false))
+        Assert ((Show-MasterAccess 6>&1 | Out-String).Contains('Restrict access')) 'IPv6 wildcard listener omitted the access warning.'
+        [IO.File]::WriteAllText($config,'{"listen":"[::1]:18088"}',[Text.UTF8Encoding]::new($false))
+        Assert (-not (Show-MasterAccess 6>&1 | Out-String).Contains('Restrict access')) 'Loopback listener advertised exposure on all interfaces.'
+    }
+    Check 'local Agent credential check bypasses proxies and rejects redirects' {
+        foreach ($origin in @('http://127.0.0.1:1685','http://[::1]:1685')) {
+            $request = New-LocalAgentCheck $origin
+            Assert ($null -eq $request.Proxy -and -not $request.AllowAutoRedirect) 'Local membership check may leak the Agent token.'
+            Assert ($request.RequestUri.AbsoluteUri -ceq ($origin+'/api/auth/current')) 'Local membership check changed the published Master address.'
+        }
+        function New-LocalAgentCheck {
+            $request = [PSCustomObject]@{ Headers=@{} }
+            $request | Add-Member ScriptMethod GetResponse {
+                $response = [PSCustomObject]@{ StatusCode=302 }
+                $response | Add-Member ScriptMethod Dispose {}
+                return $response
+            }
+            return $request
+        }
+        Reject { Get-LocalAgentMembership 'http://127.0.0.1:1685' 'fixture' } 'Unexpected status'
     }
     Check 'combined installation prints Master credentials once even when the Agent step fails' {
         $combined = @($ast.FindAll({param($node)
@@ -288,11 +310,17 @@ $script:logFile=$masterLog; $script:startupLogLines=1
         [IO.File]::WriteAllText($fixturePath,$fixtureSource,[Text.UTF8Encoding]::new($true))
         function Get-LocalAccessAddress { return '127.0.0.1' }
         function Read-PublishedMasterOrigin { if ($scenario -eq 'prepare-failure') { throw 'fixture Agent preparation failed' }; return 'http://127.0.0.1:18088' }
-        function Invoke-Native { return '{"success":true,"data":{"inviteToken":"fixture-invitation"}}' }
+        function Invoke-Native {
+            Assert ($env:NO_PROXY -ceq '*') 'Local invitation used the download proxy.'
+            if ($scenario -eq 'invite-failure') { throw 'fixture Agent invitation failed' }
+            return '{"success":true,"data":{"inviteToken":"fixture-invitation"}}'
+        }
         $savedProgramFiles=$env:ProgramFiles
+        $previousNoProxy=$env:NO_PROXY
         try {
             $env:ProgramFiles=$work
-            foreach ($scenario in @('success','agent-failure','prepare-failure')) {
+            $env:NO_PROXY='mirror.example.test'
+            foreach ($scenario in @('success','agent-failure','prepare-failure','invite-failure')) {
                 $env:OSS_TRANSFER_FIXTURE_AGENT_FAIL=if($scenario -eq 'agent-failure'){'1'}else{'0'}
                 $output = & {
                     try { & $fixturePath } catch { Write-Output ('Caught: '+$_.Exception.Message) }
@@ -303,9 +331,11 @@ $script:logFile=$masterLog; $script:startupLogLines=1
                 Assert ($script:logFile -ceq $masterLog -and $script:startupLogLines -eq 1 -and $Role -eq 'master') 'Agent child script overwrote Master scope.'
                 if($scenario -eq 'success') { Assert ($output.Contains('Master and local Agent installed successfully.')) "Combined installation did not finish: $output" }
                 else { Assert ($output.Contains('Caught: fixture Agent')) "Expected Agent failure did not occur: $scenario." }
+                Assert ($env:NO_PROXY -ceq 'mirror.example.test') 'Local invitation changed download proxy settings.'
             }
         } finally {
             $env:ProgramFiles=$savedProgramFiles
+            $env:NO_PROXY=$previousNoProxy
             Remove-Item Env:OSS_TRANSFER_FIXTURE_AGENT_FAIL -ErrorAction SilentlyContinue
         }
     }
@@ -721,6 +751,10 @@ if ($ErrorActionPreference -ne 'Stop') { throw 'Caller error preference was chan
     }
     Check 'version validation' {
         Assert ((Normalize-ReleaseVersion '4.1.5') -ceq 'v4.1.5') 'Version normalization failed.'
+        Assert-RequestedRelease 'latest' '4.1.56' ''
+        Assert-RequestedRelease 'v4.1.57' '4.1.57' $work
+        Reject { Assert-RequestedRelease 'v4.1.57' '4.1.56' $work } 'Local release files are version 4.1.56'
+        Reject { Assert-RequestedRelease 'v4.1.57' '4.1.56' '' } 'download source returned version 4.1.56'
         foreach ($invalid in @('main','../v4.1.5','v4.1.5?x','V4.1.5',"v4.1.5`n")) { Reject { Normalize-ReleaseVersion $invalid } 'Version must' }
     }
     Check 'CN public IP selects OSS and pins latest' {

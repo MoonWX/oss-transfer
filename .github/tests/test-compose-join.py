@@ -89,6 +89,76 @@ class ComposeJoin(unittest.TestCase):
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
 
+    def master(self, *args, first_status='200'):
+        (self.root / 'manifest.tsv').write_text(
+            f'format\toss-transfer-go-v1\nversion\t{DOWNLOAD.TAG[1:]}\ncommit\t{DOWNLOAD.COMMIT}\n')
+        (self.bin / 'curl').write_text('''#!/bin/sh
+printf 'curl %s\\n' "$*" >> "$DOCKER_LOG"
+if test -f "$DOCKER_STATE/probed"; then printf '200'
+else touch "$DOCKER_STATE/probed"; printf '%s' "$PROBE_STATUS"; fi
+''')
+        (self.bin / 'hostname').write_text('#!/bin/sh\necho 10.1.2.3\n')
+        (self.bin / 'hostname').chmod(0o755)
+        env = dict(self.base.env, TMPDIR=str(self.root), DOCKER_LOG=str(self.log),
+                   DOCKER_STATE=str(self.state), EXPECTED_COMMIT=DOWNLOAD.COMMIT, UP='ok',
+                   PROBE_STATUS=first_status)
+        return subprocess.run(
+            ['bash', str(ROOT / 'install.sh'), '--yes', '--lang', 'en', '--role', 'master',
+             '--method', 'compose', '--offline', '--package-dir', str(self.root),
+             '--install-dir', str(self.service), '--data-dir', str(self.data), *args],
+            env=env, text=True, capture_output=True, timeout=30)
+
+    def check_publication(self, options, mapping, probe, url, wildcard=False):
+        result = self.master(*options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        compose = self.service / 'docker-compose.yml'
+        original = compose.read_text()
+        self.assertIn("    ports: ['" + mapping + ":1685']", original)
+        self.assertIn("    command: ['oss-transfer-master', '--data-dir', '/data']", original)
+        self.assertNotIn('--listen', original)
+        self.assertIn('http://' + probe + '/healthz', self.calls())
+        self.assertIn('--globoff', self.calls())
+        self.assertIn('--noproxy *', self.calls())
+        self.assertIn('Web UI: http://' + url + '\n', result.stdout)
+        self.assertEqual('all interfaces' in result.stdout, wildcard)
+        for retry in (options, ['--upgrade']):
+            again = self.master(*retry)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(compose.read_text(), original)
+        self.assertEqual(self.calls().count(' up -d'), 1)
+
+    def test_local_ipv4_publication_keeps_container_internal_port(self):
+        self.check_publication(['--listen', '127.0.0.1:18085'], '127.0.0.1:18085',
+                               '127.0.0.1:18085', '127.0.0.1:18085')
+
+    def test_local_ipv6_publication_probes_bracketed_address(self):
+        self.check_publication(['--listen', '[::1]:18085'], '[::1]:18085',
+                               '[::1]:18085', '[::1]:18085')
+
+    def test_health_redirect_does_not_signal_readiness(self):
+        result = self.master('--listen', '127.0.0.1:18085', first_status='302')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls().count('http://127.0.0.1:18085/healthz'), 2)
+
+    def test_original_compose_port_and_warning_when_exposed(self):
+        self.check_publication(['--port', '18085'], '18085', '127.0.0.1:18085', '10.1.2.3:18085', True)
+        config = self.service / 'docker-compose.yml'
+        original = config.read_bytes()
+        mismatch = self.master('--listen', '127.0.0.1:18085')
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn('ports', mismatch.stderr)
+        self.assertEqual(original, config.read_bytes())
+
+    def test_invalid_bindings_do_not_start_compose(self):
+        for binding in ('127.0.0.1:0', '[::1]:65536', '127.0.0.1:123:456', '::1:123',
+                        '127.0.0.1', '[::1]:1685/tcp', '127.0.0.1:443\n', '127.0.0.1:80-81'):
+            with self.subTest(binding=binding):
+                result = self.master('--listen', binding)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.service.exists())
+                self.assertFalse(self.data.exists())
+                self.assertEqual(self.calls(), '')
+
     def test_offline_image_must_match_before_creating_files(self):
         docker = self.bin / "docker"
         docker.write_text(DOCKER.replace('"$EXPECTED_COMMIT"', '"wrong"'))

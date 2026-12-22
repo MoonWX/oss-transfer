@@ -227,6 +227,18 @@ transfer_source_member() {
 
 transfer_source_text() { if [[ "${OSS_TRANSFER_INSTALL_LANG:-en}" == zh ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 
+# A proxy or a stale mirror may serve a different, valid release for a pinned
+# URL. Check before fetching any program, including the native installer.
+transfer_check_version() {
+  local requested=$1 actual=$2 directory=$3
+  [[ "$requested" == latest || "$requested" == "$actual" ]] && return 0
+  if [[ -n "$directory" ]]; then
+    transfer_source_error "$(transfer_source_text "Local release files are version $actual, not $requested; remove --version or use --source to download" "本地安装包版本为 ${actual}，不是 ${requested}；请去掉 --version，或使用 --source 在线下载")"
+  else
+    transfer_source_error "$(transfer_source_text "Requested v$requested but the download source returned v$actual. Check the release URL or choose another source." "指定版本为 v${requested}，下载源返回了 v${actual}。请检查下载地址或更换下载源。")"
+  fi
+}
+
 # Verify a platform archive through its internal SHA256SUMS and VERSION, then
 # write manifest.tsv beside it in WORK. An empty expected version accepts the
 # version recorded in the archive (an offline copy has no external metadata).
@@ -459,7 +471,6 @@ force=0
 yes=0
 user_service=0
 startup_timeout=120
-local_detected=0
 local_stage=
 lang=${OSS_TRANSFER_INSTALL_LANG:-}
 # Service definition locations; isolated tests replace them.
@@ -1299,6 +1310,16 @@ console_url() {
   [[ "$host" != *:* ]] || host=[$host]
   printf 'http://%s:%s\n' "$host" "$port"
 }
+print_console_access() {
+  local binding
+  # Reinstalls keep the existing configuration, even when the initial
+  # installation default would have published another address.
+  binding=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
+  case "${binding%:*}" in
+    ''|0.0.0.0|'[::]') say 'Web UI listens on all interfaces. Restrict access to trusted IPs.' 'Web 控制台监听所有网卡，请限制来源 IP。';;
+  esac
+  printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+}
 background_status() {
   local bg_parent bg_child request
   background_processes "$unit" || return 1
@@ -1411,7 +1432,7 @@ background_control() {
           if ((agent_waiting_for_master)); then say "$service_name waiting for Master." "$service_name 正在等待 Master。"
           else say "$service_name started." "$service_name 已启动。"; fi
         fi
-        if [[ "$role" == master ]]; then printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"; fi
+        if [[ "$role" == master ]]; then print_console_access; fi
       done
     done
   done
@@ -1943,7 +1964,6 @@ if [[ -z "$release_url" && -z "$package_dir" ]]; then
   # A copied offline bundle beside this installer (or in the current
   # directory) is used directly and never triggers a download.
   if [[ "$source" == auto ]] && package_dir=$(transfer_local_package_dir "${BASH_SOURCE[0]:-}" "$platform" "$arch"); then
-    local_detected=1
     printf '%s: %s\n' "$(say 'Using local release files (offline)' '使用本地安装包目录（离线）')" "$package_dir"
   else
     package_dir=
@@ -2286,8 +2306,10 @@ fetch manifest.tsv
 [[ $(awk -F '\t' '$1=="format"{print $2}' "$work/manifest.tsv") == oss-transfer-go-v1 ]] || fail 'Unknown release format'
 version=$(awk -F '\t' '$1=="version"{print $2}' "$work/manifest.tsv")
 [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]] || fail 'Invalid release version'
-if ((local_detected)) && [[ "$requested_version" != latest && "$requested_version" != "$version" ]]; then
-  fail "$(say "Local release files are version $version, not $requested_version; remove --version or use --source to download" "本地安装包版本为 ${version}，不是 ${requested_version}；请去掉 --version，或使用 --source 在线下载")"
+transfer_check_version "$requested_version" "$version" "$package_dir" || exit 1
+if [[ -n "$release_url" && -n "${OSS_TRANSFER_INSTALL_MANIFEST_SHA256:-}" ]]; then
+  [[ $(sha256 "$work/manifest.tsv") == "$OSS_TRANSFER_INSTALL_MANIFEST_SHA256" ]] ||
+    fail "$(say 'The download source changed during installation. Retry with a consistent release.' '安装期间下载源的清单已变更。请在版本一致后重试。')"
 fi
 if [[ "$release_url" == */latest ]]; then
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail 'Invalid latest release version'
@@ -2903,7 +2925,7 @@ if commit_start; then
 fi
 if ! publish_master_packages; then
   if [[ "$role" == master ]]; then
-    printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+    print_console_access
     print_initial_credentials
   fi
   fail "$(say 'Service installed, but could not retain Agent packages; rerun the installer to repair the package cache' '服务已就绪，但 Agent 安装包保存失败。请重新运行安装脚本修复。')"
@@ -2926,6 +2948,6 @@ else
 fi
 report_result installed
 if [[ "$role" == master ]]; then
-  printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+  print_console_access
 fi
 print_initial_credentials

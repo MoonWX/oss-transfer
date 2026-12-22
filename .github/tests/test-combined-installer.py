@@ -90,6 +90,8 @@ origin = os.environ['MASTER_ORIGIN']
 expected = 'header = "Authorization: Bearer '+os.environ['ACCEPTED_AGENT_TOKEN']+'"\n'
 if origin+'/api/auth/current' not in args or config != expected:
     sys.exit(22)
+if '--write-out' in args:
+    print(os.environ.get('VERIFY_HTTP_STATUS', '200'), end='')
 '''
 
 
@@ -241,6 +243,77 @@ class CombinedInstallerTests(unittest.TestCase):
         self.assertEqual([event['event'] for event in self.events()], ['native', 'verify', 'native'])
         self.assert_agent_origin(origin)
 
+    def test_local_identity_check_does_not_send_credentials_to_the_proxy(self):
+        self.seed_agent()
+        for origin in ('http://127.0.0.1:1685', 'http://[::1]:1685', 'http://10.0.0.2:1685'):
+            with self.subTest(origin=origin):
+                self.events_file.unlink(missing_ok=True)
+                result = self.run_installer('--role', 'master', MASTER_ORIGIN=origin,
+                                            http_proxy='http://proxy.invalid:8080', no_proxy='')
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                args = next(e['args'] for e in self.events() if e['event'] == 'verify')
+                self.assertIn('--noproxy', args)
+                self.assertEqual(args[args.index('--noproxy')+1], '*')
+                self.assertNotIn('same-cluster-token', ' '.join(args)+result.stdout+result.stderr)
+
+    def test_local_identity_check_does_not_accept_a_redirect(self):
+        self.seed_agent()
+        result = self.run_installer('--role', 'master', VERIFY_HTTP_STATUS='302')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([e['event'] for e in self.events()], ['native', 'verify'])
+        self.assertNotIn('same-cluster-token', result.stdout+result.stderr)
+
+    def mirror_install(self, version):
+        self.shell_script('launchctl', 'exit 1')
+        self.script('curl', r'''
+import os, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+url = next(a for a in args if a.startswith('https://'))
+filename = url.rsplit('/', 1)[1]
+fetched = Path(os.environ['FETCHED'])
+repeat = fetched.exists() and filename in fetched.read_text().splitlines()
+with open(os.environ['FETCHED'], 'a') as log:
+    print(filename, file=log)
+target = Path(args[args.index('-o')+1])
+shutil.copyfile(Path(os.environ['MIRROR'])/filename, target)
+if filename == 'manifest.tsv' and repeat:
+    with target.open('ab') as out:
+        out.write(b'\n')
+''')
+        fetched = self.directory/'fetched'
+        home = self.directory.resolve()
+        result = subprocess.run(
+            ['bash', str(INSTALLER), '--yes', '--lang', 'en', '--role', 'master', '--without-agent', '--user',
+             '--root-dir', str(self.cluster.resolve()), '--cli-path', str(home/'bin/oss-transfer-cli'), '--version', version,
+             '--release-url', 'https://mirror.invalid/'+version],
+            env=dict(self.environment, HOME=str(home), TMPDIR=str(home), FIXTURE_OS='Darwin',
+                     MIRROR=str(self.packages), FETCHED=str(fetched)),
+            text=True, capture_output=True, timeout=20, cwd=home)
+        return result, fetched.read_text().splitlines()
+
+    def test_remote_mirror_must_match_requested_version_before_fetching_installer(self):
+        # A stale mirror can return a well-formed release for a different version.
+        result, fetched = self.mirror_install('v4.1.22')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('4.1.21', result.stderr)
+        self.assertIn('4.1.22', result.stderr)
+        self.assertEqual(fetched, ['manifest.tsv'])
+        self.assertEqual(self.events(), [])
+
+    def test_native_fetch_rejects_a_changed_manifest_for_the_same_version(self):
+        # Exercise the real native manifest check, before any package or service is touched.
+        native = (ROOT/'deploy/native/install.sh').read_bytes()
+        (self.packages/'native-install.sh').write_bytes(native)
+        (self.packages/'manifest.tsv').write_text(
+            'format\toss-transfer-go-v1\nversion\t4.1.21\ncommit\t'+'a'*40+'\n'+
+            'asset\tnative-install.sh\t'+hashlib.sha256(native).hexdigest()+'\t'+str(len(native))+'\n')
+        result, fetched = self.mirror_install('v4.1.21')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('download source changed', result.stderr, result.stdout+result.stderr)
+        self.assertEqual(fetched, ['manifest.tsv', 'native-install.sh', 'manifest.tsv'])
+        self.assertFalse((self.cluster/'master/bin/install.tsv').exists())
+
     def test_foreign_legacy_agent_is_rejected_before_agent_installation(self):
         install = self.seed_agent(legacy=True, token='otcli1.other-cluster-token')
         before = (install/'install.tsv').read_bytes()
@@ -385,7 +458,7 @@ class CombinedInstallerTests(unittest.TestCase):
         wrapper = source[source.index('# END embedded native installer\n'):]
         functions = ''
         for name in ('say', 'default_install_dir', 'existing_install_dir', 'retained_role_config', 'recorded_version',
-                     'release_kind', 'print_native_plan'):
+                     'release_kind', 'print_listen_plan', 'print_native_plan'):
             start = wrapper.index('\n'+name+'() {')+1
             end = wrapper.index('\n}\n', start) if not wrapper[start:wrapper.index('\n', start)].endswith('}') else wrapper.index('\n', start)
             functions += wrapper[start:end+1] + ('}\n' if wrapper[end:end+3] == '\n}\n' else '\n')
@@ -454,11 +527,41 @@ class CombinedInstallerTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan, 'Installation plan:\n  Role: Master + local Agent\n  Version: 4.2.0-rc.1 (prerelease)\n'
                                f'  Programs: {self.cluster}/master/bin\n  Data: {self.cluster}/master/data\n'
-                               '  Service: oss-transfer-master\n  Listen: 0.0.0.0:1685\n')
+                               '  Service: oss-transfer-master\n  Listen: 0.0.0.0:1685 (all interfaces, restrict source IPs)\n')
         plan = self.plan(role='agent', with_agent='0', version='4.2.0', lang='zh')
         self.assertIn('角色: 执行节点\n  版本: 4.2.0\n', plan)
         self.assertNotIn('预发布', plan)
         self.assertNotIn('监听地址', plan)
+
+    def test_master_plan_explains_the_effective_interface_before_confirming(self):
+        for binding in ('127.0.0.1:1685', '[::1]:2345'):
+            plan = self.plan(lang='zh', listen=binding)
+            self.assertIn(binding+'（仅本机，远程 Agent 无法接入）', plan)
+            self.assertNotIn('所有网卡', plan)
+        self.assertIn('所有网卡，请限制来源 IP', self.plan(lang='zh', listen='[::]:2345'))
+        self.assertNotIn('all interfaces', self.plan(listen='10.0.0.1:1685'))
+        self.assertNotIn('Listen:', self.plan(adopt_config='/existing/config.json'))
+
+    def test_custom_port_prompt_also_accepts_a_loopback_binding(self):
+        source = INSTALLER.read_text()
+        start = source.index('if ((yes == 0 && quick == 0))')
+        end = source.index('[[ -z "$package_dir" || -z "$release_url" ]]', start)
+        # Stub only the existing input prompt, keeping the actual validation.
+        script = '''set -euo pipefail
+yes=0 quick=0 role=master listen="" upgrade=0 adopt_config="" port=1685 compose_host="" method=$1
+reply=$2
+say() { printf '%s' "$1"; }
+prompt() { printf -v "$1" '%s' "$reply"; }
+fail() { exit 1; }
+''' + source[start:end] + '''printf '%s|%s|%s' "$listen" "$port" "$compose_host"'''
+        for method in ('native', 'compose'):
+            for reply, host in (('1678', ''), ('127.0.0.1:1678', '127.0.0.1'), ('[::1]:1678', '[::1]')):
+                result = subprocess.run(['bash', '-c', script, '_', method, reply], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, (reply if host else '')+'|1678|'+(host if method == 'compose' else ''))
+            for reply in ('127.0.0.1:0', '[::1]:65536', '127.0.0.1:1:2', '1685;true', '10.0.0.1:1685'):
+                result = subprocess.run(['bash', '-c', script, '_', method, reply], capture_output=True)
+                self.assertNotEqual(result.returncode, 0, reply)
 
     def test_background_install_explains_restart_before_confirmation(self):
         for options in (dict(no_systemd='1'), dict(user_service='1')):

@@ -231,6 +231,18 @@ transfer_source_member() {
 
 transfer_source_text() { if [[ "${OSS_TRANSFER_INSTALL_LANG:-en}" == zh ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 
+# A proxy or a stale mirror may serve a different, valid release for a pinned
+# URL. Check before fetching any program, including the native installer.
+transfer_check_version() {
+  local requested=$1 actual=$2 directory=$3
+  [[ "$requested" == latest || "$requested" == "$actual" ]] && return 0
+  if [[ -n "$directory" ]]; then
+    transfer_source_error "$(transfer_source_text "Local release files are version $actual, not $requested; remove --version or use --source to download" "本地安装包版本为 ${actual}，不是 ${requested}；请去掉 --version，或使用 --source 在线下载")"
+  else
+    transfer_source_error "$(transfer_source_text "Requested v$requested but the download source returned v$actual. Check the release URL or choose another source." "指定版本为 v${requested}，下载源返回了 v${actual}。请检查下载地址或更换下载源。")"
+  fi
+}
+
 # Verify a platform archive through its internal SHA256SUMS and VERSION, then
 # write manifest.tsv beside it in WORK. An empty expected version accepts the
 # version recorded in the archive (an offline copy has no external metadata).
@@ -662,6 +674,18 @@ transfer_source_member() {
 
 transfer_source_text() { if [[ "${OSS_TRANSFER_INSTALL_LANG:-en}" == zh ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 
+# A proxy or a stale mirror may serve a different, valid release for a pinned
+# URL. Check before fetching any program, including the native installer.
+transfer_check_version() {
+  local requested=$1 actual=$2 directory=$3
+  [[ "$requested" == latest || "$requested" == "$actual" ]] && return 0
+  if [[ -n "$directory" ]]; then
+    transfer_source_error "$(transfer_source_text "Local release files are version $actual, not $requested; remove --version or use --source to download" "本地安装包版本为 ${actual}，不是 ${requested}；请去掉 --version，或使用 --source 在线下载")"
+  else
+    transfer_source_error "$(transfer_source_text "Requested v$requested but the download source returned v$actual. Check the release URL or choose another source." "指定版本为 v${requested}，下载源返回了 v${actual}。请检查下载地址或更换下载源。")"
+  fi
+}
+
 # Verify a platform archive through its internal SHA256SUMS and VERSION, then
 # write manifest.tsv beside it in WORK. An empty expected version accepts the
 # version recorded in the archive (an offline copy has no external metadata).
@@ -894,7 +918,6 @@ force=0
 yes=0
 user_service=0
 startup_timeout=120
-local_detected=0
 local_stage=
 lang=${OSS_TRANSFER_INSTALL_LANG:-}
 # Service definition locations; isolated tests replace them.
@@ -1734,6 +1757,16 @@ console_url() {
   [[ "$host" != *:* ]] || host=[$host]
   printf 'http://%s:%s\n' "$host" "$port"
 }
+print_console_access() {
+  local binding
+  # Reinstalls keep the existing configuration, even when the initial
+  # installation default would have published another address.
+  binding=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
+  case "${binding%:*}" in
+    ''|0.0.0.0|'[::]') say 'Web UI listens on all interfaces. Restrict access to trusted IPs.' 'Web 控制台监听所有网卡，请限制来源 IP。';;
+  esac
+  printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+}
 background_status() {
   local bg_parent bg_child request
   background_processes "$unit" || return 1
@@ -1846,7 +1879,7 @@ background_control() {
           if ((agent_waiting_for_master)); then say "$service_name waiting for Master." "$service_name 正在等待 Master。"
           else say "$service_name started." "$service_name 已启动。"; fi
         fi
-        if [[ "$role" == master ]]; then printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"; fi
+        if [[ "$role" == master ]]; then print_console_access; fi
       done
     done
   done
@@ -2378,7 +2411,6 @@ if [[ -z "$release_url" && -z "$package_dir" ]]; then
   # A copied offline bundle beside this installer (or in the current
   # directory) is used directly and never triggers a download.
   if [[ "$source" == auto ]] && package_dir=$(transfer_local_package_dir "${BASH_SOURCE[0]:-}" "$platform" "$arch"); then
-    local_detected=1
     printf '%s: %s\n' "$(say 'Using local release files (offline)' '使用本地安装包目录（离线）')" "$package_dir"
   else
     package_dir=
@@ -2721,8 +2753,10 @@ fetch manifest.tsv
 [[ $(awk -F '\t' '$1=="format"{print $2}' "$work/manifest.tsv") == oss-transfer-go-v1 ]] || fail 'Unknown release format'
 version=$(awk -F '\t' '$1=="version"{print $2}' "$work/manifest.tsv")
 [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$ ]] || fail 'Invalid release version'
-if ((local_detected)) && [[ "$requested_version" != latest && "$requested_version" != "$version" ]]; then
-  fail "$(say "Local release files are version $version, not $requested_version; remove --version or use --source to download" "本地安装包版本为 ${version}，不是 ${requested_version}；请去掉 --version，或使用 --source 在线下载")"
+transfer_check_version "$requested_version" "$version" "$package_dir" || exit 1
+if [[ -n "$release_url" && -n "${OSS_TRANSFER_INSTALL_MANIFEST_SHA256:-}" ]]; then
+  [[ $(sha256 "$work/manifest.tsv") == "$OSS_TRANSFER_INSTALL_MANIFEST_SHA256" ]] ||
+    fail "$(say 'The download source changed during installation. Retry with a consistent release.' '安装期间下载源的清单已变更。请在版本一致后重试。')"
 fi
 if [[ "$release_url" == */latest ]]; then
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail 'Invalid latest release version'
@@ -3338,7 +3372,7 @@ if commit_start; then
 fi
 if ! publish_master_packages; then
   if [[ "$role" == master ]]; then
-    printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+    print_console_access
     print_initial_credentials
   fi
   fail "$(say 'Service installed, but could not retain Agent packages; rerun the installer to repair the package cache' '服务已就绪，但 Agent 安装包保存失败。请重新运行安装脚本修复。')"
@@ -3361,7 +3395,7 @@ else
 fi
 report_result installed
 if [[ "$role" == master ]]; then
-  printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"
+  print_console_access
 fi
 print_initial_credentials
 OSS_TRANSFER_EMBEDDED_NATIVE_INSTALLER
@@ -3508,6 +3542,13 @@ function Normalize-ReleaseVersion([string]$Value) {
     if ($Value -ceq 'latest') { return $Value }
     if ($Value -cnotmatch '^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z') { throw 'Version must be latest or a release such as v4.1.5.' }
     return 'v' + ($Value -replace '^v','')
+}
+function Assert-RequestedRelease([string]$Requested,[string]$Actual,[string]$Directory) {
+    if ($Requested -ceq 'latest' -or $Requested -ceq ('v'+$Actual)) { return }
+    if ($Directory) {
+        throw ((Get-InstallText 'Local release files are version {0}, not {1}. Check -PackageDir or -Version.' '本地安装包版本为 {0}，需要 {1}。请检查 -PackageDir 或 -Version。') -f $Actual,$Requested.Substring(1))
+    }
+    throw ((Get-InstallText 'The download source returned version {0}, expected {1}.' '下载源返回的版本为 {0}，需要 {1}。') -f $Actual,$Requested.Substring(1))
 }
 # Mirrors transfer_version_older in release-version.sh: $true when release
 # $Candidate has lower Semantic Versioning precedence than $Recorded
@@ -4039,7 +4080,6 @@ function Invoke-Uninstall {
 $Version = Normalize-ReleaseVersion $Version
 # PowerShell names are case-insensitive: $version later holds the manifest version.
 $requestedVersion = $Version
-$localDetected = $false
 $sourceWork = $null
 try {
 if ($env:OS -ne 'Windows_NT') { throw 'This installer requires Windows.' }
@@ -4099,7 +4139,6 @@ $arch = switch ($architecture) { 'x64' {'amd64'} 'arm64' {'arm64'} default {thro
 if (-not $ReleaseUrl -and -not $PackageDir -and $Source -eq 'auto') {
     $PackageDir = Find-LocalPackageDirectory $PSScriptRoot $arch
     if ($PackageDir) {
-        $localDetected = $true
         Write-Host ((Get-InstallText 'Using local release files (offline): {0}' '使用本地安装包目录（离线）：{0}') -f $PackageDir)
     }
 }
@@ -4266,6 +4305,26 @@ function Read-PublishedMasterOrigin([string]$Directory) {
     # Preserve the actual listener's origin, including [::1]. Guessing an IPv4
     # loopback from 0.0.0.0 would no longer match the private CLI credential.
     return $origin
+}
+function New-LocalAgentCheck([string]$Origin) {
+    # Only this local control request bypasses proxies. The Agent token must
+    # never follow a redirect or be sent through a configured download proxy.
+    $request = [Net.WebRequest]::Create($Origin+'/api/auth/current')
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 10000
+    $request.ReadWriteTimeout = 10000
+    return $request
+}
+function Get-LocalAgentMembership([string]$Origin,[string]$Token) {
+    $request = New-LocalAgentCheck $Origin
+    $request.Headers['Authorization'] = 'Bearer '+$Token
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200) { throw 'Unexpected status from the local Master.' }
+        $reader = [IO.StreamReader]::new($response.GetResponseStream())
+        try { return ($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+    } finally { $response.Dispose() }
 }
 function Resolve-LocalAgentRoot([string]$SelectedRoot,[bool]$ExplicitRoot,[string]$MasterInstall,[string]$LegacyMaster) {
     if ($ExplicitRoot) { return $SelectedRoot }
@@ -4727,6 +4786,9 @@ function Show-MasterAccess {
     if ($settings.PSObject.Properties['listen'] -and $settings.listen) { $binding = [string]$settings.listen }
     $url = Get-MasterAccessUrl $binding (Get-LocalAccessAddress)
     Write-Host ((Get-InstallText 'Web console: {0}' '访问地址：{0}') -f $url) -ForegroundColor Cyan
+    if ($binding -match '^(?:0\.0\.0\.0|\[::\])?:[0-9]+$') {
+        Write-Host (Get-InstallText 'Web UI listens on all interfaces. Restrict access to trusted IPs.' 'Web 控制台监听所有网卡，请限制来源 IP。') -ForegroundColor Yellow
+    }
 }
 function Show-InstallationSummary {
     if ($Role -eq 'agent' -and $script:agentWaitingForMaster) {
@@ -4758,9 +4820,7 @@ try {
     if ($versions.Count -ne 1) { throw 'Invalid version entry.' }
     $version = ($versions[0] -split "`t")[1]
     if ($version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$') { throw 'Invalid release version.' }
-    if ((Get-Variable localDetected -ValueOnly -ErrorAction SilentlyContinue) -and $requestedVersion -ne 'latest' -and $requestedVersion -cne ('v'+$version)) {
-        throw ((Get-InstallText 'Local release files are version {0}, not {1}; remove -Version or use -Source to download.' '本地安装包版本为 {0}，不是 {1}；请去掉 -Version，或使用 -Source 在线下载。') -f $version,$requestedVersion.Substring(1))
-    }
+    Assert-RequestedRelease $requestedVersion $version $PackageDir
     if ($ReleaseUrl.EndsWith('/latest',[StringComparison]::Ordinal)) {
         if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw 'Invalid latest release version.' }
         $latestHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
@@ -5086,7 +5146,7 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
             Assert-RegularFile $grantPath
             $grant = Get-Content -LiteralPath $grantPath -Raw | ConvertFrom-Json
             try {
-                $membership = Invoke-RestMethod -UseBasicParsing -Uri ($localMaster+'/api/auth/current') -Headers @{Authorization=('Bearer '+$grant.token)} -TimeoutSec 10
+                $membership = Get-LocalAgentMembership $localMaster $grant.token
                 if (-not $membership.success -or $membership.user.username -notlike 'local:agent:*') { throw 'Agent identity not recognized.' }
             } catch { throw 'The existing local Agent could not be verified as a member of this Master. Its data was left unchanged.' }
         }
@@ -5098,10 +5158,13 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
         try {
             if (-not $retainedAgent) {
                 $savedAuthToken = $env:OSS_TRANSFER_AUTH_TOKEN
+                $savedNoProxy = $env:NO_PROXY
                 try {
                     Remove-Item Env:OSS_TRANSFER_AUTH_TOKEN -ErrorAction SilentlyContinue
+                    $env:NO_PROXY = '*'
                     $invitation = (Invoke-Native $CliPath @('--host',$localMaster,'--json','agent','invite','--label',$env:COMPUTERNAME,'--master-url',$localMaster) | Out-String) | ConvertFrom-Json
                 } finally {
+                    $env:NO_PROXY = $savedNoProxy
                     if ($savedAuthToken) { $env:OSS_TRANSFER_AUTH_TOKEN = $savedAuthToken }
                 }
                 if (-not $invitation.success -or -not $invitation.data.inviteToken) { throw 'Could not invite the local Agent.' }
@@ -5410,7 +5473,9 @@ start() {
   host=${listen%:*} port=${listen##*:}
   host=${host#[}; host=${host%]}
   case "$host" in
-    ''|0.0.0.0|::) host='<本机IP / host IP>';;
+    ''|0.0.0.0|::)
+      echo 'Web 控制台监听所有网卡，请限制来源 IP。 / Web UI listens on all interfaces. Restrict access to trusted IPs.'
+      host='<本机IP / host IP>';;
     *:*) host="[$host]";;
   esac
   echo "监听地址 / listen address: $listen"
@@ -5567,7 +5632,9 @@ Manual: save install.sh beside the extracted binaries and use run --help.
   --package FILE                 Use a local platform .tar.gz (any filename)
   --sha256 HEX                   Check --package against a separately obtained SHA-256
   --package-dir DIR              Local release directory
-  --port PORT                    Master port (default: 1685)
+  --port PORT                    Master port on all interfaces (default: 1685)
+  --listen HOST:PORT             Master listener on first install. For Compose
+                                 use 127.0.0.1:PORT or [::1]:PORT for local access.
   --join-url URL                 Agent invitation link
   --master-url URL --token-stdin  Agent enrollment without a link
   --files-dir DIR                Agent Docker bind mount (same path inside)
@@ -5578,7 +5645,7 @@ Manual: save install.sh beside the extracted binaries and use run --help.
                                 amd64/arm64. Use --cli-path for a matching CLI.
   --cli-path PATH --replace-cli  CLI location and explicit backup/replacement
   --install-dir DIR --config-dir DIR --data-dir DIR --backup-dir DIR
-  --service-name NAME --adopt-config FILE --listen HOST:PORT
+  --service-name NAME --adopt-config FILE
   --startup-timeout N           Native readiness timeout in seconds (10 to 600)
   --user                        Linux user background process or macOS LaunchAgent
   --no-deps                     Do not install missing Docker dependencies
@@ -6025,9 +6092,10 @@ fi
 if [[ "$method" == native && -n "$image$files_dir" ]]; then
   fail "$(say '--image and --files-dir require --method compose.' '--image 和 --files-dir 仅用于 Docker Compose。')"
 fi
+compose_host=''
 if [[ "$method" == compose ]]; then
   [[ -z "$root_dir$config_dir" ]] || fail "$(say 'For Compose, use --install-dir and --data-dir.' 'Compose 请用 --install-dir 和 --data-dir 指定目录。')"
-  [[ ${#native_args[@]} == 0 && -z "$listen$adopt_config$cli_path" && "$replace_cli" == 0 ]] ||
+  [[ ${#native_args[@]} == 0 && -z "$adopt_config$cli_path" && "$replace_cli" == 0 ]] ||
     fail "$(say 'Native configuration/package options cannot be used with Compose' 'Docker Compose 不支持原生安装配置。')"
 fi
 if [[ "$with_agent" == 1 && ( "$role" != master || "$method" != native ) ]]; then
@@ -6042,7 +6110,20 @@ if [[ "$role" == master && "$method" == native && "$upgrade" == 0 && -z "$with_a
 fi
 with_agent=${with_agent:-0}
 if ((yes == 0 && quick == 0)) && [[ "$role" == master && -z "$listen" && "$upgrade" == 0 && -z "$adopt_config" ]]; then
-  prompt port "$(say 'Master port' '主节点端口')" "$port"
+  prompt answer "$(say 'Master port (all interfaces) or 127.0.0.1:PORT (local only)' '主节点端口（所有网卡），仅本机请填 127.0.0.1:端口')" "$port"
+  case "${answer%:*}" in
+    127.0.0.1|'[::1]') listen=$answer; port=${answer##*:};;
+    *) port=$answer;;
+  esac
+fi
+# Restrict only the host publication. Other containers on the same
+# Compose network must still be able to reach master:1685.
+if [[ "$method" == compose && -n "$listen" ]]; then
+  compose_host=${listen%:*}
+  case "$compose_host" in
+    127.0.0.1|'[::1]') port=${listen##*:};;
+    *) fail "$(say 'For Compose use --listen 127.0.0.1:PORT or --listen [::1]:PORT for local access, or --port PORT for all interfaces.' 'Compose 仅本机访问请用 --listen 127.0.0.1:端口 或 --listen [::1]:端口。监听所有网卡请用 --port 端口。')";;
+  esac
 fi
 if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then fail 'Invalid port'; fi
 [[ -z "$package_dir" || -z "$release_url" ]] || fail 'Choose --package-dir or --release-url'
@@ -6172,7 +6253,7 @@ print_master_access() {
   fi
 }
 verify_local_agent_cluster() {
-  local origin=$1 config=$2 directory token
+  local origin=$1 config=$2 directory token status
   directory=$(sed -nE 's/.*"dataDirectory"[[:space:]]*:[[:space:]]*"([^"\\]*)".*/\1/p' "$config")
   [[ "$directory" == /* && -f "$directory/cli-local-auth.json" && ! -L "$directory/cli-local-auth.json" ]] || fail 'Existing Agent identity could not be verified; its data has been kept'
   token=$(sed -nE 's/.*"token"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_.-]+)".*/\1/p' "$directory/cli-local-auth.json")
@@ -6181,12 +6262,15 @@ verify_local_agent_cluster() {
   # identity using a private IP instead of the local Master's loopback origin.
   # The origin is often http://[::1]:PORT; curl 7.29 would glob its brackets.
   if command -v curl >/dev/null; then
-    printf 'header = "Authorization: Bearer %s"\n' "$token" |
-      curl --config - --fail --silent --show-error --globoff --connect-timeout 5 --max-time 15 "$origin/api/auth/current" -o /dev/null && return 0
+    # This is the Master on this host. Keep its local credential off the
+    # proxy, ignore curlrc redirects, and require a real identity response.
+    status=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+      curl -q --noproxy '*' --config - --fail --silent --show-error --globoff --connect-timeout 5 --max-time 15 \
+        "$origin/api/auth/current" -o /dev/null --write-out '%{http_code}') && [[ "$status" == 200 ]] && return 0
   else
     # The bundled CLI calls the same read-only endpoint. Never put the
     # retained Agent credential in arguments or use a saved admin session.
-    OSS_TRANSFER_AUTH_TOKEN=$token "$master_cli" --host "$origin" --json whoami >/dev/null 2>&1 && return 0
+    NO_PROXY='*' no_proxy='*' OSS_TRANSFER_AUTH_TOKEN=$token "$master_cli" --host "$origin" --json whoami >/dev/null 2>&1 && return 0
   fi
   fail 'Existing Agent belongs to another cluster or its identity is unavailable; its data has been kept'
 }
@@ -6245,7 +6329,7 @@ install_local_agent() {
     name=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
     name=${name:0:80}
     name=${name:-local-agent}
-    invitation=$("$master_cli" --host "$origin" --json agent invite --label "$name" --master-url "$origin") || fail 'Master installed; local Agent invitation failed'
+    invitation=$(NO_PROXY='*' no_proxy='*' "$master_cli" --host "$origin" --json agent invite --label "$name" --master-url "$origin") || fail 'Master installed; local Agent invitation failed'
     token=$(printf '%s\n' "$invitation" | sed -nE 's/.*"inviteToken"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)".*/\1/p')
     [[ "$token" =~ ^[A-Za-z0-9_-]{20,128}$ ]] || fail 'Master installed; local Agent invitation was invalid'
     export TRANSFER_JOIN_TOKEN=$token
@@ -6273,6 +6357,14 @@ release_kind() {
 }
 # What a native installation will do, shown before it is confirmed. The
 # native installer chooses the same directories and service name.
+print_listen_plan() {
+  local binding=$1 scope=''
+  case "${binding%:*}" in
+    ''|0.0.0.0|'[::]') scope=$(say ' (all interfaces, restrict source IPs)' '（所有网卡，请限制来源 IP）');;
+    127.0.0.1|'[::1]'|localhost) scope=$(say ' (local only, no remote Agents)' '（仅本机，远程 Agent 无法接入）');;
+  esac
+  printf '  %s: %s%s\n' "$(say Listen 监听地址)" "$binding" "$scope"
+}
 print_native_plan() {
   local metadata_file config='' role_text version_text plan_install plan_data plan_service previous
   plan_install=${install_dir:-$(default_install_dir "$role")}
@@ -6306,7 +6398,7 @@ print_native_plan() {
     say '  Background mode. Start manually after a reboot.' '  后台运行，系统重启后需手动启动。'
   fi
   if [[ "$role" == master && ! -f "$metadata_file" && -z "$config" && -z "$adopt_config" ]]; then
-    printf '  %s: %s\n' "$(say Listen 监听地址)" "${listen:-0.0.0.0:$port}"
+    print_listen_plan "${listen:-0.0.0.0:$port}"
   fi
 }
 
@@ -6554,9 +6646,7 @@ fetch manifest.tsv
 version=$(awk -F '\t' '$1=="version"{print $2}' "$stage/manifest.tsv")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || fail 'Invalid release version'
 commit=$(awk -F '\t' '$1=="commit"{print $2}' "$stage/manifest.tsv")
-if [[ -n "$package_dir" && "$version_requested" != latest && "$version_requested" != "$version" ]]; then
-  fail "$(say "Local release files are version $version, not $version_requested; remove --version or use --source to download" "本地安装包版本为 ${version}，不是 ${version_requested}；请去掉 --version，或使用 --source 在线下载")"
-fi
+transfer_check_version "$version_requested" "$version" "$package_dir" || exit 1
 if [[ "$release_url" == */latest ]]; then
   manifest_hash=$(sha256 "$stage/manifest.tsv")
   release_url=${release_url%/latest}/v$version
@@ -6575,6 +6665,12 @@ if [[ "$method" == native && -n "$package_dir" ]] && awk -F '\t' '$1=="archive" 
   fi
 fi
 if [[ "$method" == native ]]; then
+  # A remote install fetches the manifest again in each native transaction.
+  # Pin that second fetch too, even when the URL or version stays the same.
+  if [[ -n "$release_url" ]]; then
+    OSS_TRANSFER_INSTALL_MANIFEST_SHA256=$(sha256 "$stage/manifest.tsv")
+    export OSS_TRANSFER_INSTALL_MANIFEST_SHA256
+  fi
   asset=$(awk -F '\t' '$1=="asset" && $2=="native-install.sh"{print $3 "\t" $4}' "$stage/manifest.tsv")
   IFS=$'\t' read -r checksum size <<< "$asset"
   [[ "$checksum" =~ ^[a-f0-9]{64}$ && "$size" =~ ^[0-9]+$ && "$asset" != *$'\n'* ]] || fail 'Native installer missing from manifest'
@@ -6714,6 +6810,14 @@ service_name=${service_name:-oss-transfer-$role}
 [[ "$service_name" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || fail 'Invalid Compose project name'
 install_dir=${install_dir:-/opt/oss-transfer-compose/$role}
 data_dir=${data_dir:-/var/lib/oss-transfer-compose/$role}
+port=$((10#$port))
+published_port=${compose_host:+$compose_host:}$port
+if [[ "$role" == master && ( -n "$compose_host" || "$port_set" == 1 ) && -f "$install_dir/docker-compose.yml" ]]; then
+  # Updating an image never changes an existing port mapping. Do not imply
+  # that rerunning with --listen made a previously exposed port private.
+  grep -Fxq "    ports: ['$published_port:1685']" "$install_dir/docker-compose.yml" ||
+    fail "$(say "Existing binding unchanged. Check ports in $install_dir/docker-compose.yml." "现有端口绑定未变更。请检查 $install_dir/docker-compose.yml 中的 ports。")"
+fi
 # The image a Compose file of this installer names, and the one that runs
 # $version: the same repository with the release's tag. The installer pins
 # the tag, so pulling the file's own image again never upgrades.
@@ -6860,7 +6964,7 @@ if ((yes == 0)); then
   printf '  %s: %s\n' "$(say Role 角色)" "$(if [[ "$role" == master ]]; then say Master 主节点; else say Agent 执行节点; fi)" \
     "$(say Version 版本)" "$(release_kind)" "$(say Image 镜像)" "$image" "$(say 'Compose file' 'Compose 文件')" "$install_dir/docker-compose.yml" \
     "$(say Data 数据目录)" "$data_dir" "$(say 'Compose project' 'Compose 项目')" "$service_name"
-  [[ "$role" != master ]] || printf '  %s: %s\n' "$(say Port 端口)" "$port"
+  [[ "$role" != master ]] || print_listen_plan "${compose_host:-0.0.0.0}:$port"
   prompt answer "$(say 'Install? y / n' '安装？y / n')" y
   [[ "$answer" == y || "$answer" == Y ]] || exit 0
 fi
@@ -6900,7 +7004,7 @@ cat >> "$compose_file" <<EOF
       - '$data_dir:/data'
 EOF
 [[ -z "$files_dir" || "$role" != agent ]] || printf "      - '%s:%s'\n" "$files_dir" "$files_dir" >> "$compose_file"
-if [[ "$role" == master ]]; then printf "    ports: ['%s:1685']\n" "$port" >> "$compose_file"; fi
+if [[ "$role" == master ]]; then printf "    ports: ['%s:1685']\n" "$published_port" >> "$compose_file"; fi
 compose=(docker compose --project-name "$service_name" --file "$compose_file")
 "${compose[@]}" config --quiet
 if [[ "$role" == agent && "$reuse_agent" == 0 ]]; then
@@ -6946,12 +7050,15 @@ container=$("${compose[@]}" ps -q "$role")
 # A preloaded, offline Docker host may not have curl. Probe only the
 # published loopback port and require an actual successful HTTP response.
 compose_master_ready() (
+  probe_host=${compose_host:-127.0.0.1}
   if command -v curl >/dev/null; then
-    curl --noproxy '*' -fsS --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null
+    status=$(curl -q --noproxy '*' --globoff -fsS --max-time 3 "http://$probe_host:$port/healthz" -o /dev/null --write-out '%{http_code}') || exit 1
+    [[ "$status" == 2[0-9][0-9] ]]
     exit $?
   fi
-  exec 8<>"/dev/tcp/127.0.0.1/$port" || exit 1
-  printf 'GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\n\r\n' "$port" >&8 || exit 1
+  tcp_host=${probe_host#[}; tcp_host=${tcp_host%]}
+  exec 8<>"/dev/tcp/$tcp_host/$port" || exit 1
+  printf 'GET /healthz HTTP/1.0\r\nHost: %s:%s\r\nConnection: close\r\n\r\n' "$probe_host" "$port" >&8 || exit 1
   IFS=' ' read -r -t 3 protocol status _ <&8 || exit 1
   [[ "$protocol" == HTTP/* && "$status" == 2[0-9][0-9] ]]
 )
@@ -6963,7 +7070,11 @@ if [[ "$role" == master ]]; then
   done
   ((ready)) || fail "Master did not become ready; inspect logs in $install_dir"
   printf '\n=== %s ===\n' "$(say 'Master installed successfully' 'Master 安装成功')"
-  access_host=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\./ && $0 !~ /^127\./ {print; exit}') || access_host=
+  access_host=$compose_host
+  if [[ -z "$access_host" ]]; then
+    say 'Web UI listens on all interfaces. Restrict access to trusted IPs.' 'Web 控制台监听所有网卡，请限制来源 IP。'
+    access_host=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\./ && $0 !~ /^127\./ {print; exit}') || access_host=
+  fi
   printf '%s: http://%s:%s\n' "$(say 'Web UI' '访问地址')" "${access_host:-localhost}" "$port"
   # This is a newly created container. An existing data directory does not
   # generate a new password, and unrelated log messages are never printed.

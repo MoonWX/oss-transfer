@@ -154,6 +154,18 @@ transfer_source_member() {
 
 transfer_source_text() { if [[ "${OSS_TRANSFER_INSTALL_LANG:-en}" == zh ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 
+# A proxy or a stale mirror may serve a different, valid release for a pinned
+# URL. Check before fetching any program, including the native installer.
+transfer_check_version() {
+  local requested=$1 actual=$2 directory=$3
+  [[ "$requested" == latest || "$requested" == "$actual" ]] && return 0
+  if [[ -n "$directory" ]]; then
+    transfer_source_error "$(transfer_source_text "Local release files are version $actual, not $requested; remove --version or use --source to download" "本地安装包版本为 ${actual}，不是 ${requested}；请去掉 --version，或使用 --source 在线下载")"
+  else
+    transfer_source_error "$(transfer_source_text "Requested v$requested but the download source returned v$actual. Check the release URL or choose another source." "指定版本为 v${requested}，下载源返回了 v${actual}。请检查下载地址或更换下载源。")"
+  fi
+}
+
 # Verify a platform archive through its internal SHA256SUMS and VERSION, then
 # write manifest.tsv beside it in WORK. An empty expected version accepts the
 # version recorded in the archive (an offline copy has no external metadata).

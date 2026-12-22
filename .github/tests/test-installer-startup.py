@@ -395,6 +395,16 @@ false
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), expected)
 
+    def test_web_exposure_message_uses_effective_address_only(self):
+        self.shim('hostname', 'printf "10.0.0.2\\n"')
+        for binding in ('0.0.0.0:1688', '[::]:1688', ':1688', '127.0.0.1:1688', '[::1]:1688'):
+            with self.subTest(binding=binding):
+                result = self.run_shell('print_console_access', QA_LISTEN=binding)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.count('Web UI:'), 1)
+                self.assertEqual('all interfaces' in result.stdout,
+                                 binding in ('0.0.0.0:1688', '[::]:1688', ':1688'))
+
     def test_fixed_older_release_prints_only_its_current_setup_token(self):
         old = 'Open the console to complete setup. Setup token: old_token\n'
         current = 'Open the console to complete setup. Setup token: current_token\n'

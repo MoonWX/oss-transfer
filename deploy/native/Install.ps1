@@ -61,6 +61,13 @@ function Normalize-ReleaseVersion([string]$Value) {
     if ($Value -cnotmatch '^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z') { throw 'Version must be latest or a release such as v4.1.5.' }
     return 'v' + ($Value -replace '^v','')
 }
+function Assert-RequestedRelease([string]$Requested,[string]$Actual,[string]$Directory) {
+    if ($Requested -ceq 'latest' -or $Requested -ceq ('v'+$Actual)) { return }
+    if ($Directory) {
+        throw ((Get-InstallText 'Local release files are version {0}, not {1}. Check -PackageDir or -Version.' '本地安装包版本为 {0}，需要 {1}。请检查 -PackageDir 或 -Version。') -f $Actual,$Requested.Substring(1))
+    }
+    throw ((Get-InstallText 'The download source returned version {0}, expected {1}.' '下载源返回的版本为 {0}，需要 {1}。') -f $Actual,$Requested.Substring(1))
+}
 # Mirrors transfer_version_older in release-version.sh: $true when release
 # $Candidate has lower Semantic Versioning precedence than $Recorded
 # (4.1.41 < 4.2.0-rc.1 < 4.2.0). An unparsable version never compares.
@@ -591,7 +598,6 @@ function Invoke-Uninstall {
 $Version = Normalize-ReleaseVersion $Version
 # PowerShell names are case-insensitive: $version later holds the manifest version.
 $requestedVersion = $Version
-$localDetected = $false
 $sourceWork = $null
 try {
 if ($env:OS -ne 'Windows_NT') { throw 'This installer requires Windows.' }
@@ -651,7 +657,6 @@ $arch = switch ($architecture) { 'x64' {'amd64'} 'arm64' {'arm64'} default {thro
 if (-not $ReleaseUrl -and -not $PackageDir -and $Source -eq 'auto') {
     $PackageDir = Find-LocalPackageDirectory $PSScriptRoot $arch
     if ($PackageDir) {
-        $localDetected = $true
         Write-Host ((Get-InstallText 'Using local release files (offline): {0}' '使用本地安装包目录（离线）：{0}') -f $PackageDir)
     }
 }
@@ -818,6 +823,26 @@ function Read-PublishedMasterOrigin([string]$Directory) {
     # Preserve the actual listener's origin, including [::1]. Guessing an IPv4
     # loopback from 0.0.0.0 would no longer match the private CLI credential.
     return $origin
+}
+function New-LocalAgentCheck([string]$Origin) {
+    # Only this local control request bypasses proxies. The Agent token must
+    # never follow a redirect or be sent through a configured download proxy.
+    $request = [Net.WebRequest]::Create($Origin+'/api/auth/current')
+    $request.Proxy = $null
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 10000
+    $request.ReadWriteTimeout = 10000
+    return $request
+}
+function Get-LocalAgentMembership([string]$Origin,[string]$Token) {
+    $request = New-LocalAgentCheck $Origin
+    $request.Headers['Authorization'] = 'Bearer '+$Token
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200) { throw 'Unexpected status from the local Master.' }
+        $reader = [IO.StreamReader]::new($response.GetResponseStream())
+        try { return ($reader.ReadToEnd() | ConvertFrom-Json) } finally { $reader.Dispose() }
+    } finally { $response.Dispose() }
 }
 function Resolve-LocalAgentRoot([string]$SelectedRoot,[bool]$ExplicitRoot,[string]$MasterInstall,[string]$LegacyMaster) {
     if ($ExplicitRoot) { return $SelectedRoot }
@@ -1279,6 +1304,9 @@ function Show-MasterAccess {
     if ($settings.PSObject.Properties['listen'] -and $settings.listen) { $binding = [string]$settings.listen }
     $url = Get-MasterAccessUrl $binding (Get-LocalAccessAddress)
     Write-Host ((Get-InstallText 'Web console: {0}' '访问地址：{0}') -f $url) -ForegroundColor Cyan
+    if ($binding -match '^(?:0\.0\.0\.0|\[::\])?:[0-9]+$') {
+        Write-Host (Get-InstallText 'Web UI listens on all interfaces. Restrict access to trusted IPs.' 'Web 控制台监听所有网卡，请限制来源 IP。') -ForegroundColor Yellow
+    }
 }
 function Show-InstallationSummary {
     if ($Role -eq 'agent' -and $script:agentWaitingForMaster) {
@@ -1310,9 +1338,7 @@ try {
     if ($versions.Count -ne 1) { throw 'Invalid version entry.' }
     $version = ($versions[0] -split "`t")[1]
     if ($version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$') { throw 'Invalid release version.' }
-    if ((Get-Variable localDetected -ValueOnly -ErrorAction SilentlyContinue) -and $requestedVersion -ne 'latest' -and $requestedVersion -cne ('v'+$version)) {
-        throw ((Get-InstallText 'Local release files are version {0}, not {1}; remove -Version or use -Source to download.' '本地安装包版本为 {0}，不是 {1}；请去掉 -Version，或使用 -Source 在线下载。') -f $version,$requestedVersion.Substring(1))
-    }
+    Assert-RequestedRelease $requestedVersion $version $PackageDir
     if ($ReleaseUrl.EndsWith('/latest',[StringComparison]::Ordinal)) {
         if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw 'Invalid latest release version.' }
         $latestHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
@@ -1638,7 +1664,7 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
             Assert-RegularFile $grantPath
             $grant = Get-Content -LiteralPath $grantPath -Raw | ConvertFrom-Json
             try {
-                $membership = Invoke-RestMethod -UseBasicParsing -Uri ($localMaster+'/api/auth/current') -Headers @{Authorization=('Bearer '+$grant.token)} -TimeoutSec 10
+                $membership = Get-LocalAgentMembership $localMaster $grant.token
                 if (-not $membership.success -or $membership.user.username -notlike 'local:agent:*') { throw 'Agent identity not recognized.' }
             } catch { throw 'The existing local Agent could not be verified as a member of this Master. Its data was left unchanged.' }
         }
@@ -1650,10 +1676,13 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
         try {
             if (-not $retainedAgent) {
                 $savedAuthToken = $env:OSS_TRANSFER_AUTH_TOKEN
+                $savedNoProxy = $env:NO_PROXY
                 try {
                     Remove-Item Env:OSS_TRANSFER_AUTH_TOKEN -ErrorAction SilentlyContinue
+                    $env:NO_PROXY = '*'
                     $invitation = (Invoke-Native $CliPath @('--host',$localMaster,'--json','agent','invite','--label',$env:COMPUTERNAME,'--master-url',$localMaster) | Out-String) | ConvertFrom-Json
                 } finally {
+                    $env:NO_PROXY = $savedNoProxy
                     if ($savedAuthToken) { $env:OSS_TRANSFER_AUTH_TOKEN = $savedAuthToken }
                 }
                 if (-not $invitation.success -or -not $invitation.data.inviteToken) { throw 'Could not invite the local Agent.' }

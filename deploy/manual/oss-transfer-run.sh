@@ -375,7 +375,9 @@ start() {
   host=${listen%:*} port=${listen##*:}
   host=${host#[}; host=${host%]}
   case "$host" in
-    ''|0.0.0.0|::) host='<本机IP / host IP>';;
+    ''|0.0.0.0|::)
+      echo 'Web 控制台监听所有网卡，请限制来源 IP。 / Web UI listens on all interfaces. Restrict access to trusted IPs.'
+      host='<本机IP / host IP>';;
     *:*) host="[$host]";;
   esac
   echo "监听地址 / listen address: $listen"

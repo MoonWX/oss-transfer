@@ -88,13 +88,32 @@ test("default TB and saved TiB update a paused list and a chart in another tab",
     "314.6 MB/s",
   );
   await page.getByRole("button", { name: "账号设置" }).click();
-  const tb = page.getByRole("menuitemradio", { name: "TB", exact: true });
-  const tib = page.getByRole("menuitemradio", { name: "TiB", exact: true });
-  await expect(tb).toHaveAttribute("aria-checked", "true");
-  await tb.press("ArrowDown");
-  await expect(tib).toBeFocused();
-  await tib.press("Enter");
-  await expect(tib).toHaveAttribute("aria-checked", "true");
+  const bytesOption = page.getByRole("menuitemradio", {
+    name: "B",
+    exact: true,
+  });
+  const binaryOption = page.getByRole("menuitemradio", {
+    name: "iB",
+    exact: true,
+  });
+  await expect(bytesOption).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("单位后缀", { exact: true })).toBeVisible();
+  await bytesOption.hover();
+  await expect(page.getByRole("tooltip", { name: /^KB ·/ })).toHaveText(
+    /KB · MB · GB\s+×1000/,
+  );
+  await page.mouse.move(0, 0);
+  await bytesOption.press("ArrowDown");
+  await expect(binaryOption).toBeFocused();
+  await expect(page.getByRole("tooltip", { name: /^KiB ·/ })).toHaveText(
+    /KiB · MiB · GiB\s+×1024/,
+  );
+  await expect(page.getByRole("tooltip", { name: /^KB ·/ })).toHaveCount(0);
+  await expect(page.getByRole("tooltip", { name: /^KiB ·/ })).toBeInViewport({
+    ratio: 1,
+  });
+  await binaryOption.press("Enter");
+  await expect(binaryOption).toHaveAttribute("aria-checked", "true");
   if (process.env.CAPTURE_UNITS)
     await page.screenshot({
       path: info.outputPath("desktop.png"),
@@ -111,7 +130,8 @@ test("default TB and saved TiB update a paused list and a chart in another tab",
   await page.reload();
   await expect(row).toContainText("21.8 TiB");
   await page.getByRole("button", { name: "账号设置" }).click();
-  await tb.click();
+  await expect(binaryOption).toHaveAttribute("aria-checked", "true");
+  await bytesOption.click();
   await page.keyboard.press("Escape");
   await expect(row).toContainText("24 TB");
   await expect(graph.getByTestId("transfer-reading")).toContainText(
@@ -137,7 +157,7 @@ test("an unknown preference or blocked storage does not disable the picker", asy
   await page.goto("/tasks");
   await expect(page.getByText(/24 TB/).first()).toBeVisible();
   await page.getByRole("button", { name: "账号设置" }).click();
-  await page.getByRole("menuitemradio", { name: "TiB", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "iB", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByText(/21.8 TiB/).first()).toBeVisible();
 });
@@ -171,10 +191,10 @@ test("only completed, comparable tasks show the shortcut; opening it makes no co
   expect(calls.filter((c) => c.kind === "start")).toEqual([]);
 });
 
-for (const [locale, account, compare] of [
-  ["zh-CN", "账号设置", "比对任务 1048"],
-  ["en-US", "Account settings", "Compare task 1048"],
-  ["ja-JP", "アカウント設定", "タスク 1048 を比較"],
+for (const [locale, account, compare, suffix] of [
+  ["zh-CN", "账号设置", "比对任务 1048", "单位后缀"],
+  ["en-US", "Account settings", "Compare task 1048", "Unit suffix"],
+  ["ja-JP", "アカウント設定", "タスク 1048 を比較", "単位の表記"],
 ]) {
   test(
     "the unit picker and shortcut fit phone screens in " + locale,
@@ -197,8 +217,9 @@ for (const [locale, account, compare] of [
         page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
       expect(await fits()).toBe(true);
       await page.getByRole("button", { name: account }).click();
+      await expect(page.getByText(suffix, { exact: true })).toBeVisible();
       await expect(
-        page.getByRole("menuitemradio", { name: "TiB", exact: true }),
+        page.getByRole("menuitemradio", { name: "iB", exact: true }),
       ).toBeInViewport({ ratio: 1 });
       expect(
         await page

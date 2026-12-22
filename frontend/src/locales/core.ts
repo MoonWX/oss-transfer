@@ -9,7 +9,7 @@ export const coreMessages: Record<string, { en: string; ja: string }> =
       ],
       ["初始化", "Initial setup", "初期設定"],
       ["语言", "Language", "言語"],
-      ["显示单位", "Display units", "表示単位"],
+      ["单位后缀", "Unit suffix", "単位の表記"],
       ["{p1} 像素", "{p1} pixels", "{p1} ピクセル"],
       [
         "{p1} 可能遭遇存储服务限速，已自动降低请求上限。",

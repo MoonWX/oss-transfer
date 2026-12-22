@@ -40,6 +40,7 @@ import {
   ListItemText,
   Menu,
   MenuItem,
+  type MenuItemProps,
   Paper,
   Stack,
   TextField,
@@ -371,6 +372,51 @@ const navigation = [
   { path: "/nodes", label: "执行节点", icon: <DnsOutlined /> },
   { path: "/tools", label: "运维工具", icon: <TuneRounded /> },
 ];
+
+// Keep selected on the direct Menu child so keyboard navigation starts on the
+// saved choice. Forward the focus props that MenuList injects.
+function UnitOption({
+  label,
+  hint,
+  first,
+  selected,
+  ...props
+}: Pick<MenuItemProps, "autoFocus" | "tabIndex" | "selected" | "onClick"> & {
+  label: string;
+  hint: string;
+  first: boolean;
+}) {
+  return (
+    <Tooltip
+      title={hint}
+      describeChild
+      placement={first ? "top" : "top-end"}
+      disableInteractive
+    >
+      <MenuItem
+        {...props}
+        role="menuitemradio"
+        aria-checked={selected}
+        selected={selected}
+        sx={{
+          justifyContent: "center",
+          minHeight: 34,
+          px: 0,
+          py: 0.5,
+          fontSize: 13,
+          fontWeight: 500,
+          border: 1,
+          borderColor: "divider",
+          borderRadius: first ? "20px 0 0 20px" : "0 20px 20px 0",
+          borderLeftWidth: first ? 1 : 0,
+          "&.Mui-selected": { color: "primary.main" },
+        }}
+      >
+        {label}
+      </MenuItem>
+    </Tooltip>
+  );
+}
 
 function Workspace({
   user,
@@ -1061,36 +1107,17 @@ function Workspace({
           variant="body2"
           sx={{ px: 2, py: 1.25 }}
         >
-          {t("显示单位")}
+          {t("单位后缀")}
         </Typography>
         {[decimal, binary].map((choice) => (
-          <MenuItem
+          <UnitOption
             key={choice.base}
-            role="menuitemradio"
-            aria-checked={units === choice}
+            label={choice === decimal ? "B" : "iB"}
+            hint={`${choice.labels.slice(1, 4).join(" · ")}　×${choice.base}`}
+            first={choice === decimal}
             selected={units === choice}
-            title={choice === decimal ? "1 TB = 1,000 GB" : "1 TiB = 1,024 GiB"}
             onClick={() => setByteUnits(choice)}
-            sx={{
-              justifyContent: "center",
-              minHeight: 34,
-              px: 0,
-              py: 0.5,
-              fontSize: 13,
-              fontWeight: 500,
-              border: 1,
-              borderColor: "divider",
-              borderRadius:
-                choice === decimal ? "20px 0 0 20px" : "0 20px 20px 0",
-              borderLeftWidth: choice === decimal ? 1 : 0,
-              "&.Mui-selected": {
-                color: "primary.main",
-                bgcolor: "action.selected",
-              },
-            }}
-          >
-            {choice.labels[4]}
-          </MenuItem>
+          />
         ))}
         <MenuItem
           onClick={() => {

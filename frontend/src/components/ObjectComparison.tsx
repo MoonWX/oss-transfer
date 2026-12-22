@@ -267,6 +267,13 @@ function noObjectsMessage(progress: Progress) {
 }
 
 function matchMessage(progress: Progress) {
+  const selection = progress.selection;
+  if (
+    selection?.partition &&
+    selection.partition.expected !== progress.compared
+  )
+    return t("未核对全部分配对象，请查看结果。");
+  if (selection?.sharedUnchecked) return t("结果仅代表当前节点。");
   return progress.mode === "size-only"
     ? t("大小一致，未校验内容。")
     : t("未发现差异。");
@@ -644,6 +651,8 @@ export default function ObjectComparison() {
   return (
     <Stack spacing={2.5}>
       <ComparisonForm
+        reloadToken={resultToken}
+        onChanged={refreshHistory}
         key={params.get("comparisonTask") ?? "manual"}
         onStarted={(next) => {
           select(next);
@@ -670,6 +679,7 @@ export default function ObjectComparison() {
           panelRef={resultRef}
           onChanged={refreshHistory}
           onDeleted={() => {
+            setResultToken((value) => value + 1);
             select("");
             refreshHistory();
           }}

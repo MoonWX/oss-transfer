@@ -69,6 +69,7 @@ type Server struct {
 	agents           *agentControl
 	tasks            *taskRuntime
 	queues           *queueRuntime
+	comparisons      *comparisonAPI
 	store            *state.Store
 	options          Options
 	mux              *http.ServeMux

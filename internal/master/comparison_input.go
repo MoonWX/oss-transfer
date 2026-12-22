@@ -115,6 +115,8 @@ type comparisonBinding struct {
 	ID         string `json:"id"`
 	Address    string `json:"address"`
 	Root       string `json:"root"`
+	Unverified bool   `json:"unverified,omitempty"`
+	Available  bool   `json:"available"`
 	enrollment string
 }
 
@@ -123,11 +125,22 @@ func bindingsForComparison(p task.Parent) []comparisonBinding {
 	if task.LocalDirection(p.Spec.Direction) {
 		for _, n := range p.CurrentNodes() {
 			if n.LocalRoot != "" && !p.NodeJoining(n.ID) {
-				out = append(out, comparisonBinding{ID: n.ID, Address: n.Address, Root: n.LocalRoot, enrollment: n.EnrollmentID})
+				out = append(out, comparisonBinding{ID: n.ID, Address: n.Address, Root: n.LocalRoot, Unverified: p.SharedCheckSkippedFor(n.ID), enrollment: n.EnrollmentID})
 			}
 		}
 	}
 	return out
+}
+
+func markComparisonNodes(bindings []comparisonBinding, online []cluster.Member) {
+	byID := make(map[string]cluster.Member, len(online))
+	for _, m := range online {
+		byID[m.ID] = m
+	}
+	for i, b := range bindings {
+		m, ok := byID[b.ID]
+		bindings[i].Available = ok && b.Address == m.Address && b.enrollment == m.EnrollmentID
+	}
 }
 
 // Pin local reads to exactly one enrollment. A multi-node task may mount
@@ -136,7 +149,7 @@ func (i comparisonInput) candidates(r *comparison.Request, bindings []comparison
 	local := r.Source.Kind == "LOCAL" || r.Destination.Kind == "LOCAL"
 	selected := i.Node
 	if selected == "" && local {
-		if len(bindings) != 1 {
+		if len(bindings) != 1 || bindings[0].Unverified || r.Selection != nil && r.Selection.SharedUnchecked {
 			return nil, errors.New("Choose an execution node for the local directory")
 		}
 		selected = bindings[0].ID
@@ -158,6 +171,9 @@ func (i comparisonInput) candidates(r *comparison.Request, bindings []comparison
 		for _, b := range bindings {
 			if b.ID != n.ID || b.enrollment != n.EnrollmentID || b.Address != n.Address {
 				continue
+			}
+			if b.Unverified && r.Selection != nil {
+				r.Selection.SharedUnchecked = true
 			}
 			if r.Source.Kind == "LOCAL" {
 				r.Source.Root = b.Root

@@ -194,7 +194,7 @@ function comparisonScope(task?: Task) {
 }
 
 function CompareTaskLink({ task }: { task: Task }) {
-  if (task.status !== "COMPLETED") return null;
+  if (task.status !== "COMPLETED" && !task.recoverySummary) return null;
   const { comparisonLink } = comparisonScope(task);
   if (!comparisonLink) return null;
   return (
@@ -973,8 +973,11 @@ function TaskDetail({
   const showMapping = !local || download;
   const { sourceObjectKey, sourcePrefix, comparisonLink } =
     comparisonScope(current);
-  const compareAtTop = current?.status === "COMPLETED" && !!comparisonLink;
   const outcome = current?.recoverySummary;
+  const compareAtTop =
+    !!comparisonLink && (current?.status === "COMPLETED" || !!outcome);
+  const compareLabel =
+    outcome || current?.recoveryOf ? tr("比对全部目标") : tr("比对源和目标");
   const redirectable =
     !!current && canRedirect(current) && reportAvailable(current);
   const redirectDisabled = busy || !!recoveryState || partialShown;
@@ -1280,11 +1283,9 @@ function TaskDetail({
                     to={comparisonLink}
                     onClick={onClose}
                     startIcon={<CompareArrowsRounded />}
-                    aria-label={tr("比对源和目标")}
+                    aria-label={compareLabel}
                   >
-                    {compact || locale !== "zh-CN"
-                      ? tr("比对")
-                      : tr("比对源和目标")}
+                    {compact || locale !== "zh-CN" ? tr("比对") : compareLabel}
                   </Button>
                 )}
                 {canStartTask(current) && (

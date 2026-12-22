@@ -51,6 +51,24 @@ func TestRecoverySummaryFromReceipts(t *testing.T) {
 			t.Fatalf("want %s (%d written, %d skipped) via %v, got %+v, err %v", status, written, skipped, ids, s, err)
 		}
 	}
+	checkTree := func(ids ...int64) {
+		t.Helper()
+		tree, err := repo.ComparisonTree(parent.ID)
+		if len(ids) == 0 {
+			if err != ErrConflict || tree != nil {
+				t.Fatalf("unsafe comparison tree: %v %v", tree, err)
+			}
+			return
+		}
+		if err != nil || len(tree) != len(ids) {
+			t.Fatalf("comparison tree: %v, expected %v, err: %v", tree, ids, err)
+		}
+		for i, id := range ids {
+			if tree[i].ID != id {
+				t.Fatal(tree, ids)
+			}
+		}
+	}
 	save(parent, a, b)
 	if err := db.Update(func(tx *state.Tx) error {
 		return tx.Put(recoveryReceipts, digest(1), []int64{2, 3})
@@ -69,6 +87,7 @@ func TestRecoverySummaryFromReceipts(t *testing.T) {
 	b.Status, b.Counters = "RUNNING", execution.Counters{Succeeded: 1}
 	save(b)
 	check("RECOVERING", 3, 0, 2, 3)
+	checkTree()
 	b.Status, b.Counters.Failed = "PARTIAL_FAILED", 1
 	save(b)
 	check("RECOVERY_INCOMPLETE", 3, 0, 2, 3)
@@ -80,13 +99,19 @@ func TestRecoverySummaryFromReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("RECOVERED", 4, 0, 2, 3)
+	checkTree(1, 2, 3, 4)
+	if tree, err := repo.ComparisonTree(4); err != nil || len(tree) != 4 || tree[0].ID != 1 {
+		t.Fatal("nested shortcut", tree, err)
+	}
 	b.Deleted = true
 	save(b)
 	check("RECOVERY_REVIEW", 2, 0, 2)
+	checkTree()
 	b.Deleted = false
 	b.Spec.Source.Bucket = "unrelated"
 	save(b)
 	check("RECOVERY_REVIEW", 2, 0, 2)
+	checkTree()
 	// A new plan cannot count successes twice or hide an item excluded
 	// from the manifest for manual review.
 	save(part(5, 1, 3))
@@ -96,9 +121,14 @@ func TestRecoverySummaryFromReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("RECOVERY_REVIEW", 3, 0, 5)
+	checkTree(1, 5)
+	if tree, err := repo.ComparisonTree(4); err != ErrConflict || tree != nil {
+		t.Fatal("old allocation should be unavailable", tree, err)
+	}
 	parent.Generation++
 	save(parent)
 	check("", 0, 0)
+	checkTree(1)
 }
 
 func TestRecoveryReceiptOrderAndGeneration(t *testing.T) {

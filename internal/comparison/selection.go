@@ -19,10 +19,12 @@ const (
 )
 
 type TaskSelection struct {
-	TaskID int64 `json:"taskId"`
+	SharedUnchecked bool  `json:"sharedUnchecked,omitempty"`
+	TaskID          int64 `json:"taskId"`
 	changes.Scope
-	StartKey string `json:"startKey,omitempty"`
-	EndKey   string `json:"endKey,omitempty"`
+	StartKey  string     `json:"startKey,omitempty"`
+	Partition *Partition `json:"partition,omitempty"`
+	EndKey    string     `json:"endKey,omitempty"`
 }
 
 func (r Request) isPrefix() bool { return r.PublicScope() == "prefix" }
@@ -31,12 +33,19 @@ func (r Request) isPrefix() bool { return r.PublicScope() == "prefix" }
 // Older executors (including on resume after a downgrade) must reject
 // these requests even if they ignore unknown JSON fields.
 func (r *Request) ProtectScope() {
-	if r.RequiredProtocol() >= EndpointProtocol && !strings.HasPrefix(r.Scope, "v4-") {
+	if r.RequiredProtocol() == PartitionProtocol {
+		if !strings.HasPrefix(r.Scope, "v5-") {
+			r.Scope = "v5-" + strings.TrimPrefix(r.Scope, "v4-")
+		}
+	} else if r.RequiredProtocol() >= EndpointProtocol && !strings.HasPrefix(r.Scope, "v4-") {
 		r.Scope = "v4-" + r.Scope
 	}
 }
 
 func (r Request) RequiredProtocol() int {
+	if strings.HasPrefix(r.Scope, "v5-") || r.Selection != nil && r.Selection.Partition != nil {
+		return PartitionProtocol
+	}
 	if strings.HasPrefix(r.Scope, "v4-") || r.Mode == SizeOnly || r.Checkers != 0 ||
 		r.OneWay || r.Source.Kind != "S3" || r.Destination.Kind != "S3" ||
 		r.Selection != nil && r.Selection.TaskID == 0 {
@@ -65,9 +74,16 @@ func (r Request) Summary() Request {
 	return r
 }
 
+func (r Request) innerScope() string {
+	if scope, ok := strings.CutPrefix(r.Scope, "v5-"); ok {
+		return scope
+	}
+	return strings.TrimPrefix(r.Scope, "v4-")
+}
+
 // PublicScope retains the existing HTTP API's two scope values.
 func (r Request) PublicScope() string {
-	scope := strings.TrimPrefix(r.Scope, "v4-")
+	scope := r.innerScope()
 	switch scope {
 	case TaskObject:
 		return "object"
@@ -79,7 +95,10 @@ func (r Request) PublicScope() string {
 
 func (r Request) matcher() (*objectfilter.Matcher, error) {
 	s := r.Selection
-	scope := strings.TrimPrefix(r.Scope, "v4-")
+	scope := r.innerScope()
+	if r.RequiredProtocol() == PartitionProtocol && (!strings.HasPrefix(r.Scope, "v5-") || r.Source.Kind != "S3" || s == nil || s.TaskID < 1 || s.Partition == nil || !s.Partition.valid(s.TaskID) || scope != TaskPrefix && scope != TaskObject) {
+		return nil, errPartition
+	}
 	switch scope {
 	case "prefix", "object":
 		if s == nil {
@@ -109,6 +128,7 @@ func (s *TaskSelection) clone() *TaskSelection {
 		return nil
 	}
 	c := *s
+	c.Partition = s.Partition.clone()
 	c.Filters = slices.Clone(s.Filters)
 	if s.ModifiedFrom != nil {
 		v := *s.ModifiedFrom
@@ -133,12 +153,15 @@ func (r Request) sameDefinition(other Request) bool {
 	equalTime := func(x, y *time.Time) bool {
 		return x == y || x != nil && y != nil && x.Equal(*y)
 	}
-	return a.TaskID == b.TaskID && a.Prefix == b.Prefix && a.ObjectKey == b.ObjectKey &&
+	return a.SharedUnchecked == b.SharedUnchecked && a.Partition.equal(b.Partition) && a.TaskID == b.TaskID && a.Prefix == b.Prefix && a.ObjectKey == b.ObjectKey &&
 		a.StartKey == b.StartKey && a.EndKey == b.EndKey && slices.Equal(a.Filters, b.Filters) &&
 		equalTime(a.ModifiedFrom, b.ModifiedFrom) && equalTime(a.ModifiedUntil, b.ModifiedUntil)
 }
 
 func (c *comparer) includeKey(sourceKey string) bool {
+	if c.excluded[sourceKey] {
+		return false
+	}
 	s := c.request.Selection
 	return s == nil || (s.StartKey == "" || sourceKey > s.StartKey) &&
 		(s.EndKey == "" || sourceKey <= s.EndKey) && s.Includes(c.matcher, sourceKey)

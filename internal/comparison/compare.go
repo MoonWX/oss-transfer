@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/inventory"
 	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
 )
@@ -87,6 +88,8 @@ func validEndpoint(e execution.Endpoint, key string, prefix, source bool) bool {
 
 // RunOptions tunes Run. The zero value compares from the first key.
 type RunOptions struct {
+	// Inventory is required only for a partitioned recovery comparison.
+	Inventory *inventory.Repository
 	// StartAfter is a relative key: prefix comparisons list both sides after
 	// it. Object scope ignores it.
 	StartAfter string
@@ -121,7 +124,13 @@ func Run(ctx context.Context, r Request, source, dest transferstore.Store, wrap 
 		return err
 	}
 	c := &comparer{request: r, matcher: matcher, source: source, target: dest, wrap: wrap, onBytes: options.OnBytes}
+	if err := c.loadPartition(ctx, options.Inventory); err != nil {
+		return err
+	}
 	if !r.isPrefix() {
+		if c.assigned != nil && len(c.assigned) == 0 {
+			return ctx.Err()
+		}
 		if !c.includeKey(r.SourcePrefix) {
 			return ctx.Err()
 		}
@@ -139,6 +148,8 @@ func Run(ctx context.Context, r Request, source, dest transferstore.Store, wrap 
 
 // comparer holds one Run's request and stores.
 type comparer struct {
+	excluded       map[string]bool
+	assigned       []string
 	matcher        *objectfilter.Matcher
 	request        Request
 	source, target transferstore.Store
@@ -182,6 +193,7 @@ func (c *comparer) prefix(parent context.Context, options RunOptions, emit func(
 	}
 
 	source := newComparisonListing("source", c.source, c.request.SourcePrefix, options.StartAfter)
+	source.assigned = c.assigned
 	if c.request.Source.Kind == "URL" {
 		source.manifest = c.request.Source.URLManifest
 	}
@@ -191,7 +203,7 @@ func (c *comparer) prefix(parent context.Context, options RunOptions, emit func(
 	go func() { defer listers.Done(); source.run(ctx) }()
 	// URL manifests are small and finite. In one-way mode, probe just
 	// those mapped keys instead of listing an unrelated destination tree.
-	if c.request.OneWay && c.request.Source.Kind == "URL" {
+	if c.assigned != nil || c.request.OneWay && c.request.Source.Kind == "URL" {
 		target.finished = true
 	} else {
 		listers.Add(1)
@@ -297,7 +309,7 @@ func (c *comparer) merge(ctx context.Context, source, target *comparisonListing,
 		if c.request.OneWay && item.source == nil {
 			continue
 		}
-		if c.request.Selection != nil && (!c.includeKey(c.request.SourcePrefix+item.key) ||
+		if c.assigned == nil && c.request.Selection != nil && (!c.includeKey(c.request.SourcePrefix+item.key) ||
 			(item.source == nil || c.request.Source.Kind != "URL") && !c.includeTime(item.source)) {
 			continue
 		}
@@ -351,6 +363,16 @@ func (c *comparer) nextItem(ctx context.Context, source, target *comparisonListi
 }
 
 func (c *comparer) compareItem(ctx context.Context, item comparisonItem) Row {
+	if c.assigned != nil {
+		// These are keys, not LIST observations. Probe the exact mapped pair,
+		// including keys that no longer exist on either side.
+		pair := *c
+		pair.request.SourcePrefix += item.key
+		pair.request.DestinationPrefix += item.key
+		row := pair.object(ctx)
+		row.Key = item.key
+		return row
+	}
 	if c.request.Source.Kind == "URL" && item.source != nil {
 		// Resolve only selected URLs and bound concurrent HTTP requests by
 		// the comparison workers. One broken link must not abort the list.
@@ -447,10 +469,14 @@ func (c *comparer) object(ctx context.Context) Row {
 		row.SourceSizeUnknown, row.DestinationSizeUnknown = true, true
 		return comparisonErrorRow(row, "Cannot read source metadata", comparisonSideDetail("HEAD", ae, nil))
 	}
-	if r.OneWay && objectNotFound(ae) {
+	if c.assigned == nil && r.OneWay && objectNotFound(ae) {
 		return Row{}
 	}
 	if ae == nil && !c.includeTime(&a) || objectNotFound(ae) && !c.includeTime(nil) {
+		if c.assigned != nil {
+			row.Status, row.SourceSizeUnknown, row.DestinationSizeUnknown = StatusChanged, true, true
+			return row
+		}
 		return Row{}
 	}
 	b, be := c.stat(ctx, c.target, r.DestinationPrefix)

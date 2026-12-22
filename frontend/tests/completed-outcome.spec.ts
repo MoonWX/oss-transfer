@@ -86,6 +86,10 @@ test("verified recovery is filterable, preserves the original result and links t
   await page.goto("/tasks");
   const table = page.getByRole("table", { name: "迁移任务列表" });
   await expect(table.getByText("已补传", { exact: true })).toBeVisible();
+  await expect(table.getByRole("link", { name: "比对任务 2" })).toHaveAttribute(
+    "href",
+    "/tools?comparisonTask=2",
+  );
   await expect(table.getByTestId("recovery-progress")).toContainText(
     "128,645 / 128,645",
   );
@@ -95,6 +99,9 @@ test("verified recovery is filterable, preserves the original result and links t
   await select(page, "任务状态", "已补传");
   await table.getByRole("button", { name: "#2", exact: true }).click();
   const summary = page.getByTestId("recovery-outcome");
+  await expect(
+    page.getByRole("link", { name: "比对全部目标" }),
+  ).toHaveAttribute("href", "/tools?comparisonTask=2");
   await expect(summary).toContainText("已向新目标补传 13,418 个对象");
   await expect(summary.getByText(cause, { exact: false })).toBeHidden();
   await expect(

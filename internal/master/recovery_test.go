@@ -276,10 +276,14 @@ func TestRecoveryTransferLocalAndBucketEndToEnd(t *testing.T) {
 		t.Fatal("original changed", err)
 	}
 	storage.mu.Lock()
-	defer storage.mu.Unlock()
 	if lists.Load() != listCount || storage.reads["objects/000"] != 1 || len(storage.target) != 1 || string(storage.target["photos/003"]) != "object-3" {
+		storage.mu.Unlock()
 		t.Fatal("unexpected storage activity", lists.Load(), storage.reads, storage.writes)
 	}
+	storage.mu.Unlock()
+	t.Run("CompareAllDestinations", func(t *testing.T) {
+		checkRecoveryComparison(t, f, orig, node, root, dest, &lists)
+	})
 }
 
 func TestRecoveryBatchIsAtomicAndReplayable(t *testing.T) {

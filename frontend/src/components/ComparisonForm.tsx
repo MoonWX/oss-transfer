@@ -36,6 +36,13 @@ import { EndpointChoices, URLFields } from "./TransferEndpoints";
 import { TransferCriteria, RuleSummary } from "./TransferCriteria";
 import { HelpDetails } from "./Common";
 import SelectField from "./SelectField";
+import {
+  ComparisonTargets,
+  boundOptions,
+  preferredNode,
+  type ComparisonGroupPlan,
+  type BoundNode,
+} from "./ComparisonTargets";
 
 type Kind = "S3" | "LOCAL" | "URL";
 export type Endpoint = {
@@ -46,6 +53,8 @@ export type Endpoint = {
 };
 export type Selection = {
   taskId: number;
+  partition?: { targetTaskId: number; expected: number };
+  sharedUnchecked?: boolean;
   filters?: ObjectRule[];
   modifiedFrom?: string;
   modifiedUntil?: string;
@@ -56,7 +65,9 @@ type TaskScope = {
   source?: Endpoint;
   destination?: Endpoint;
   sourceUrlCount?: number;
-  nodes?: { id: string; address: string; root: string }[];
+  nodes?: BoundNode[];
+  sharedDirectory?: boolean;
+  group?: ComparisonGroupPlan;
 
   sourceBucket: string;
   destBucket: string;
@@ -65,7 +76,38 @@ type TaskScope = {
   scope: "prefix" | "object";
   selection: Selection;
 };
-export function ComparisonSelection({ value }: { value: Selection }) {
+export function ComparisonSelection({
+  value,
+  shared = false,
+  compact = false,
+}: {
+  value: Selection;
+  shared?: boolean;
+  compact?: boolean;
+}) {
+  const { partition } = value;
+  const taskLabel = partition
+    ? partition.targetTaskId === value.taskId
+      ? t("任务 #{id} · 原目标", { id: value.taskId })
+      : t("任务 #{id} · 补传 #{target}", {
+          id: value.taskId,
+          target: partition.targetTaskId,
+        })
+    : shared
+      ? t("任务 #{id} · 共享目录", { id: value.taskId })
+      : t("任务 #{id}", { id: value.taskId });
+  const warning =
+    !compact && value.sharedUnchecked ? (
+      <Alert severity="warning">
+        {t("未验证共享目录。请手动选择节点，结果仅代表该节点可见的文件。")}
+      </Alert>
+    ) : null;
+  const title =
+    !compact && value.taskId ? (
+      <Typography variant="body2" color="text.secondary">
+        {taskLabel}
+      </Typography>
+    ) : null;
   const label = value.taskId
     ? t("任务 #{id} · 对象筛选", { id: value.taskId })
     : t("对象筛选");
@@ -77,11 +119,12 @@ export function ComparisonSelection({ value }: { value: Selection }) {
     !value.modifiedFrom &&
     !value.modifiedUntil
   )
-    return value.taskId ? (
-      <Typography variant="body2" color="text.secondary">
-        {t("任务 #{id}", { id: value.taskId })}
-      </Typography>
-    ) : null;
+    return (
+      <>
+        {title}
+        {warning}
+      </>
+    );
   const content = (
     <Stack gap={1} sx={{ overflowWrap: "anywhere" }}>
       {rules.length > 0 && <RuleSummary rules={rules} />}
@@ -107,6 +150,14 @@ export function ComparisonSelection({ value }: { value: Selection }) {
       )}
     </Stack>
   );
+  if (compact || shared || partition || warning)
+    return (
+      <Stack gap={1}>
+        {title}
+        <HelpDetails summary={t("对象筛选")}>{content}</HelpDetails>
+        {warning}
+      </Stack>
+    );
   if (rules.length > 3)
     return <HelpDetails summary={label}>{content}</HelpDetails>;
   return (
@@ -307,8 +358,12 @@ const pair = {
 
 export function ComparisonForm({
   onStarted,
+  onChanged,
+  reloadToken,
 }: {
+  reloadToken: number;
   onStarted: (id: string) => void;
+  onChanged: () => void;
 }) {
   useI18n();
   const [params] = useSearchParams();
@@ -340,7 +395,9 @@ export function ComparisonForm({
       inherited?.destination?.kind === "LOCAL"
     : source.kind === "LOCAL" || dest.kind === "LOCAL";
   const registry = useApi<{ data: NodeRegistry }>(
-    local ? "/api/master/nodes" : null,
+    local || inherited?.group?.targets.some((t) => !t.bucket)
+      ? "/api/master/nodes"
+      : null,
     10000,
   );
   if (bound) {
@@ -348,7 +405,11 @@ export function ComparisonForm({
     if (
       scope.error ||
       !inherited ||
-      inherited.selection?.taskId !== taskId ||
+      !inherited.selection ||
+      (inherited.group
+        ? !inherited.group.targets.some((row) => row.taskId === taskId) ||
+          inherited.group.targets[0]?.taskId !== inherited.selection.taskId
+        : inherited.selection.taskId !== taskId) ||
       (!inherited.sourceBucket &&
         !["LOCAL", "URL"].includes(inherited.source?.kind || "")) ||
       (!inherited.destBucket && inherited.destination?.kind !== "LOCAL") ||
@@ -362,24 +423,45 @@ export function ComparisonForm({
   const available = (registry.data?.data?.nodes ?? []).filter(
     (n) => n.agent !== false && (!n.master || n.agent),
   );
+  if (inherited?.group) {
+    return (
+      <ComparisonTargets
+        plan={inherited.group}
+        reloadToken={reloadToken}
+        taskId={inherited.selection.taskId}
+        focused={taskId !== inherited.selection.taskId ? taskId : undefined}
+        source={inherited.sourceBucket}
+        prefix={inherited.sourcePrefix}
+        destinationPrefix={inherited.destPrefix}
+        members={available}
+        onSelect={onStarted}
+        onChanged={onChanged}
+        refreshScope={() => {
+          void scope.refresh();
+          void registry.refresh();
+        }}
+        risk={modeWarning}
+      >
+        <ComparisonSelection value={inherited.selection} compact />
+      </ComparisonTargets>
+    );
+  }
   const options = bound
-    ? (inherited?.nodes ?? []).map((n) => {
-        const member = available.find(
-          (v) => v.id === n.id || (!v.id && v.address === n.address),
-        );
-        return {
-          value: n.id,
-          label: member ? nodeName(member) : n.address,
-          offline: !member?.online,
-        };
-      })
+    ? boundOptions(inherited?.nodes, available)
     : available.map((n) => ({
         value: n.id || n.address,
         label: nodeName(n),
         offline: !n.online,
       }));
   const selected = local
-    ? node || (bound && options.length === 1 ? options[0].value : "")
+    ? node ||
+      (bound
+        ? preferredNode(
+            options,
+            inherited?.sharedDirectory,
+            inherited?.selection.sharedUnchecked,
+          )
+        : "")
     : "";
   const binding = inherited?.nodes?.find((n) => n.id === selected);
   const active = options.some((n) => n.value === selected && !n.offline);
@@ -593,7 +675,12 @@ export function ComparisonForm({
             )}
           </Box>
         )}
-        {inherited && <ComparisonSelection value={inherited.selection} />}
+        {inherited && (
+          <ComparisonSelection
+            value={inherited.selection}
+            shared={inherited.sharedDirectory}
+          />
+        )}
         <Alert
           severity="warning"
           sx={{

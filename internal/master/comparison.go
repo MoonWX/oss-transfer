@@ -62,44 +62,51 @@ type comparisonAPI struct {
 	now       func() time.Time
 	protocols comparisonProtocols
 	tickets   comparisonTickets
+	groupWake chan struct{}
 }
 
 func newComparisonAPI(s *Server) *comparisonAPI {
-	return &comparisonAPI{server: s, now: s.options.Now, tickets: comparisonTickets{issued: map[string]comparisonTicket{}}}
+	return &comparisonAPI{server: s, now: s.options.Now, groupWake: make(chan struct{}, 1), tickets: comparisonTickets{issued: map[string]comparisonTicket{}}}
 }
 
 // A task comparison is resolved afresh at submission. The browser names
 // the task only. Never widen a deleted, unreadable or unsupported selection
 // into an ordinary bucket comparison.
 func (c *comparisonAPI) taskScope(w http.ResponseWriter, id int64) (comparison.Request, []comparisonBinding, bool) {
-	var req comparison.Request
-	p, err := c.server.tasks.repo.Get(id)
-	if err != nil && !errors.Is(err, task.ErrNotFound) {
-		fail(w, 500, "Cannot read task")
-		return req, nil, false
+	tree, ok := c.scopeTree(w, id)
+	if !ok {
+		return comparison.Request{}, nil, false
 	}
-	if err != nil || p.Deleted || p.Purged {
+	if len(tree) != 1 {
+		fail(w, 409, "Use the recovery comparison plan for this task")
+		return comparison.Request{}, nil, false
+	}
+	return taskComparisonRequest(w, tree[0])
+}
+
+func (c *comparisonAPI) scopeTree(w http.ResponseWriter, id int64) ([]task.Parent, bool) {
+	tree, err := c.server.tasks.repo.ComparisonTree(id)
+	switch {
+	case errors.Is(err, task.ErrConflict):
+		fail(w, 409, "Recovery assignments are incomplete or still changing")
+	case errors.Is(err, task.ErrNotFound):
 		fail(w, 404, "Task not found")
-		return req, nil, false
+	case err != nil:
+		fail(w, 500, "Cannot read task")
+	default:
+		return tree, true
 	}
-	s := p.Spec
-	if (s.Direction != "OSS_TO_OSS" && s.Direction != "URL_TO_OSS" && !task.LocalDirection(s.Direction)) || p.Legacy != nil || s.InventoryID != "" {
-		fail(w, 409, "This task does not support object comparison")
-		return req, nil, false
-	}
-	req.Source, req.Destination = s.Source, s.Destination
-	req.Selection = &comparison.TaskSelection{TaskID: p.ID, Scope: s.ChangeScope(), StartKey: s.StartKey, EndKey: s.EndKey}
-	req.SourcePrefix, req.Scope = s.Prefix, comparison.TaskPrefix
-	if s.ObjectKey != "" {
-		req.SourcePrefix, req.Scope = s.ObjectKey, comparison.TaskObject
-	}
-	req.DestinationPrefix, err = s.KeyMapping().Target(req.SourcePrefix)
+	return nil, false
+}
+
+func taskComparisonRequest(w http.ResponseWriter, p task.Parent) (comparison.Request, []comparisonBinding, bool) {
+	req, err := comparisonDefinition(p)
 	if err != nil {
-		fail(w, 400, err.Error())
+		fail(w, 409, err.Error())
 		return req, nil, false
 	}
 	bindings := bindingsForComparison(p)
-	if task.LocalDirection(s.Direction) && len(bindings) == 0 {
+	if task.LocalDirection(p.Spec.Direction) && len(bindings) == 0 {
 		fail(w, 409, "Choose a node bound to this task")
 		return req, nil, false
 	}
@@ -111,18 +118,40 @@ func (c *comparisonAPI) previewTaskScope(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	scope, bindings, ok := c.taskScope(w, id)
+	tree, ok := c.scopeTree(w, id)
+	if !ok {
+		return
+	}
+	scope, bindings, ok := taskComparisonRequest(w, tree[0])
 	if !ok {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"success": true, "data": map[string]any{
+	online, err := c.server.onlineAgents()
+	if err != nil {
+		fail(w, 500, "Cannot read Agent state")
+		return
+	}
+	markComparisonNodes(bindings, online)
+	data := map[string]any{
 		"sourceBucket": comparisonBucket(scope.Source),
 		"source":       scope.Summary().Source, "destination": scope.Destination, "sourceUrlCount": scope.Summary().SourceURLCount, "nodes": bindings,
-		"destBucket":   comparisonBucket(scope.Destination),
-		"sourcePrefix": scope.SourcePrefix, "destPrefix": scope.DestinationPrefix,
+		"destBucket": comparisonBucket(scope.Destination), "sourcePrefix": scope.SourcePrefix, "destPrefix": scope.DestinationPrefix,
 		"scope": scope.PublicScope(), "selection": scope.Selection,
-	}})
+		"sharedDirectory": sharedComparisonDirectory(tree[0]),
+	}
+	if len(tree) > 1 {
+		plan, err := c.planGroup(r.Context(), tree)
+		if err != nil {
+			fail(w, 409, "Recovery assignments are incomplete or still changing")
+			return
+		}
+		for i := range plan.Targets {
+			markComparisonNodes(plan.Targets[i].Nodes, online)
+		}
+		data["group"] = plan
+	}
+	writeJSON(w, 200, map[string]any{"success": true, "data": data})
 }
 
 func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
@@ -199,6 +228,32 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	out := c.admit(ctx, request, nodes, snapshot, nil)
+	switch {
+	case out.progress != nil:
+		comparisonProgressReply(w, out.progress)
+		writeJSON(w, 202, out.progress)
+	case out.uncertain != nil:
+		writeJSON(w, 502, map[string]any{"success": false, "id": id, "message": out.uncertain.Error()})
+	case out.refused != nil:
+		log.Printf("comparison %s was not started: %s", id, out.refused.message(func(message string) string { return message }))
+		writeJSON(w, 503, map[string]any{"success": false, "message": out.refused.message(func(message string) string { return localize(w, message) })})
+	default:
+		fail(w, 500, "Cannot save comparison")
+	}
+}
+
+type comparisonAdmission struct {
+	progress  *comparison.Progress
+	uncertain error
+	refused   *comparisonRefusals
+}
+
+// The assignment is committed before the RPC. Only an explicit refusal
+// allows the same request to be offered to another Agent.
+func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, nodes []cluster.Member, snapshot storageconfig.Snapshot, prepare func(cluster.Member) error) comparisonAdmission {
+	s, id := c.server, request.ID
+	var err error
 	displays := s.nodeDisplaySnapshot()
 	var refusals comparisonRefusals
 	for _, node := range c.preferComparisonProtocol(ctx, nodes) {
@@ -220,10 +275,14 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
+		if prepare != nil {
+			if err = prepare(node); err != nil {
+				return comparisonAdmission{}
+			}
+		}
 		assignment := comparisonAssignment{Request: request.Summary(), NodeID: node.ID, EnrollmentID: node.EnrollmentID, CreatedAt: c.now().UTC()}
 		if err = s.store.Update(func(tx *state.Tx) error { return tx.Put(comparisonAssignmentsBucket, id, assignment) }); err != nil {
-			fail(w, 500, "Cannot save comparison")
-			return
+			return comparisonAdmission{}
 		}
 		var progress comparison.Progress
 		err = s.agentCall(ctx, node.Session(), "comparison_start", true, request, &progress)
@@ -231,8 +290,7 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 			// These replies explicitly reject admission. Do not leave a mapping
 			// to work which was never started, even if every Agent is busy.
 			if err := c.forget(id); err != nil {
-				fail(w, 500, "Cannot save comparison")
-				return
+				return comparisonAdmission{}
 			}
 			refusals.refused(label, err)
 			continue
@@ -240,15 +298,11 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			// The durable assignment remains discoverable after an uncertain
 			// response; never start the same comparison on another node.
-			writeJSON(w, 502, map[string]any{"success": false, "id": id, "message": redactStorageError(err, snapshot.Connections).Error()})
-			return
+			return comparisonAdmission{uncertain: redactStorageError(err, snapshot.Connections)}
 		}
-		comparisonProgressReply(w, &progress)
-		writeJSON(w, 202, progress)
-		return
+		return comparisonAdmission{progress: &progress}
 	}
-	log.Printf("comparison %s was not started: %s", id, refusals.message(func(message string) string { return message }))
-	writeJSON(w, 503, map[string]any{"success": false, "message": refusals.message(func(message string) string { return localize(w, message) })})
+	return comparisonAdmission{refused: &refusals}
 }
 
 // comparisonRefusals records why each online Agent did not start a new

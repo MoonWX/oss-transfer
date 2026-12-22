@@ -75,10 +75,19 @@ export function taskComparisonLink(
     task.legacy ||
     task.legacyHistorical ||
     task.migrationRecoveryRequired ||
-    task.inventoryId ||
-    task.inventoryManifestId
+    task.recoverySummary?.status === "RECOVERING"
   )
     return null;
+  if (task.inventoryId || task.inventoryManifestId) {
+    // Only the Master can prove that this manifest belongs to the current
+    // allocation. Never infer endpoints from a recovery child.
+    return task.recoveryOf > 0 &&
+      (task.status === "COMPLETED" || task.recoverySummary) &&
+      Number.isSafeInteger(task.taskIndex) &&
+      task.taskIndex > 0
+      ? "/tools?comparisonTask=" + task.taskIndex
+      : null;
+  }
   const bound = ["LOCAL_TO_OSS", "OSS_TO_LOCAL", "URL_TO_OSS"].includes(
     task.direction,
   );
@@ -86,6 +95,7 @@ export function taskComparisonLink(
   if (!bound && (!task.sourceBucket || !task.destBucket)) return null;
   if (
     bound ||
+    task.recoverySummary ||
     task.filters?.length ||
     task.dateAfter ||
     task.dateBefore ||

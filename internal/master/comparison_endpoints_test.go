@@ -152,7 +152,7 @@ func TestComparisonTaskNodeAndURLScope(t *testing.T) {
 		return got["data"].(map[string]any)
 	}
 	scope := preview(p.ID)
-	if len(scope["nodes"].([]any)) != 2 || scope["destPrefix"] != "data/" {
+	if len(scope["nodes"].([]any)) != 2 || scope["destPrefix"] != "data/" || scope["sharedDirectory"] != true || scope["nodes"].([]any)[0].(map[string]any)["available"] != true {
 		t.Fatal(scope)
 	}
 	post(map[string]any{"taskId": p.ID, "mode": "size-only"}, 400)
@@ -170,6 +170,16 @@ func TestComparisonTaskNodeAndURLScope(t *testing.T) {
 	if delegated.Source.Root != m.LocalRoot || delegated.DestinationPrefix != "data/" || delegated.Selection.TaskID != p.ID || len(delegated.Selection.Filters) != 1 || !delegated.OneWay {
 		t.Fatal(delegated)
 	}
+	spec.SharedCheckSkipped = true
+	skipped, _, err := f.master.tasks.repo.Create(spec, "compare-unverified")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unchecked := preview(skipped.ID)
+	if unchecked["selection"].(map[string]any)["sharedUnchecked"] != true || unchecked["nodes"].([]any)[1].(map[string]any)["unverified"] != true {
+		t.Fatal(unchecked)
+	}
+	post(map[string]any{"taskId": skipped.ID, "mode": "size-only"}, 400)
 	text := "https://example.com/hidden/path"
 	manifest, err := transferstore.URLManifest([]transferstore.URLItem{{URL: text, Key: "test/picture"}})
 	if err != nil {

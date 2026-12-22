@@ -1,4 +1,75 @@
 export const comparisonMessages: Record<string, { en: string; ja: string }> = {
+  "任务 #{id} · 原目标": {
+    en: "Task #{id} · Original destination",
+    ja: "タスク #{id} · 元の転送先",
+  },
+  "任务 #{id} · 补传 #{target}": {
+    en: "Task #{id} · Recovery #{target}",
+    ja: "タスク #{id} · 再転送 #{target}",
+  },
+  "任务 #{id} · 共享目录": {
+    en: "Task #{id} · Shared directory",
+    ja: "タスク #{id} · 共有ディレクトリ",
+  },
+  "任务 #{id} · {n} 个目标": {
+    en: "Task #{id} · Destinations ({n})",
+    ja: "タスク #{id} · 転送先 {n} 件",
+  },
+  比对全部目标: { en: "Compare all destinations", ja: "すべての転送先を比較" },
+  "未验证共享目录。请手动选择节点，结果仅代表该节点可见的文件。": {
+    en: "Shared storage was not verified. Select a node. Only files visible to that node are checked.",
+    ja: "共有ディレクトリを検証していません。ノードを選んでください。そのノードから見えるファイルだけを比較します。",
+  },
+  "节点离线，无法确认比对结果。": {
+    en: "The node is offline. Results are unconfirmed.",
+    ja: "ノードがオフラインのため結果を確認できません。",
+  },
+  "请升级执行节点后重试。": {
+    en: "Upgrade the node and retry.",
+    ja: "実行ノードを更新して再試行してください。",
+  },
+  "节点正在执行其他比对。": {
+    en: "This node is running another comparison.",
+    ja: "このノードで別の比較を実行中です。",
+  },
+  "补传分配已变化，请刷新。": {
+    en: "Recovery assignments changed. Refresh to continue.",
+    ja: "再転送の割り当てが変わりました。再読み込みしてください。",
+  },
+  "请检查存储连接。": {
+    en: "Check the storage connection.",
+    ja: "ストレージ接続を確認してください。",
+  },
+  "未核对全部分配对象，请查看结果。": {
+    en: "Some assigned objects could not be verified. Review the results.",
+    ja: "一部の割り当て済みオブジェクトを確認できません。結果を確認してください。",
+  },
+  "结果仅代表当前节点。": {
+    en: "Results cover this node only.",
+    ja: "結果はこのノードに限られます。",
+  },
+  "比对已中止。": { en: "Comparison stopped.", ja: "比較を中止しました。" },
+  "节点未返回结果，请核对状态。": {
+    en: "The node did not respond. Check its status.",
+    ja: "ノードが応答しません。状態を確認してください。",
+  },
+  "无法读取比对结果。": {
+    en: "Comparison results are unavailable.",
+    ja: "比較結果を取得できません。",
+  },
+  等待比对: { en: "Queued", ja: "比較待ち" },
+  比对中: { en: "Comparing", ja: "比較中" },
+  仅当前节点: { en: "This node only", ja: "このノードのみ" },
+  未核对: { en: "Unverified", ja: "未確認" },
+  "{n} 个差异": { en: "Differences ({n})", ja: "差異 {n} 件" },
+  大小一致: { en: "Sizes match", ja: "サイズ一致" },
+  元数据一致: { en: "Metadata matches", ja: "メタデータ一致" },
+  内容一致: { en: "Content matches", ja: "内容一致" },
+  原目标: { en: "Original", ja: "元の転送先" },
+  "补传 #{id}": { en: "Recovery #{id}", ja: "再転送 #{id}" },
+  查看结果: { en: "View results", ja: "結果を表示" },
+  核对状态: { en: "Check status", ja: "状態を確認" },
+  刷新节点: { en: "Refresh nodes", ja: "ノードを更新" },
   "SHA-256 会读取两端内容，可能产生流量费用。": {
     en: "SHA-256 reads data on both sides. Transfer fees may apply.",
     ja: "SHA-256 は両側のデータを読み取るため、通信料金が発生する場合があります。",

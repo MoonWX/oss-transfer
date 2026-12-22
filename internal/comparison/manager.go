@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/inventory"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -348,7 +349,7 @@ func (m *Manager) autoResume(p pendingResume) {
 func (m *Manager) launch(w *resultWriter, factory execution.StoreFactory) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	request := w.live.Request
-	options := RunOptions{StartAfter: w.startAfter, Workers: m.options.Workers, OnBytes: w.addBytes}
+	options := RunOptions{Inventory: inventory.New(m.db), StartAfter: w.startAfter, Workers: m.options.Workers, OnBytes: w.addBytes}
 	if request.Mode == "content" {
 		options.Workers = m.options.ContentWorkers
 	}

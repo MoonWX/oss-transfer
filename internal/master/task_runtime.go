@@ -97,6 +97,9 @@ func (s *Server) Start() {
 	}
 	t.started = true
 	t.workers.Go(t.historyLoop)
+	if s.comparisons != nil {
+		t.workers.Go(func() { s.comparisons.groupLoop(t.ctx) })
+	}
 	if s.queues != nil {
 		t.workers.Go(func() { s.queues.run(t.ctx) })
 	}

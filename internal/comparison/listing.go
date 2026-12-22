@@ -36,6 +36,7 @@ type comparisonPage struct {
 // keys it hands out are inside the prefix and strictly ascending.
 type comparisonListing struct {
 	manifest   string
+	assigned   []string
 	side       string // "source" or "target"
 	store      transferstore.Store
 	prefix     string
@@ -81,6 +82,24 @@ func comparisonListStartAfter(key string) string {
 // at most the one page after the page being merged.
 func (l *comparisonListing) run(ctx context.Context) {
 	defer close(l.pages)
+	if l.assigned != nil {
+		page := comparisonPage{}
+		for _, key := range l.assigned {
+			if key <= l.skipThrough {
+				continue
+			}
+			page.objects = append(page.objects, transferstore.Object{Key: key})
+			if len(page.objects) == comparisonListPageSize {
+				if l.send(ctx, page) != nil {
+					return
+				}
+				page = comparisonPage{}
+			}
+		}
+		page.final = true
+		l.send(ctx, page)
+		return
+	}
 	if l.manifest != "" {
 		items, err := transferstore.ParseURLManifest(l.manifest)
 		result := comparisonPage{final: true, err: err}

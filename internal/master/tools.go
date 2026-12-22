@@ -27,6 +27,9 @@ func installToolRoutes(s *Server) {
 	}))
 	s.mux.HandleFunc("GET /api/master/object-metadata", s.adminOnly(s.compareMetadata))
 	comparisons := newComparisonAPI(s)
+	s.comparisons = comparisons
+	s.mux.HandleFunc("POST /api/master/tasks/{id}/comparison-group", s.adminOnly(comparisons.startGroup))
+	s.mux.HandleFunc("GET /api/master/tasks/{id}/comparison-group", s.adminOnly(comparisons.readGroup))
 	s.mux.HandleFunc("GET /api/master/tasks/{id}/comparison-scope", s.adminOnly(comparisons.previewTaskScope))
 	s.mux.HandleFunc("GET /api/master/comparisons", s.adminOnly(comparisons.list))
 	s.mux.HandleFunc("POST /api/master/comparisons", s.adminOnly(comparisons.start))

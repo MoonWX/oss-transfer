@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/MoonWX/oss-transfer/internal/agenttransport"
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/inventory"
@@ -284,17 +285,20 @@ func (t *taskRuntime) syncInventory(ctx context.Context, p task.Parent) (bool, e
 	if p.Spec.InventoryID == "" {
 		return true, nil
 	}
+	return t.syncInventoryTo(ctx, p.Spec.InventoryID, p.ID, nodeSession(p.ScannerNode()))
+}
+
+func (t *taskRuntime) syncInventoryTo(ctx context.Context, id string, taskID int64, scanner agenttransport.Session) (bool, error) {
 	repo := inventory.New(t.server.store)
-	h, err := repo.Get(ctx, p.Spec.InventoryID)
+	h, err := repo.Get(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	if !inventory.Ready(h) || h.TaskID != p.ID {
+	if !inventory.Ready(h) || h.TaskID != taskID {
 		return false, inventory.ErrUnsealed
 	}
 	descriptor := h.Descriptor
-	descriptor.ParentID = p.ID
-	scanner := nodeSession(p.ScannerNode())
+	descriptor.ParentID = taskID
 	var remote inventory.Header
 	if err = t.server.agentCall(ctx, scanner, "inventory_begin", true, descriptor, &remote); err != nil {
 		return false, err

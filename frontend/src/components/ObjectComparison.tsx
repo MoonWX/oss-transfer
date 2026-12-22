@@ -603,6 +603,7 @@ export default function ObjectComparison() {
   const id = params.get("comparison") || "";
   const [historyToken, setHistoryToken] = useState(0);
   const [resultToken, setResultToken] = useState(0);
+  const [groupToken, setGroupToken] = useState(0);
   const history = useComparisonHistory(historyToken);
   const refreshHistory = useCallback(
     () => setHistoryToken((value) => value + 1),
@@ -651,7 +652,7 @@ export default function ObjectComparison() {
   return (
     <Stack spacing={2.5}>
       <ComparisonForm
-        reloadToken={resultToken}
+        reloadToken={groupToken}
         onChanged={refreshHistory}
         key={params.get("comparisonTask") ?? "manual"}
         onStarted={(next) => {
@@ -667,6 +668,7 @@ export default function ObjectComparison() {
         onSelect={select}
         onRefresh={() => {
           refreshHistory();
+          setGroupToken((value) => value + 1);
           setResultToken((value) => value + 1);
         }}
       />
@@ -679,7 +681,9 @@ export default function ObjectComparison() {
           panelRef={resultRef}
           onChanged={refreshHistory}
           onDeleted={() => {
-            setResultToken((value) => value + 1);
+            // Navigation may leave the deleted result mounted for a render.
+            // Refresh the destination summary without fetching that ID again.
+            setGroupToken((value) => value + 1);
             select("");
             refreshHistory();
           }}

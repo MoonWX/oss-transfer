@@ -367,6 +367,11 @@ test("deleting an individual result refreshes the target without starting anothe
   page,
 }) => {
   const { starts } = await setup(page);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/master/comparisons/result-18")
+      requests.push(request.method());
+  });
   await page.getByRole("button", { name: "比对全部目标" }).click();
   const row = page.getByRole("group", { name: "补传 #18" });
   await row.getByRole("button", { name: "查看结果" }).click();
@@ -380,6 +385,8 @@ test("deleting an individual result refreshes the target without starting anothe
   await expect(row.getByRole("button", { name: "重试" })).toBeEnabled();
   await expect(page.getByText("大小一致", { exact: true })).toHaveCount(2);
   expect(starts).toHaveLength(1);
+  expect(requests).toContain("GET");
+  expect(requests.slice(requests.indexOf("DELETE"))).toEqual(["DELETE"]);
 });
 test("an unavailable binding on reload cannot show a cached all-clear", async ({
   page,

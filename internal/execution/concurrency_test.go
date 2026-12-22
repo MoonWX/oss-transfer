@@ -30,6 +30,61 @@ func noAdmission(t *testing.T, entered <-chan string) {
 	}
 }
 
+func TestManualNodeCeilingWhileOldChildrenDrain(t *testing.T) {
+	for _, adaptive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fromAdaptive=%t", adaptive), func(t *testing.T) {
+			f := newFixture(t, 1)
+			f.startEngine(nil, Options{MaxConcurrentJobs: 3, WorkersPerJob: 1, AdaptiveConcurrency: adaptive, OpenObjectBudget: 128})
+			e := f.engine
+			var children [3]activeAttempt
+			for i := range children {
+				children[i].objectsChanged = make(chan struct{})
+				if err := e.acquireObject(bg, &children[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manual := false
+			if err := e.SetConcurrencyPolicy(1, 2, nil, &manual); err != nil {
+				t.Fatal(err)
+			}
+			if s := e.Transfers(); s.Active != 3 || s.Limit != 2 || s.Adaptive {
+				t.Fatal(s)
+			}
+
+			// The first child has room under its new per-child limit. The
+			// node as a whole is still above the new budget.
+			queued := make(chan struct{})
+			result := make(chan error, 1)
+			ctx, cancel := context.WithCancel(bg)
+			defer cancel()
+			go func() {
+				result <- e.acquireObject(&queueSignal{Context: ctx, waiting: func() { close(queued) }}, &children[0])
+			}()
+			select {
+			case <-queued:
+			case err := <-result:
+				t.Fatalf("unexpected admission above node budget: %v, %+v", err, e.Transfers())
+			}
+			e.releaseObject(&children[2])
+			if s := e.Transfers(); s.Active != 2 || e.IdleObjectSlots() != 0 {
+				t.Fatal(s)
+			}
+			e.releaseObject(&children[1])
+			if err := <-result; err != nil {
+				t.Fatal(err)
+			}
+			if s := e.Transfers(); s.Active != 2 || e.IdleObjectSlots() != 0 {
+				t.Fatal(s)
+			}
+			e.releaseObject(&children[0])
+			e.releaseObject(&children[0])
+			if s := e.Transfers(); s.Active != 0 || e.IdleObjectSlots() != 2 {
+				t.Fatal(s)
+			}
+		})
+	}
+}
+
 func TestObjectConcurrencyChangesWithinRunningChild(t *testing.T) {
 	f := newFixture(t, 6)
 	entered := make(chan string, 6)

@@ -84,7 +84,9 @@ type transferWaiter struct {
 }
 
 func (e *Engine) capacityLocked() bool {
-	return (!e.opts.AdaptiveConcurrency || e.activeObjects.Load() < e.objectSlots.Load()) && e.openCapacityLocked()
+	// Lowering the job limit leaves old children running. Even in manual
+	// mode their per-child limits can then add up to more than the node cap.
+	return e.activeObjects.Load() < e.objectSlots.Load() && e.openCapacityLocked()
 }
 
 func (e *Engine) grantTransferLocked(attempt *activeAttempt) {

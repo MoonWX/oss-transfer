@@ -93,3 +93,7 @@ class OfflineRecoveryTest(unittest.TestCase):
             self.assertEqual(app.prepare(self.args), 0)
             self.assertEqual(r.call_count, 2)
         self.assertEqual(len(list(self.out.glob("*/part-001/source-keys.incr"))), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

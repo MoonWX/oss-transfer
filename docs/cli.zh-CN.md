@@ -450,7 +450,7 @@ oss-transfer-cli update agents --all --yes
 oss-transfer-cli update status --watch 5
 ```
 
-`update check` 显示 *当前版本 v... → 可升级到 v...*、发布说明链接和接下来要运行的两条命令，或说明当前已是最新正式版。Master 不能在线更新时（Docker、`oss-transfer-run.sh`、权限不足），输出 *Master 不能在线更新：（原因和升级方法）*，以及升级 Master 后更新执行节点的命令。检查失败时输出 Master 的说明（HTTP 502），添加 `--verbose` 显示各发布源的原因。`update master --yes` 自行检查并安装最新正式版；Master 已是最新时会说明并以 0 退出。`update agents --all --yes` 把所有可以在线更新的执行节点逐台更新到 Master 的版本。部分节点不能更新时，输出 *已安排把 N 个 Agent 更新到 v...；M 个不会更新，原因见下表*，不更新的节点各附原因（已是 Master 版本、容器、离线等）。没有节点可以在线更新时，不安排更新，输出 *没有可以在线更新到 v... 的 Agent，本次未安排更新*，退出码为 0。`update agent --worker 节点 --yes` 只更新一个。
+`update check` 显示 *当前版本 v... → 可升级到 v...*、发布说明链接和接下来要运行的两条命令，或说明当前已是最新正式版。Master 不能在线更新时（Docker、`install.sh run`、权限不足），输出 *Master 不能在线更新：（原因和升级方法）*，以及升级 Master 后更新执行节点的命令。检查失败时输出 Master 的说明（HTTP 502），添加 `--verbose` 显示各发布源的原因。`update master --yes` 自行检查并安装最新正式版；Master 已是最新时会说明并以 0 退出。`update agents --all --yes` 把所有可以在线更新的执行节点逐台更新到 Master 的版本。部分节点不能更新时，输出 *已安排把 N 个 Agent 更新到 v...；M 个不会更新，原因见下表*，不更新的节点各附原因（已是 Master 版本、容器、离线等）。没有节点可以在线更新时，不安排更新，输出 *没有可以在线更新到 v... 的 Agent，本次未安排更新*，退出码为 0。`update agent --worker 节点 --yes` 只更新一个。
 
 `update status` 的最新版本行标注检测时间，*最新版本: v...（检测于 ...）*。一小时内没有成功检测时，该行提示可能已有更新的版本，建议运行 `update check`。在成功检测之前，`update status` 显示上次失败的说明和检测失败时间。`update status --watch 5` 在 Master 因更新而重启时会持续轮询，最多 30 分钟。
 

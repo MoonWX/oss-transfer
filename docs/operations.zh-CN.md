@@ -621,7 +621,7 @@ oss-transfer-cli update status --watch 5
 | 服务需要以 root 身份（Windows 为管理员权限）运行才能在线更新 | 用安装脚本升级：`install.sh --upgrade`，或 `Install.ps1 -Upgrade` |
 | 未找到安装记录，或安装记录不一致 | 先用安装脚本升级一次（`install.sh --upgrade`） |
 | 安装记录中的 CLI 缺失 | 用 `install.sh --upgrade --force` 修复 |
-| 节点以 `oss-transfer-run.sh` 启动 | 用脚本停止服务，替换程序，然后以相同数据目录重新启动 |
+| 节点以 `install.sh run` 启动 | 用脚本停止服务，替换程序，然后以相同数据目录重新启动 |
 | 已与 Master 版本一致 | 无需操作 |
 
 主机上的问题（例如服务账号）修正后，一分钟内会重新检查，无需重启服务。

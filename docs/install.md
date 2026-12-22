@@ -16,10 +16,10 @@ Native services installed by the installer run as root on Linux and FreeBSD (the
 
 ## Install on Linux
 
-Run the following command on the host that will serve as the Master:
+Run the command below on the Master host. Select the role on first use. Run the same command again to upgrade, add the queue component or uninstall.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash
 ```
 
 From mainland China, replace the URL with the mirror `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh`.
@@ -29,10 +29,10 @@ The installer asks for the language, the role (Master or Agent) and the deployme
 To pass options through a pipe, place them after `bash -s --`. For example, to install a Master and a local Agent unattended:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --role master --with-agent --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --yes
 ```
 
-Run `bash install.sh --help` on a saved copy of the script to see every option.
+Save the script as `install.sh` and run `bash install.sh --help` to see the options. For manual use, place it beside the extracted programs and run `bash install.sh run --help`.
 
 ### Check the installation
 
@@ -94,7 +94,7 @@ The installer and online updates support systemd 219, Bash 4.2 and curl 7.29 or 
 Install a service for the current user:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh -o install.sh
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh -o install.sh
 bash install.sh --role master --user
 ```
 
@@ -105,7 +105,7 @@ To install as a system service, change the second line to `sudo bash install.sh 
 Run in Administrator PowerShell:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/MoonWX/oss-transfer/main/deploy/native/Install.ps1 -OutFile Install.ps1
+Invoke-WebRequest https://github.com/MoonWX/oss-transfer/releases/latest/download/Install.ps1 -OutFile Install.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role master
 ```
 
@@ -117,7 +117,7 @@ Run as root:
 
 ```sh
 pkg install -y bash curl
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh -o install.sh
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh -o install.sh
 bash install.sh --role master
 ```
 
@@ -154,7 +154,7 @@ To upgrade, append `--upgrade --yes`.
 The installer installs the latest stable release by default. To install a fixed version, use `--version` (`-Version` for `Install.ps1`). A leading `v` is optional:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --version <version>
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --version <version>
 ```
 
 ```sh
@@ -230,7 +230,7 @@ In most cases an online upgrade from the console is sufficient: update the Maste
 To upgrade with the installer, run it on each host, starting with the Master:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --upgrade --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --upgrade --yes
 ```
 
 `--upgrade` finds the native services installed on the host, backs up each one, installs the new version and confirms that it starts. Add `--role master` or `--role agent` to upgrade only one of them, or `--version` to specify a version. Running the one-line installation command without options on a host that already has an installation also prompts whether to upgrade. On Windows, add `-Upgrade` to the installation command.
@@ -263,7 +263,7 @@ A full uninstall removes the selected role’s local database, key, logs and man
 
 ### Linux, macOS and FreeBSD
 
-Choose removal from the `bash install.sh` menu or use a saved copy of `install.sh` or `native-install.sh` offline. Preview a single native role first.
+Select uninstall from the `bash install.sh` menu or run the saved script offline. Preview the files for one role first.
 
 ```sh
 sudo bash install.sh --uninstall --role agent --dry-run
@@ -325,12 +325,12 @@ After reviewing the plan, omit `-DryRun`. Use `-KeepData` to retain configuratio
 Preview from the launcher directory. Supply the original `--data` directory if you used one at startup.
 
 ```sh
-bash oss-transfer-run.sh agent uninstall --dry-run
+bash install.sh run agent uninstall --dry-run
 ```
 
 After reviewing the plan, omit `--dry-run`. Substitute `master` to remove the Master. Use `--keep-data` for a future reinstall. The script verifies and stops the selected process, removes its binary and removes the adjacent CLI after the last role. Remove any custom startup entries separately. Administrators manage downloaded media, scripts and independent queue services separately.
 
-### Queue component
+## Queue component
 
 On Linux and macOS hosts with amd64 or arm64 processors, `install.sh` extracts `oss-transfer-queue` from the matching CLI, verifies it and places it beside the native Master during installation and upgrades. Agent-only installs skip this step. Tasks still use the built-in queue by default. The installer does not deploy a broker such as Kafka or start a standalone receiver.
 
@@ -344,7 +344,7 @@ For a macOS user service, run `bash install.sh --user --install-queue`. For a cu
 
 Starting with v4.1.51, the CLI in supported release packages includes the component. If the installed CLI is missing or mismatched, use `--cli-path` to specify an `oss-transfer-cli` that matches the Master version, commit and platform. Check and back up any unrecognized file at the destination before moving it. Uninstall removes only a component whose checksum still matches the installation record.
 
-#### Manual deployment and standalone receivers
+### Manual deployment and standalone receivers
 
 For a manual deployment, Windows installation or standalone receiver, verify the platform package and run the following commands from its extracted directory. Use a new output directory.
 

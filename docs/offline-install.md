@@ -8,14 +8,14 @@ When the target hosts cannot reach the public internet, download the release fil
 
 On a connected machine, download the release files into one folder. Two sources carry identical content. One is JD Cloud OSS, with a fixed URL for the latest stable release: `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/<file>`. To download a specific version, replace `latest` with `v<version>`. The other is the assets attached to a [GitHub Release](https://github.com/MoonWX/oss-transfer/releases).
 
-Download the following files: `install.sh`, `native-install.sh`, `manifest.tsv`, `Install.ps1` for Windows, and the archive for each target platform. For example, when both the Master and the Agents run Linux amd64 (x86-64):
+For Linux, macOS and FreeBSD, download `install.sh` and the archive for the host. Include `manifest.tsv` from the same release to verify the archive and serve packages to Agents on other platforms. This example uses Linux amd64.
 
 ```bash
 (
 set -euo pipefail
 base=https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest
 mkdir -p oss-transfer-offline
-for file in install.sh native-install.sh Install.ps1 manifest.tsv oss-transfer-linux-amd64.tar.gz; do
+for file in install.sh manifest.tsv oss-transfer-linux-amd64.tar.gz; do
   curl -fL --retry 2 "$base/$file" -o "oss-transfer-offline/$file"
 done
 )
@@ -33,9 +33,9 @@ If you have machines on other platforms, download their archives as well. Each p
 
 Apple Silicon corresponds to `arm64`. Linux also has `armv7`, `riscv64` and `loong64` packages with the same naming pattern.
 
-If you have only this platform's archive and the install scripts, for example from an older GitHub Release, offline installation still works. The installer verifies the archive with the checksums embedded in it and generates `manifest.tsv` locally. `install.sh` carries its own copy of `native-install.sh` for this scenario.
+Without `manifest.tsv`, `install.sh` verifies the programs inside the archive and creates a temporary manifest. The Master can then serve only its own platform offline. To serve other platforms, include the release manifest and the corresponding archives.
 
-The complete set is still recommended. `manifest.tsv` also verifies the archive files themselves, and it lets the Master serve packages to Agents on other platforms. With only the archive, the Master can serve Agent packages only for its own platform. To enable that, copy `install.sh`, `native-install.sh` and `Install.ps1` alongside the archive.
+To install directly on a Windows host, prepare `Install.ps1` and the corresponding Windows ZIP archive in a separate folder.
 
 ## 2. Copy and install the Master
 
@@ -72,12 +72,12 @@ Offline hosts cannot use **Software updates** in the console, because it downloa
 Stop running tasks before you begin. Upgrade the Master first, then each Agent one at a time. In the new folder, run:
 
 ```bash
-sudo bash native-install.sh --role master --upgrade --yes
+sudo bash install.sh --role master --upgrade --yes
 # On each Agent host:
-sudo bash native-install.sh --role agent --upgrade --yes
+sudo bash install.sh --role agent --upgrade --yes
 ```
 
-The `native-install.sh` used here is the native installer itself. `install.sh` adds interactive prompts and Docker Compose support on top of it, but calls the same script internally. Installers from older releases do not detect the folder automatically; add `--package-dir "$PWD"` for those (Windows: `-PackageDir $PWD.Path`). On Windows, add `-Upgrade` to the original installation command and use `-Role agent` for Agents.
+Use `--package-dir` if the files are in a different directory from the installer. On Windows, add `-Upgrade` to the original command. For Agents, specify `-Role agent`.
 
 Upgrades preserve the existing configuration, tasks and node identities. After upgrading, confirm that all nodes are online and running the same version before resuming tasks. Several v4.1.42 features require the Agents to be at v4.1.42 as well; see [upgrading to v4.1.42](operations.md#upgrading-to-v4142). Running the same version again on a healthy installation changes nothing unless you add `--force`.
 

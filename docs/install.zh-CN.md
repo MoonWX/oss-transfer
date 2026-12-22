@@ -16,10 +16,10 @@ Master 默认监听 TCP `1685`。浏览器、CLI、每个执行节点（Agent）
 
 ## 在 Linux 上安装
 
-在计划用作 Master 的机器上运行以下命令：
+在 Master 主机运行下面的命令。首次运行选择安装的角色，后续运行同一命令可升级、补装队列组件或卸载。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash
 ```
 
 在中国大陆，可以将地址替换为镜像 `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh`。
@@ -29,10 +29,10 @@ curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh
 通过管道运行时，参数写在 `bash -s --` 后面。例如无人值守地安装 Master 和本机执行节点：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --role master --with-agent --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --yes
 ```
 
-将脚本保存为文件后运行 `bash install.sh --help`，可以查看全部选项。
+将脚本保存为 `install.sh` 后，用 `bash install.sh --help` 查看选项。手动运行时把脚本放在解压后的程序旁，执行 `bash install.sh run --help`。
 
 ### 检查安装结果
 
@@ -94,7 +94,7 @@ Tasks: /usr/local/bin/oss-transfer-cli task list
 为当前用户安装服务：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh -o install.sh
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh -o install.sh
 bash install.sh --role master --user
 ```
 
@@ -105,7 +105,7 @@ bash install.sh --role master --user
 在管理员 PowerShell 中运行：
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/MoonWX/oss-transfer/main/deploy/native/Install.ps1 -OutFile Install.ps1
+Invoke-WebRequest https://github.com/MoonWX/oss-transfer/releases/latest/download/Install.ps1 -OutFile Install.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role master
 ```
 
@@ -117,7 +117,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role mast
 
 ```sh
 pkg install -y bash curl
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh -o install.sh
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh -o install.sh
 bash install.sh --role master
 ```
 
@@ -154,7 +154,7 @@ curl -fsSL https://moonwx.s3-internal.cn-north-1.jdcloud-oss.com/oss-transfer/la
 安装脚本默认安装最新正式版。需要安装固定版本时，用 `--version`（`Install.ps1` 用 `-Version`）指定，开头的 `v` 可写可不写：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --version <版本号>
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --version <版本号>
 ```
 
 ```sh
@@ -230,7 +230,7 @@ sudo journalctl -u oss-transfer-agent --since today
 用安装脚本升级时，在每台主机上运行，先升级 Master：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --upgrade --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --upgrade --yes
 ```
 
 `--upgrade` 找出本机已安装的原生服务，逐个备份、安装新版本、确认能启动。加 `--role master` 或 `--role agent` 只升级其中一个，加 `--version` 指定版本。在已有安装的机器上不带参数重新运行一行安装命令，脚本也会询问是否升级。Windows 在安装命令后加 `-Upgrade`。
@@ -263,7 +263,7 @@ curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh
 
 ### Linux、macOS 和 FreeBSD
 
-运行 `bash install.sh` 可从菜单选择卸载。已下载的 `install.sh` 和 `native-install.sh` 都支持离线卸载，原生安装可先预览单个角色。
+从 `bash install.sh` 菜单选择卸载，或用保存的脚本离线操作。先预览单个角色的清理范围。
 
 ```sh
 sudo bash install.sh --uninstall --role agent --dry-run
@@ -325,12 +325,12 @@ v4.1.42 之前用这种方式添加的执行节点使用 `oss-transfer-agent` �
 在启动脚本目录中预览。使用过 `--data` 时，需指定同一目录。
 
 ```sh
-bash oss-transfer-run.sh agent uninstall --dry-run
+bash install.sh run agent uninstall --dry-run
 ```
 
 确认范围后去掉 `--dry-run`。卸载 Master 时将 `agent` 替换为 `master`。需要重装时添加 `--keep-data`。脚本核对进程后停止所选角色，移除程序，最后一个角色卸载时移除同目录的 CLI。请另行移除手动设置的自启动项。下载的安装介质、脚本和独立部署的队列服务由管理员分别管理。
 
-### 队列组件
+## 队列组件
 
 在 Linux 和 macOS 的 amd64、arm64 主机上，`install.sh` 安装或升级原生 Master 时，会从同一平台包的 CLI 中取出 `oss-transfer-queue`，校验后放在 Master 程序旁。仅安装执行节点时跳过此步骤。任务默认使用内置队列，脚本不会部署 Kafka 等消息服务，也不会启动独立接收器。
 
@@ -344,7 +344,7 @@ macOS 用户服务使用 `bash install.sh --user --install-queue`。自定义根
 
 从 v4.1.51 起，受支持的正式平台包在 CLI 中附带队列组件。如果本机 CLI 缺失或版本不符，用 `--cli-path` 指向与 Master 同版本、同提交、同平台的 `oss-transfer-cli`。遇到来源不明的同名文件，先核实用途并备份。卸载时，脚本只清理安装记录中校验和仍匹配的队列组件。
 
-#### 手动部署和独立接收器
+### 手动部署和独立接收器
 
 手动部署、Windows 安装或单独部署接收器时，先校验平台包，在解压目录运行以下命令。输出目录必须尚未创建。
 

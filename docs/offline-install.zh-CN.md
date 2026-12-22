@@ -8,14 +8,14 @@
 
 在一台联网的机器上，将发布文件下载到同一个文件夹。下载地址有两个，内容完全一样。一个是京东云 OSS，最新正式版的固定地址：`https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/<文件名>`，下载特定版本时将 `latest` 替换为 `v<版本号>`。另一个是 [GitHub Release](https://github.com/MoonWX/oss-transfer/releases) 中的附件。
 
-需要下载以下文件：`install.sh`、`native-install.sh`、`manifest.tsv`、Windows 使用的 `Install.ps1`，以及每个目标平台的压缩包。例如 Master 和执行节点均为 Linux amd64（x86-64）时：
+Linux、macOS 和 FreeBSD 主机只需 `install.sh` 和本机平台包。建议一并下载同一版本的 `manifest.tsv`，用于核对压缩包，并向其他平台的执行节点分发文件。下面以 Linux amd64 为例。
 
 ```bash
 (
 set -euo pipefail
 base=https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest
 mkdir -p oss-transfer-offline
-for file in install.sh native-install.sh Install.ps1 manifest.tsv oss-transfer-linux-amd64.tar.gz; do
+for file in install.sh manifest.tsv oss-transfer-linux-amd64.tar.gz; do
   curl -fL --retry 2 "$base/$file" -o "oss-transfer-offline/$file"
 done
 )
@@ -33,9 +33,9 @@ done
 
 Apple Silicon 对应 `arm64`。Linux 还有 `armv7`、`riscv64` 和 `loong64` 的包，命名方式一样。
 
-如果只有本机平台的压缩包和安装脚本，例如从较早的 GitHub Release 下载的，也可以离线安装。安装脚本会用压缩包内置的校验和验证文件，并在本地生成 `manifest.tsv`。`install.sh` 内置了一份 `native-install.sh`，用于这种场景。
+没有 `manifest.tsv` 时，`install.sh` 会校验压缩包中的程序并在临时目录内生成清单。此时 Master 只能离线分发本机平台包。若执行节点使用其他平台，请同时复制 `manifest.tsv` 和对应的压缩包。
 
-仍建议准备完整文件。`manifest.tsv` 额外校验压缩包本身，Master 也能根据它为其他平台的执行节点提供安装包。如果只有压缩包，Master 最多只能为本机平台的执行节点提供安装包；为此需要将 `install.sh`、`native-install.sh` 和 `Install.ps1` 与压缩包一起拷贝。
+在 Windows 主机直接安装时，请单独准备 `Install.ps1` 和对应的 Windows ZIP 包。
 
 ## 2. 拷贝并安装 Master
 
@@ -72,12 +72,12 @@ Master 能联网时会按需补齐其他平台的包。如果需要执行节点�
 升级前先停止正在运行的任务。先升级 Master，再逐台升级执行节点。在新文件夹中执行：
 
 ```bash
-sudo bash native-install.sh --role master --upgrade --yes
+sudo bash install.sh --role master --upgrade --yes
 # 在各台执行节点主机上执行：
-sudo bash native-install.sh --role agent --upgrade --yes
+sudo bash install.sh --role agent --upgrade --yes
 ```
 
-这里使用的 `native-install.sh` 就是原生安装脚本本身，`install.sh` 在它基础上增加了交互提问和 Docker Compose 方式，内部调用的是同一个脚本。较早版本的安装脚本不会自动识别文件夹，需要加 `--package-dir "$PWD"`（Windows 为 `-PackageDir $PWD.Path`）。Windows 在原安装命令上加 `-Upgrade`，执行节点使用 `-Role agent`。
+如安装文件与脚本不在同一目录，用 `--package-dir` 指定安装文件目录。在 Windows 上沿用原安装命令并加上 `-Upgrade`。升级执行节点时指定 `-Role agent`。
 
 升级保留原有的配置、任务和节点身份。升级完成后，确认各节点均在线且版本一致，再继续任务。v4.1.42 有一些功能要求执行节点也升级到 v4.1.42，详见[升级到 v4.1.42](operations.zh-CN.md#升级到-v4142)。对安装完整、运行正常的系统重复安装同一版本，如果不加 `--force`，不会做任何更改。
 

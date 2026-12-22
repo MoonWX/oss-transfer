@@ -48,7 +48,7 @@ Master 提供控制台、API 和调度服务。执行节点（Agent）部署在�
 ### 1. 安装 Master
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash
 ```
 
 在中国大陆可以使用镜像：
@@ -60,7 +60,7 @@ curl -fsSL https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/inst
 安装脚本会询问安装 Master 还是执行节点、使用原生服务还是 Docker Compose，以及是否在本机同时安装一个执行节点。这里选择 Master 和原生服务。程序、配置和数据默认放在 `/opt/oss-transfer/`。如果需要通过管道传参，加 `-s --`，例如不提问、安装指定版本：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --role master --with-agent --version <版本号> --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --version <版本号> --yes
 ```
 
 在大多数情况下，使用安装脚本时，可以一路回车，全部使用默认值。
@@ -170,16 +170,16 @@ docker compose logs master
 
 ## 手动运行（不依赖 systemd 和 Docker）
 
-主机没有 systemd、也不便安装 Docker 时（例如容器化的开发机），可以直接运行发布包中的程序。[`deploy/manual/oss-transfer-run.sh`](deploy/manual/oss-transfer-run.sh) 负责启动、停止、异常退出后自动重启、日志和首次加入。
+没有 systemd 或 Docker 时，也可以用 `install.sh run` 管理解压后的程序。它会记录日志，并在程序异常退出后自动重启。
 
 <p align="center"><img src="docs/images/manual-run.zh-CN.png" width="720" alt="添加节点窗口的手动运行页签，红框依次标出页签、运行方式、命令和复制邀请链接按钮"></p>
 
-1. 下载并解压最新正式版的发布包，将脚本放在程序旁边。从 4.1.45 起，`oss-transfer-run.sh` 和安装脚本一样随每个版本发布，下载地址与发布包相同：
+1. 下载平台包，解压后将同一版本的 `install.sh` 放在程序旁。
 
    ```sh
    curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/oss-transfer-linux-amd64.tar.gz
    tar -xzf oss-transfer-linux-amd64.tar.gz && cd oss-transfer-linux-amd64
-   curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/oss-transfer-run.sh && chmod +x oss-transfer-run.sh
+   curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh
    ```
 
    在中国大陆，将这两个地址中的 `https://github.com/MoonWX/oss-transfer/releases/latest/download/` 替换为京东云 OSS 镜像 `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/`；位于京东云华北-北京地域的主机可以使用内网地址 `https://moonwx.s3-internal.cn-north-1.jdcloud-oss.com/oss-transfer/latest/`。
@@ -187,18 +187,18 @@ docker compose logs master
 2. 启动 Master，输出中有 `admin` 的初始密码：
 
    ```sh
-   ./oss-transfer-run.sh master start
+   bash install.sh run master start
    ```
 
 3. 在控制台 **执行节点 → 添加节点** 或用 `./oss-transfer-cli agent invite --master-url http://<Master IP>:1685` 生成邀请，复制邀请链接（`…/api/agents/bootstrap/<令牌>`），到要加入的主机上运行：
 
    ```sh
-   ./oss-transfer-run.sh agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<令牌>'
+   bash install.sh run agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<令牌>'
    ```
 
    控制台的 **手动运行** 页签直接给出这条命令和直接运行程序的命令，**复制邀请链接** 只复制链接本身。加入成功后，再次启动时不需要 `--join-url`。再次传入 `--join-url` 会执行新的加入，这也可以用于重新加入已在 Master 上移除的节点。已注册的节点会被拒绝（HTTP 409），应不带 `--join-url` 启动。运行中的 Agent 不使用该链接，请用 `restart --join-url`。
 
-用法：`./oss-transfer-run.sh <master|agent> <start|stop|restart|status|logs> [选项]`
+运行 `bash install.sh run --help` 查看手动运行命令。
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -230,9 +230,9 @@ docker compose logs master
 | | `--config` | 用 `service.json` 指定数据目录和日志文件 |
 | 两者 | `--version` | 显示版本 |
 
-邀请中的 Master 地址必须是执行节点能访问的地址，`127.0.0.1` 只适用于与 Master 在同一台机器上的执行节点。脚本不处理开机自启，可以在 root 的 crontab 中加入 `@reboot /路径/oss-transfer-run.sh master start`（执行节点同理）。
+执行节点需要能访问邀请链接中的 Master 地址。`127.0.0.1` 仅适用于同一台机器。需要开机启动时，在运行账户的 crontab 中添加 `@reboot bash /path/install.sh run master start`。执行节点使用 `agent`。
 
-手动运行的服务需要先停止、替换程序后再启动。卸载前用 `bash oss-transfer-run.sh agent uninstall --dry-run` 查看范围。需要保留身份和数据时添加 `--keep-data`。自设的开机启动项需另行移除。详见[卸载](docs/install.zh-CN.md#卸载)。
+手动运行的服务需要先停止、替换程序后再启动。卸载前用 `bash install.sh run agent uninstall --dry-run` 查看范围。需要保留身份和数据时添加 `--keep-data`。自设的开机启动项需另行移除。详见[卸载](docs/install.zh-CN.md#卸载)。
 
 ## 命令行
 
@@ -279,7 +279,7 @@ Docker 部署时，在 Master 容器中运行：`docker compose exec master oss-
 
 Linux 原生服务需要 systemd 219、Bash 4.2、curl 7.29 及以上版本。
 
-每个版本都发布到 [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases)、Docker Hub `moonwx/osstransfer` 和国内 OSS 镜像。GitHub Releases 和镜像都包含离线安装所需的全部文件（各平台安装包、`manifest.tsv` 和三个安装脚本 `install.sh`、`native-install.sh`、`Install.ps1`），另附 `SHA256SUMS`。镜像的 `latest/` 目录始终是最新正式版。
+正式版发布到 [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases)、Docker Hub 和京东云 OSS。Linux、macOS 和 FreeBSD 使用 `install.sh`，Windows 使用 `Install.ps1`。离线环境请按[离线安装](docs/offline-install.zh-CN.md)准备对应的平台包。
 
 ## 文档
 

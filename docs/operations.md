@@ -623,7 +623,7 @@ Some nodes cannot be updated online. The **Update** button is then disabled and 
 | The service must run as root (Windows: with administrator privileges) to update itself | Upgrade with the installer: `install.sh --upgrade`, or `Install.ps1 -Upgrade` |
 | No installer metadata was found, or the installation record does not match | Upgrade once with the installer (`install.sh --upgrade`) |
 | The CLI recorded by the installer is missing | Repair with `install.sh --upgrade --force` |
-| The node was started with `oss-transfer-run.sh` | Stop the service with the script, replace the programs, and start again with the same data directory |
+| The node was started with `install.sh run` | Stop the service with the script, replace the programs, and start again with the same data directory |
 | Already at the Master version | Nothing to do |
 
 After a host issue is fixed (for example its service account), the node is checked again within a minute; no restart is needed.

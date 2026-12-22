@@ -49,7 +49,7 @@ On hosts that have neither systemd nor Docker (for example containerized develop
 ### 1. Install the Master
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash
 ```
 
 From mainland China, use the mirror:
@@ -61,7 +61,7 @@ curl -fsSL https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/inst
 The installer asks whether to install a Master or an Agent, whether to use native services or Docker Compose, and whether to install an Agent on the same host. Choose Master and native services here. Programs, configuration and data go under `/opt/oss-transfer/` by default. To pass options through the pipe, add `-s --`, for example to install a specific version without prompts:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh | sudo bash -s -- --role master --with-agent --version <version> --yes
+curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --version <version> --yes
 ```
 
 In most cases the defaults are suitable; press Enter through all prompts.
@@ -171,16 +171,16 @@ The log contains the initial `admin` password. Docker Desktop, how Agents in con
 
 ## Run manually (without systemd or Docker)
 
-When a host has no systemd and Docker is not an option (for example containerized development machines), run the programs from the release archive directly. [`deploy/manual/oss-transfer-run.sh`](deploy/manual/oss-transfer-run.sh) handles starting, stopping, automatic restart after unexpected exits, logging and the initial join.
+Use `install.sh run` to manage the extracted programs without systemd or Docker. It keeps logs and restarts the process after an unexpected exit.
 
 <p align="center"><img src="docs/images/manual-run.en.png" width="720" alt="Run manually tab of the Add node dialog with the tab, the method, the command and the Copy invitation link button outlined"></p>
 
-1. Download and extract the latest stable release archive, and place the script next to the programs. Since 4.1.45, `oss-transfer-run.sh` is published with every release, like the installers, and downloads from the same address as the archive:
+1. Download and extract the platform archive. Save `install.sh` from the same release beside the programs.
 
    ```sh
    curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/oss-transfer-linux-amd64.tar.gz
    tar -xzf oss-transfer-linux-amd64.tar.gz && cd oss-transfer-linux-amd64
-   curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/oss-transfer-run.sh && chmod +x oss-transfer-run.sh
+   curl -fLO https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh
    ```
 
    In mainland China, replace `https://github.com/MoonWX/oss-transfer/releases/latest/download/` in both addresses with the JD Cloud OSS mirror `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/`. Hosts in the JD Cloud cn-north-1 (Beijing) region can use the internal endpoint `https://moonwx.s3-internal.cn-north-1.jdcloud-oss.com/oss-transfer/latest/`.
@@ -188,18 +188,18 @@ When a host has no systemd and Docker is not an option (for example containerize
 2. Start the Master. The output contains the initial `admin` password:
 
    ```sh
-   ./oss-transfer-run.sh master start
+   bash install.sh run master start
    ```
 
 3. In the web console under **Execution nodes**, choose **Add node**, or run `./oss-transfer-cli agent invite --master-url http://<Master IP>:1685` to generate an invitation. Copy the invitation link (`…/api/agents/bootstrap/<token>`) and run the following on the host to be added:
 
    ```sh
-   ./oss-transfer-run.sh agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<token>'
+   bash install.sh run agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<token>'
    ```
 
    The **Run manually** tab in the web console provides this command and the command for running the program directly. **Copy invitation link** copies the link alone. After the initial join, subsequent starts do not need `--join-url`. Passing `--join-url` again performs a new join, which also rejoins a node that was removed on the Master. A node that is still registered is refused (HTTP 409) and should be started without `--join-url`. A running Agent does not use the link; use `restart --join-url`.
 
-Usage: `./oss-transfer-run.sh <master|agent> <start|stop|restart|status|logs> [options]`
+Run `bash install.sh run --help` to see the available commands.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -231,9 +231,9 @@ You can also run the programs directly without the script:
 | | `--config` | Read the data directory and the log file path from a `service.json` |
 | Both | `--version` | Print the version |
 
-The Master address in the invitation must be reachable from the Agent. `127.0.0.1` works only for an Agent on the same machine as the Master. The script does not handle startup at boot; add `@reboot /path/oss-transfer-run.sh master start` to root's crontab (and the same for the Agent).
+The Agent must be able to reach the Master address in the invitation. Use `127.0.0.1` only on the same host. For startup at boot, add `@reboot bash /path/install.sh run master start` to the crontab of the account that runs the program. Use `agent` for the Agent.
 
-For a manual upgrade, stop the service, replace its programs and start it again. Preview removal with `bash oss-transfer-run.sh agent uninstall --dry-run`. Use `--keep-data` to retain identity and state. Remove custom startup entries separately. See [Uninstall](docs/install.md#uninstall).
+For a manual upgrade, stop the service, replace its programs and start it again. Preview removal with `bash install.sh run agent uninstall --dry-run`. Use `--keep-data` to retain identity and state. Remove custom startup entries separately. See [Uninstall](docs/install.md#uninstall).
 
 ## Command line
 
@@ -280,7 +280,7 @@ An object can change after a scan has passed it. Before cutover, stop source wri
 
 Native Linux services require systemd 219 or later, Bash 4.2 or later, and curl 7.29 or later.
 
-Each release is published to [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases), Docker Hub as `moonwx/osstransfer`, and an OSS mirror in mainland China. GitHub Releases and the mirror both contain every file needed for offline installation (the platform archives, `manifest.tsv` and the three installers `install.sh`, `native-install.sh` and `Install.ps1`), plus `SHA256SUMS`. The mirror's `latest/` directory always holds the newest stable release.
+Stable releases are available on [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases), Docker Hub and JD Cloud OSS. Use `install.sh` on Linux, macOS and FreeBSD, or `Install.ps1` on Windows. For disconnected hosts, follow the [offline installation guide](docs/offline-install.md).
 
 ## Documentation
 

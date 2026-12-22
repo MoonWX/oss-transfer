@@ -33,6 +33,11 @@ func taskListPages(client *ApiClient, query url.Values, all bool) (map[string]in
 		if first {
 			result = page
 		}
+		data := responseData(page)
+		items, valid := cliObjectRows(data["tasks"])
+		if err == nil && !valid {
+			err = cliErrorf("服务未返回有效的任务列表")
+		}
 		if err != nil {
 			// A failed first page is a plain failure: nothing was listed,
 			// so there is no partial list to report.
@@ -44,11 +49,6 @@ func taskListPages(client *ApiClient, query url.Values, all bool) (map[string]in
 				responseData(result)["pageError"] = localizedCLIError(client.locale, err)
 			}
 			return result, err
-		}
-		data := responseData(page)
-		items, valid := cliObjectRows(data["tasks"])
-		if !valid {
-			return result, cliErrorf("服务未返回有效的任务列表")
 		}
 		if !all {
 			return page, nil

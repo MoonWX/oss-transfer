@@ -221,9 +221,11 @@ func runCLI(args []string, input io.Reader, output, errors io.Writer) int {
 	// misconfigured, and the watch keeps polling for a while.
 	reached := false
 	var unreachableSince time.Time
+	var monitor taskMonitor
 	for {
 		result, callErr := dispatchCLI(client, normalized, input, options.host)
 		if options.watch > 0 && reached && callErr != nil && ctx.Err() == nil && masterUnreachable(callErr) {
+			monitor = taskMonitor{}
 			now := watchNow()
 			if unreachableSince.IsZero() {
 				unreachableSince = now
@@ -258,6 +260,8 @@ func runCLI(args []string, input io.Reader, output, errors io.Writer) int {
 				fmt.Fprintln(errors, cliText(errors, "错误:"), localizedCLIError(language, err))
 				return 1
 			}
+		} else if result[cliCompactListKey] == true && options.watch > 0 && callErr == nil {
+			monitor.render(output, result, !options.verbose && !incompleteResult(result))
 		} else if result != nil && !(callErr != nil && errorEnvelopeOnly(result)) {
 			if options.watch > 0 {
 				fmt.Fprintln(output, time.Now().Format("2006-01-02 15:04:05"))
@@ -584,8 +588,13 @@ func renderCLIResult(out io.Writer, result map[string]interface{}) {
 		return
 	}
 	if value, ok := data["tasks"]; ok {
-		renderTaskRows(out, objectList(value), false)
-		fmt.Fprint(out, cliTextf(out, "显示 %d 个主任务\n", len(objectList(value))))
+		tasks := objectList(value)
+		if result[cliCompactListKey] == true {
+			renderCompactTasks(out, tasks)
+		} else {
+			renderTaskRows(out, tasks, false)
+		}
+		fmt.Fprint(out, cliTextf(out, "显示 %d 个主任务\n", len(tasks)))
 		renderTaskHistoryPage(out, data, "list")
 		if msg := getString(data, "message"); msg != "" {
 			fmt.Fprintln(out, safeCLIText(msg))

@@ -57,6 +57,7 @@ printf '%s\n' "${COMPREPLY[@]}"
 		{[]string{"oss-transfer-cli", "object", "status", "job-1", "--status", ""}, []string{"DIFFERENT", "ETAG_MISMATCH", "MISSING_TARGET", "EXTRA_TARGET", "CHANGED_DURING_COMPARE", "ERROR", "BOTH_MISSING"}, []string{"RUNNING"}},
 		{[]string{"oss-transfer-cli", "object", "compare", "--source-prefix", "a/", "--"}, []string{"--dest-prefix", "--scope", "--mode"}, nil},
 		{[]string{"oss-transfer-cli", "task", "import", "tasks", "--format", ""}, []string{"json", "csv"}, []string{"zip"}},
+		{[]string{"oss-transfer-cli", "task", "list", "--"}, []string{"--compact"}, nil},
 		{[]string{"oss-transfer-cli", "task", "list", "--status", ""}, []string{"RUNNING", "COMPLETED"}, []string{"DIFFERENT"}},
 	} {
 		args := append([]string{"-c", script, "completion-test", "../deploy/oss-transfer-cli.completion"}, test.words...)

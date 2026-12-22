@@ -183,7 +183,7 @@ func cliTaskHasWorker(task map[string]interface{}, worker string) bool {
 	return false
 }
 func taskList(client *ApiClient, args []string) (map[string]interface{}, error) {
-	opts, err := parseCommandOptions(args, []string{"status", "source", "dest", "worker", "direction", "search", "before-id", "limit"}, []string{"all", "a"})
+	opts, err := parseCommandOptions(args, []string{"status", "source", "dest", "worker", "direction", "search", "before-id", "limit"}, []string{"all", "a", "compact"})
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,9 @@ func taskList(client *ApiClient, args []string) (map[string]interface{}, error) 
 		return nil, cliErrorf("无效迁移方向 %q", opts.Value("direction"))
 	}
 	result, err := taskListPages(client, query, opts.Has("all") || opts.Has("a"))
-	if err != nil {
+	// A later page may fail after valid rows have arrived. Keep the error,
+	// but apply the same local filters to those rows as to a complete list.
+	if err != nil && getInt(responseData(result), "pages") == 0 {
 		return result, err
 	}
 	filtered := []map[string]interface{}{}
@@ -230,7 +232,10 @@ func taskList(client *ApiClient, args []string) (map[string]interface{}, error) 
 	sort.SliceStable(filtered, func(i, j int) bool { return getInt(filtered[i], "taskIndex") > getInt(filtered[j], "taskIndex") })
 	responseData(result)["tasks"] = filtered
 	responseData(result)["filteredCount"] = len(filtered)
-	return result, nil
+	if opts.Has("compact") && !client.machineOutput {
+		result[cliCompactListKey] = true
+	}
+	return result, err
 }
 
 func taskPageQuery(opts commandOptions, query url.Values) error {

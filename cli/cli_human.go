@@ -34,6 +34,9 @@ func setCLISummary(result map[string]interface{}, lines ...string) {
 // or left a request unanswered. It never reaches --json output.
 const cliOfflineNodesKey = "_cliOfflineNodes"
 
+// cliCompactListKey selects a human-only display without changing the API request.
+const cliCompactListKey = "_cliCompactList"
+
 // quietCLIResult marks a result whose error line says everything: human
 // output prints nothing else.
 func quietCLIResult(result map[string]interface{}) {
@@ -46,12 +49,13 @@ func quietCLIResult(result map[string]interface{}) {
 func withoutHumanFields(result map[string]interface{}) map[string]interface{} {
 	_, summary := result[cliSummaryKey]
 	_, offline := result[cliOfflineNodesKey]
-	if !summary && !offline {
+	_, compact := result[cliCompactListKey]
+	if !summary && !offline && !compact {
 		return result
 	}
 	copy := make(map[string]interface{}, len(result))
 	for key, value := range result {
-		if key != cliSummaryKey && key != cliOfflineNodesKey {
+		if key != cliSummaryKey && key != cliOfflineNodesKey && key != cliCompactListKey {
 			copy[key] = value
 		}
 	}
@@ -191,18 +195,22 @@ func (label cliLabel) in(out io.Writer) string {
 
 // Task states as the console shows them.
 var cliTaskStatusLabels = map[string]cliLabel{
-	"PENDING":        {"排队中", "Queued", "実行待ち"},
-	"WAITING":        {"排队中", "Queued", "実行待ち"},
-	"RUNNING":        {"执行中", "Running", "実行中"},
-	"LIST_DONE":      {"执行中", "Running", "実行中"},
-	"STOPPING":       {"停止中", "Stopping", "停止処理中"},
-	"RESUMING":       {"恢复中", "Resuming", "再開中"},
-	"RECOVERABLE":    {"等待恢复", "Awaiting resume", "再開待ち"},
-	"COMPLETED":      {"已完成", "Completed", "完了"},
-	"PARTIAL_FAILED": {"部分失败", "Partially failed", "一部失敗"},
-	"FAILED":         {"失败", "Failed", "失敗"},
-	"STOPPED":        {"已停止", "Stopped", "停止済み"},
-	"DELETED":        {"已删除", "Deleted", "削除済み"},
+	"PENDING":             {"排队中", "Queued", "実行待ち"},
+	"WAITING":             {"排队中", "Queued", "実行待ち"},
+	"RUNNING":             {"执行中", "Running", "実行中"},
+	"LIST_DONE":           {"执行中", "Running", "実行中"},
+	"STOPPING":            {"停止中", "Stopping", "停止処理中"},
+	"RESUMING":            {"恢复中", "Resuming", "再開中"},
+	"RECOVERABLE":         {"等待恢复", "Awaiting resume", "再開待ち"},
+	"COMPLETED":           {"已完成", "Completed", "完了"},
+	"PARTIAL_FAILED":      {"部分失败", "Partially failed", "一部失敗"},
+	"RECOVERING":          {"补传中", "Recovering", "再転送中"},
+	"RECOVERED":           {"已补传", "Recovered", "再転送済み"},
+	"RECOVERY_REVIEW":     {"待核对", "Needs review", "要確認"},
+	"RECOVERY_INCOMPLETE": {"补传未完成", "Recovery incomplete", "再転送未完了"},
+	"FAILED":              {"失败", "Failed", "失敗"},
+	"STOPPED":             {"已停止", "Stopped", "停止済み"},
+	"DELETED":             {"已删除", "Deleted", "削除済み"},
 }
 
 // cliTaskStatusLabel shows a task state; unknown states stay as they are.

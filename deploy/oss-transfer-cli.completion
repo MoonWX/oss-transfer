@@ -81,7 +81,7 @@ _oss_transfer_cli_completion() {
         task)
             case "$action" in
                 "") choices="list show children progress cleanup-status recover-child create import stop resume start retry delete trash restore purge bandwidth limits nodes report" ;;
-                list) flags="--status --source --dest --worker --direction --search --all --before-id --limit" ;;
+                list) flags="--status --source --dest --worker --direction --search --all --before-id --limit --compact" ;;
                 show) flags="--child --node --offset --limit" ;;
                 progress) flags="--child --generation" ;;
                 retry) flags="--all --yes" ;;
@@ -160,7 +160,7 @@ _oss_transfer_cli_completion() {
         change-password) flags="--old-password-env --old-password-file --new-password-env --new-password-file" ;;
         add-task) flags="$create_flags --dateAfter --dateBefore" ;;
         import-tasks) flags="--balanced --request-id"; if [[ $cur != -* ]]; then _filedir; return; fi ;;
-        list-task|status) flags="--status --source --dest --worker --direction --search --all --before-id --limit" ;;
+        list-task|status) flags="--status --source --dest --worker --direction --search --all --before-id --limit --compact" ;;
         show-task) flags="--child --node --offset --limit" ;;
         list-deleted) flags="--task-id --worker --direction --search" ;;
         permanent-delete|remove-s3-config|delete-failed-objs|clear-failed|delete-fallback-objs|clear-fallback) flags="--yes" ;;

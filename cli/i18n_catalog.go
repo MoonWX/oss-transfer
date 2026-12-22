@@ -785,6 +785,10 @@ var cliMessages = map[string][2]string{
 	"--false-positive 必须大于 0 且小于 1: %s":                    {"--false-positive must be greater than 0 and less than 1: %s", "--false-positive は 0 より大きく 1 より小さい値にしてください: %s"},
 	"用法: count-lines <目录>":                                 {"Usage: count-lines <directory>", "使い方: count-lines <ディレクトリ>"},
 
+	"ID\t状态\t进度\t速度\t预计剩余\t失败":                      {"ID\tStatus\tProgress\tSpeed\tETA\tFailed", "ID\t状態\t進捗\t速度\t残り\t失敗"},
+	"部分节点未上报，速度和剩余时间暂不可用。":                          {"Some nodes have not reported. Affected rates and ETAs are unavailable.", "一部のノードから報告がなく、対象タスクの速度と残り時間は不明です。"},
+	"* 含旧版节点的源端读取速度。":                               {"* Includes source read speed from older Agents.", "* 旧バージョンのノードの読み取り速度を含みます。"},
+	"跳过了共享目录校验，目标文件可能不完整。":                          {"Shared directory check skipped. Files may be incomplete.", "共有ディレクトリの確認を省略しました。転送先が不完全な可能性があります。"},
 	"ID\t方向\t状态\t来源\t目标\t已迁移/已发现\t进度\t跳过\t失败\t执行节点": {"ID\tDirection\tStatus\tSource\tTarget\tTransferred/Found\tProgress\tSkipped\tFailed\tNode", "ID\t方向\t状態\t転送元\t転送先\t転送済み/発見済み\t進捗\tスキップ\t失敗\t実行ノード"},
 	"进度":     {"Progress", "進捗"},
 	"请求速率":   {"Request rate", "リクエストレート"},

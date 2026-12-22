@@ -245,7 +245,7 @@ Global options
   --help                          Show help; also: help <command group>
 
 Examples
-  oss-transfer-cli task list --watch 5
+  oss-transfer-cli task list --compact --watch 5
   oss-transfer-cli task show 224 --child 224-1
   oss-transfer-cli task resume 224,225
   oss-transfer-cli task bandwidth 224 200
@@ -325,7 +325,7 @@ Help groups: task, task create, task import, node, agent, storage, limit, except
   --help                          ヘルプを表示。help <コマンドグループ> も使用可能
 
 例
-  oss-transfer-cli task list --watch 5
+  oss-transfer-cli task list --compact --watch 5
   oss-transfer-cli task show 224 --child 224-1
   oss-transfer-cli task resume 224,225
   oss-transfer-cli task bandwidth 224 200
@@ -349,6 +349,7 @@ Usage: oss-transfer-cli task <subcommand> [arguments]
   list [--status STATUS] [--source BUCKET] [--dest BUCKET] [--worker NODE]
        [--direction oss-to-oss|oss-to-local|local-to-oss] [--search TEXT]
        [--limit 100] [--before-id ID] [--all]
+       [--compact]                 Show progress, speed, ETA and failures
   show <ID> [--offset 0] [--limit 25]
   show <ID> --child ID-N [--node NODE]
   children <ID> [--active] [--order priority|id] [--cursor CURSOR] [--offset 0] [--limit 25]
@@ -411,6 +412,7 @@ Deleting records does not delete source or target objects.
   list [--status 状態] [--source バケット] [--dest バケット] [--worker ノード]
        [--direction oss-to-oss|oss-to-local|local-to-oss] [--search 文字列]
        [--limit 100] [--before-id ID] [--all]
+       [--compact]                 進捗、速度、残り時間、失敗数を表示
   show <ID> [--offset 0] [--limit 25]
   show <ID> --child ID-N [--node ノード]
   children <ID> [--active] [--order priority|id] [--cursor CURSOR] [--offset 0] [--limit 25]

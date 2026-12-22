@@ -65,7 +65,7 @@ const cliHelp = `OSS Transfer CLI
   --help                         查看帮助，也可使用 help <命令组>
 
 常用示例
-  oss-transfer-cli task list --watch 5
+  oss-transfer-cli task list --compact --watch 5
   oss-transfer-cli task show 224 --child 224-1
   oss-transfer-cli task resume 224,225
   oss-transfer-cli task bandwidth 224 200
@@ -94,6 +94,7 @@ const cliTaskHelp = `任务管理
   list [--status 状态] [--source 源Bucket] [--dest 目标Bucket]
        [--worker 节点] [--direction oss-to-oss|oss-to-local|local-to-oss]
        [--search 关键词] [--all] [--limit 100] [--before-id ID]
+       [--compact]                查看进度、速度、预计剩余时间和失败数
   show <ID> [--offset 0] [--limit 25]
   show <ID> --child ID-序号 [--node 节点]
   children <ID> [--active] [--order priority|id] [--cursor 游标] [--limit 25]

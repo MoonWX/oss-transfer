@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -110,11 +111,7 @@ func CreateLocalTempNamespace(ctx context.Context, parent *os.Root, parentPath, 
 // removed and recreated. Its temporary files went with it, so the record can
 // be replaced by a fresh namespace. An existing entry with the recorded name
 // is never treated as gone; OpenLocalTempNamespace still verifies it.
-func LocalTempNamespaceGone(parent *os.Root, record LocalTempNamespace) (bool, error) {
-	return localTempNamespaceGone(context.Background(), parent, record)
-}
-
-func localTempNamespaceGone(ctx context.Context, parent *os.Root, record LocalTempNamespace) (bool, error) {
+func LocalTempNamespaceGone(ctx context.Context, parent *os.Root, record LocalTempNamespace) (bool, error) {
 	if err := ValidateLocalTempNamespace(record); err != nil {
 		return false, err
 	}
@@ -134,6 +131,27 @@ func OpenLocalTempNamespace(parent *os.Root, record LocalTempNamespace) (*os.Roo
 }
 
 func openLocalTempNamespace(ctx context.Context, parent *os.Root, record LocalTempNamespace) (*os.Root, error) {
+	directory, err := openNamespaceIfPresent(ctx, parent, record)
+	if err == nil && directory == nil {
+		return nil, fs.ErrNotExist
+	}
+	return directory, err
+}
+
+// A crash after removal but before journal cleanup leaves a stale record.
+// Only an absent namespace under the verified parent returns (nil, nil).
+// A missing mount, replacement parent or invalid marker must retain the entry.
+func openNamespaceIfPresent(ctx context.Context, parent *os.Root, record LocalTempNamespace) (*os.Root, error) {
+	directory, err := openOwnedNamespace(ctx, parent, record)
+	if err == nil && directory != nil && !validNamespaceMarker(ctx, directory, record.Owner, record.ID) {
+		directory.Close()
+		return nil, ErrTempIdentity
+	}
+	return directory, err
+}
+
+// Restoration has to verify both directories before recreating the marker.
+func openOwnedNamespace(ctx context.Context, parent *os.Root, record LocalTempNamespace) (*os.Root, error) {
 	if err := ValidateLocalTempNamespace(record); err != nil {
 		return nil, err
 	}
@@ -149,6 +167,9 @@ func openLocalTempNamespace(ctx context.Context, parent *os.Root, record LocalTe
 		return nil, ErrTempIdentity
 	}
 	info, err = fileValue(ctx, func() (fs.FileInfo, error) { return parent.Lstat(record.Name) })
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -178,9 +199,6 @@ func openLocalTempNamespace(ctx context.Context, parent *os.Root, record LocalTe
 	}
 	if err := fileCall(ctx, func() error { return verifyTempNamespace(directory) }); err != nil {
 		return nil, err
-	}
-	if !validNamespaceMarker(ctx, directory, record.Owner, record.ID) {
-		return nil, ErrTempIdentity
 	}
 	valid = true
 	return directory, nil
@@ -239,8 +257,8 @@ func RemoveUnregisteredNamespaceTemps(ctx context.Context, record LocalTempNames
 		return 0, err
 	}
 	defer parent.Close()
-	directory, err := openLocalTempNamespace(ctx, parent, record)
-	if err != nil {
+	directory, err := openNamespaceIfPresent(ctx, parent, record)
+	if err != nil || directory == nil {
 		return 0, err
 	}
 	defer directory.Close()
@@ -321,47 +339,123 @@ func RemoveEmptyLocalTempNamespace(ctx context.Context, record LocalTempNamespac
 		return false, err // A missing mount may return; keep the record.
 	}
 	defer parent.Close()
-	if gone, err := localTempNamespaceGone(ctx, parent, record); err != nil || gone {
-		return gone, err
-	}
-	directory, err := openLocalTempNamespace(ctx, parent, record)
+	directory, err := openOwnedNamespace(ctx, parent, record)
 	if err != nil {
 		return false, err
 	}
-	stream, err := fileValue(ctx, func() (*os.File, error) { return directory.Open(".") })
+	if directory == nil {
+		// A prior attempt may have removed the directory but failed its
+		// parent sync. Confirm that removal before retiring the journal entry.
+		return true, syncTempNamespaceIn(ctx, parent)
+	}
+	entries, err := inspectNamespaceForRemoval(ctx, directory)
 	if err != nil {
 		directory.Close()
 		return false, err
 	}
-	entries, readErr := fileValue(ctx, func() ([]fs.DirEntry, error) { return stream.ReadDir(2) })
-	stream.Close()
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		directory.Close()
-		return false, readErr
+	// A crash can interrupt cleanup after unlinking the marker. Only finish
+	// removing an empty, identity-verified directory. Never recreate a
+	// missing marker or let a writer adopt that directory.
+	interrupted := len(entries) == 0
+	if !interrupted {
+		if !validNamespaceMarker(ctx, directory, record.Owner, record.ID) {
+			directory.Close()
+			return false, ErrTempIdentity
+		}
+		if len(entries) != 1 || entries[0].Name() != namespaceMarker {
+			directory.Close()
+			return false, nil
+		}
+		err = fileCall(ctx, func() error { return directory.Remove(namespaceMarker) })
 	}
-	if len(entries) != 1 || entries[0].Name() != namespaceMarker {
-		directory.Close()
-		return false, nil
-	}
-	err = fileCall(ctx, func() error { return directory.Remove(namespaceMarker) })
 	directory.Close()
 	if err != nil {
 		return false, err
 	}
-	if err := fileCall(ctx, func() error { return parent.Remove(record.Name) }); err != nil {
+	if err := fileCall(ctx, func() error {
+		// Closing the directory is required on Windows. Recheck the name
+		// before removing it in case a mount or directory was replaced.
+		info, err := parent.Lstat(record.Name)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			return ErrTempIdentity
+		}
+		id, err := storageIdentity(parent, record.Name, info)
+		if err != nil {
+			return err
+		}
+		if id != record.DirectoryIdentity {
+			return ErrTempIdentity
+		}
+		return parent.Remove(record.Name)
+	}); err != nil {
+		if interrupted {
+			return false, err
+		}
 		// Put the marker back so the namespace stays usable.
 		return false, errors.Join(err, restoreNamespaceMarker(context.WithoutCancel(ctx), parent, record))
 	}
 	return true, syncTempNamespaceIn(context.WithoutCancel(ctx), parent)
 }
 
+// Read at most two entries from an identity-verified directory. An empty
+// result is safe only when a direct lookup also confirms the marker is gone
+// and the permissions still match creation, including after a failed remove.
+func inspectNamespaceForRemoval(ctx context.Context, directory *os.Root) ([]fs.DirEntry, error) {
+	stream, err := fileValue(ctx, func() (*os.File, error) { return directory.Open(".") })
+	if err != nil {
+		return nil, err
+	}
+	entries, readErr := fileValue(ctx, func() ([]fs.DirEntry, error) { return stream.ReadDir(2) })
+	closeErr := closeLocal(ctx, stream)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	if closeErr != nil || len(entries) > 0 {
+		return entries, closeErr
+	}
+	if !errors.Is(readErr, io.EOF) {
+		return nil, ErrTempIdentity
+	}
+	if _, err := fileValue(ctx, func() (fs.FileInfo, error) { return directory.Lstat(namespaceMarker) }); !errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.Join(ErrTempIdentity, err)
+	}
+	// openOwnedNamespace checks the exact private ACL on Windows. On
+	// Unix it checks ownership and privacy; require the exact mode here.
+	if runtime.GOOS != "windows" {
+		info, err := fileValue(ctx, func() (fs.FileInfo, error) { return directory.Stat(".") })
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&^fs.ModeDir != 0700 {
+			return nil, ErrTempIdentity
+		}
+	}
+	return nil, nil
+}
+
 func restoreNamespaceMarker(ctx context.Context, parent *os.Root, record LocalTempNamespace) error {
-	directory, err := fileValue(ctx, func() (*os.Root, error) { return parent.OpenRoot(record.Name) })
+	directory, err := openOwnedNamespace(ctx, parent, record)
 	if err != nil {
 		return err
 	}
+	if directory == nil {
+		return fs.ErrNotExist
+	}
 	defer directory.Close()
-	return writeNamespaceMarker(ctx, directory, record.Owner, record.ID)
+	entries, err := inspectNamespaceForRemoval(ctx, directory)
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return ErrTempIdentity
+	}
+	if err := writeNamespaceMarker(ctx, directory, record.Owner, record.ID); err != nil {
+		return err
+	}
+	return syncPublishedIn(ctx, directory, namespaceMarker)
 }
 
 // writeNamespaceMarker creates a namespace's marker and makes its contents

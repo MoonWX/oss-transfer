@@ -25,6 +25,22 @@ func makeTestNamespace(t *testing.T) (string, *os.Root, LocalTempNamespace) {
 	}
 	return path, parent, record
 }
+
+func TestTempNamespaceLookupCancelsWhenFileGateFull(t *testing.T) {
+	_, parent, record := makeTestNamespace(t)
+	withFileGate(t, 1, nil)
+	held, err := enterFiles(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.leave()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if gone, err := LocalTempNamespaceGone(ctx, parent, record); gone || !errors.Is(err, context.Canceled) {
+		t.Fatalf("lookup ignored cancellation: %t, %v", gone, err)
+	}
+}
+
 func TestTempNamespaceRemovesOnlyEmptyUnregisteredOwnedFiles(t *testing.T) {
 	path, _, record := makeTestNamespace(t)
 	base := filepath.Join(path, record.Name)
@@ -74,6 +90,17 @@ func TestTempNamespaceRejectsReplacementAndMarkerChanges(t *testing.T) {
 	if err := os.Mkdir(namespace, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// If the directory changed during a failed removal, restoring the
+	// marker must not turn somebody else's directory into a staging area.
+	if err := restoreNamespaceMarker(context.Background(), parent, record); !errors.Is(err, ErrTempIdentity) {
+		t.Fatal("restored a marker in a replacement directory", err)
+	}
+	if _, err := os.Stat(filepath.Join(namespace, namespaceMarker)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("replacement directory was modified", err)
+	}
+	if gone, err := RemoveEmptyLocalTempNamespace(context.Background(), record); gone || !errors.Is(err, ErrTempIdentity) {
+		t.Fatal("unmarked replacement directory was accepted", err)
+	}
 	if err := os.WriteFile(filepath.Join(namespace, namespaceMarker), []byte(namespaceContents(record.Owner, record.ID)), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +131,50 @@ func TestTempNamespaceRejectsReplacementAndMarkerChanges(t *testing.T) {
 		opened.Close()
 		t.Fatal("changed marker was accepted")
 	}
+	if gone, err := RemoveEmptyLocalTempNamespace(context.Background(), record); gone || !errors.Is(err, ErrTempIdentity) {
+		t.Fatal("changed marker was removed", err)
+	}
+}
+
+func TestTempNamespaceInterruptedCleanupRejectsUnmarkedContent(t *testing.T) {
+	path, parent, record := makeTestNamespace(t)
+	dir := filepath.Join(path, record.Name)
+	if err := os.Remove(filepath.Join(dir, namespaceMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if opened, err := OpenLocalTempNamespace(parent, record); err == nil {
+		opened.Close()
+		t.Fatal("an unmarked directory was offered for writing")
+	}
+	name := filepath.Join(dir, "foreign")
+	if err := os.WriteFile(name, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := RemoveEmptyLocalTempNamespace(context.Background(), record); gone || !errors.Is(err, ErrTempIdentity) {
+		t.Fatal("unmarked directory containing data was accepted", err)
+	}
+	if err := restoreNamespaceMarker(context.Background(), parent, record); !errors.Is(err, ErrTempIdentity) {
+		t.Fatal("restored a marker over foreign content", err)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != "keep" {
+		t.Fatal("foreign file modified", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, namespaceMarker)); !os.IsNotExist(err) {
+		t.Fatal("foreign content acquired a marker", err)
+	}
+	// When removal alone failed and nothing else changed, rollback can
+	// still restore the marker in the original empty directory.
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreNamespaceMarker(context.Background(), parent, record); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenLocalTempNamespace(parent, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened.Close()
 }
 
 func TestLocalScanExcludesOnlyCompleteNamespaceMarkers(t *testing.T) {

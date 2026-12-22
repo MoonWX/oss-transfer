@@ -31,6 +31,9 @@ type TempRecoveryReport struct {
 type recoveryMutation struct {
 	apply func(*state.Tx) error
 	done  chan error
+	// A newly created directory can join a queued batch but should not add
+	// another collection window to a single-file download.
+	immediate bool
 }
 
 // LocalTempRegistry belongs to one exclusively opened Agent database. It never
@@ -38,19 +41,17 @@ type recoveryMutation struct {
 // files and private, durably registered staging namespaces.
 // Call Recover before handing its Factory to Engine, then Close after Engine.
 type LocalTempRegistry struct {
-	store       *state.Store
-	owner       string
-	mu          sync.RWMutex
-	namespaceMu sync.Mutex
-	ready       bool
-	closed      bool
-	queue       chan recoveryMutation
-	done        chan struct{}
-	// useMu guards inUse, the writers per namespace key, and used, the keys
-	// prepared since the last sweep. A sweep holds it while removing a
-	// namespace, so no writer can prepare that namespace meanwhile.
+	store  *state.Store
+	owner  string
+	mu     sync.RWMutex
+	ready  bool
+	closed bool
+	queue  chan recoveryMutation
+	done   chan struct{}
+	// useMu only guards in-memory bookkeeping. A slow filesystem must not
+	// stall writers preparing or releasing a different directory.
 	useMu sync.Mutex
-	inUse map[string]int
+	inUse map[string]*namespaceUse
 	used  map[string]bool
 }
 
@@ -83,7 +84,7 @@ func NewLocalTempRegistry(store *state.Store) (*LocalTempRegistry, error) {
 	}); err != nil {
 		return nil, err
 	}
-	r := &LocalTempRegistry{store: store, owner: owner, queue: make(chan recoveryMutation, 256), done: make(chan struct{}), inUse: map[string]int{}, used: map[string]bool{}}
+	r := &LocalTempRegistry{store: store, owner: owner, queue: make(chan recoveryMutation, 256), done: make(chan struct{}), inUse: map[string]*namespaceUse{}, used: map[string]bool{}}
 	go r.commitLoop()
 	return r, nil
 }
@@ -238,6 +239,9 @@ func (r *LocalTempRegistry) commitLoop() {
 				batch = append(batch, next)
 				continue
 			default:
+			}
+			if first.immediate {
+				break collect
 			}
 			if timer == nil {
 				timer = time.NewTimer(2 * time.Millisecond)

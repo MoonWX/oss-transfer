@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,6 +44,34 @@ func TestInstallerMetadataOutranksContainerMarker(t *testing.T) {
 	withContainerMarker(t, false)
 	if info := evaluate(options, unmanaged); info.Reason != "UNMANAGED" {
 		t.Fatal("unmanaged binary was reported with the wrong reason", info)
+	}
+}
+
+func TestBackgroundInstallRequiresInstallerEvenOnManagedHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix installation metadata")
+	}
+	options, executable := managedFixture(t)
+	dir := filepath.Dir(executable)
+	path := filepath.Join(dir, "install.tsv")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _, ok := strings.Cut(string(raw), "unit\t")
+	if !ok {
+		t.Fatal("missing unit")
+	}
+	if err := os.WriteFile(path, []byte(before+"unit\t"+filepath.Join(dir, "background.service")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withContainerMarker(t, true)
+	info := evaluate(options, executable)
+	if info.Supported || info.Reason != "UNMANAGED" || info.Detail != "Online updates require a systemd-managed service" {
+		t.Fatal(info)
+	}
+	if _, err := inspectInstallation(options, executable); err == nil || err.Error() != info.Detail {
+		t.Fatalf("helper must reject background installation, got %v", err)
 	}
 }
 

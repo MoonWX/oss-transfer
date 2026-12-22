@@ -886,6 +886,8 @@ token_stdin=0
 upgrade=0
 uninstall=0
 install_queue=0
+background=0
+background_action=''
 dry_run=0
 keep_data=0
 force=0
@@ -928,7 +930,7 @@ Usage: bash install.sh [--role master|agent] [--upgrade] [options]
   --service-name NAME  Isolated service name
   --root-dir DIR       Keep programs, configuration and data under one directory
   --install-dir DIR --config-dir DIR --data-dir DIR --backup-dir DIR
-  --user               macOS: install a LaunchAgent for the current logged-in user
+  --user               Linux: current-user background process. macOS: LaunchAgent
   --startup-timeout N  Readiness timeout, 10–600 seconds (default 120)
   --force              Reinstall the same version, or install a version older than
                        the one that last used the existing data
@@ -953,6 +955,9 @@ while (($#)); do
     --upgrade) upgrade=1; shift;;
     --uninstall) uninstall=1; shift;;
     --install-queue) install_queue=1; shift;;
+    --background-action)
+      [[ "${2:-}" =~ ^(start|stop|restart|status)$ ]] || fail 'Invalid background action'
+      background_action=$2; shift 2;;
     --dry-run) dry_run=1; shift;;
     --keep-data) keep_data=1; shift;;
     --force) force=1; shift;;
@@ -993,7 +998,7 @@ release_url=$(transfer_release_url "$release_url")
 [[ -z "$release_url" || -z "$package_dir" ]] || fail 'Choose --release-url or --package-dir'
 os=$(uname -s)
 case "$os" in
-  Linux) platform=linux; ((user_service == 0)) || fail '--user is macOS only';;
+  Linux) platform=linux;;
   Darwin) platform=darwin;;
   FreeBSD) platform=freebsd; ((user_service == 0)) || fail '--user is macOS only';;
   *) fail 'Supported platforms: Linux, macOS and FreeBSD';;
@@ -1043,7 +1048,8 @@ systemd_limits() {
   if (( $(systemd_version) >= 227 )); then printf 'TasksMax=4096\n'; fi
 }
 default_root() {
-  if [[ "$platform" == linux ]]; then printf '/opt/oss-transfer\n'
+  if [[ "$platform" == linux && "${user_service:-0}" == 1 ]]; then printf '%s/.local/share/oss-transfer\n' "$HOME"
+  elif [[ "$platform" == linux ]]; then printf '/opt/oss-transfer\n'
   elif [[ "$platform" == freebsd ]]; then printf '/usr/local/lib/oss-transfer\n'
   elif ((user_service)); then printf '%s/Library/Application Support/OSS Transfer\n' "$HOME"
   else printf '/Library/Application Support/OSS Transfer\n'; fi
@@ -1235,6 +1241,618 @@ repair_queue() {
   say "Queue component v$version installed. No Master restart needed." "队列组件 v$version 已安装，无需重启 Master。"
   report_result installed
 }
+# Linux without a service manager. Reuse the native service configuration,
+# readiness, database backup and rollback. Never execute a definition file.
+linux_unit() {
+  local saved='' definition=$install_dir/background.service sys=$systemd_unit_dir/$service_name.service state path
+  if [[ -f "$install_dir/install.tsv" && ! -L "$install_dir/install.tsv" ]]; then
+    saved=$(metadata_field "$install_dir/install.tsv" unit)
+  fi
+  if [[ "$saved" == "$definition" ]]; then
+    background=1
+  elif [[ -n "$saved" && "$saved" != "$sys" ]]; then
+    fail 'Existing installation identity does not match'
+  elif ((user_service)); then
+    [[ -z "$saved" ]] || fail "$(say 'This installation uses systemd. Run again without --user.' '该安装由 systemd 管理，请去掉 --user 后重试。')"
+    background=1
+  elif command -v systemctl >/dev/null && state=$(systemd_property "$service_name" LoadState 2>/dev/null) && [[ -n "$state" ]]; then
+    unit=$sys
+    return
+  else
+    # A broken bus must never silently convert an existing service.
+    for path in "$sys" "/run/systemd/system/$service_name.service" "/usr/lib/systemd/system/$service_name.service" "/lib/systemd/system/$service_name.service"; do
+      if [[ -n "$saved" || -e "$path" || -L "$path" || -d /run/systemd/system || $(cat /proc/1/comm 2>/dev/null) == systemd ]]; then
+        fail "$(say "Cannot reach systemd for $service_name. Restore systemd and retry. Existing files were kept." "无法连接 systemd。请恢复 systemd 后重试，已保留 ${service_name} 原有文件。")"
+      fi
+    done
+    background=1
+  fi
+  unit=$definition
+  [[ -r /proc/self/cmdline && -r /proc/self/stat ]] ||
+    fail "$(say 'Background mode needs /proc. Mount procfs in this environment first.' '后台运行需要 /proc，请先挂载 procfs。')"
+  background_check_state "$unit" "$install_dir/oss-transfer-$role"
+  if [[ -e "$unit" || -L "$unit" ]]; then
+    background_definition "$unit" "$install_dir/oss-transfer-$role" "$config_dir/service.json" ||
+      fail "$(say 'Background service definition differs from this installation.' '后台进程记录与安装目录不一致。')"
+  fi
+}
+background_definition() {
+  [[ -f "$1" && ! -L "$1" && -O "$1" ]] && [[ $(cat "$1") == "ExecStart=\"$2\" --config \"$3\"" ]]
+}
+# Never signal a process based on a PID alone. Match argument boundaries,
+# user and a random launch token, including after a reboot or PID reuse.
+background_processes() {
+  local definition=$1 state=$1.pid parent='' child='' tag='' word directory record executable settings
+  local -a argv=()
+  bg_parent='' bg_child=''
+  [[ ! -e "$state" && ! -L "$state" ]] && return 0
+  [[ -f "$state" && ! -L "$state" && -O "$state" ]] || return 1
+  IFS=$'\t' read -r parent child tag < "$state" || return 0
+  [[ "$tag" =~ ^[a-f0-9]{64}$ && "$parent" =~ ^[1-9][0-9]*$ && "$child" =~ ^[0-9]+$ ]] || return 0
+  directory=${definition%/*}
+  record=$directory/install.tsv
+  [[ -f "$record" && ! -L "$record" && -O "$record" ]] || return 1
+  executable=$directory/oss-transfer-$(metadata_field "$record" role)
+  settings=$(metadata_field "$record" config)
+  background_definition "$definition" "$executable" "$settings" || return 1
+  if [[ -O "/proc/$parent" && -r "/proc/$parent/cmdline" ]]; then
+    { while IFS= read -r -d '' word; do argv+=("$word"); done < "/proc/$parent/cmdline"; } 2>/dev/null || true
+    if [[ "${argv[3]:-}" == "oss-transfer-background-$tag" && "${argv[4]:-}" == "$state" &&
+          "${argv[5]:-}" == "$executable" && "${argv[6]:-}" == "$settings" && "${argv[7]:-}" == "$tag" ]]; then bg_parent=$parent; fi
+  fi
+  if [[ "$child" != 0 && -O "/proc/$child" && -r "/proc/$child/cmdline" ]]; then
+    argv=()
+    { while IFS= read -r -d '' word; do argv+=("$word"); done < "/proc/$child/cmdline"; } 2>/dev/null || true
+    if [[ "${argv[0]:-}" == "$executable" && "${argv[1]:-}" == --config && "${argv[2]:-}" == "$settings" &&
+          "/proc/$child/exe" -ef "$executable" ]]; then
+      { while IFS= read -r -d '' word; do
+        if [[ "$word" == "OSS_TRANSFER_BACKGROUND=$tag" ]]; then bg_child=$child; break; fi
+      done < "/proc/$child/environ"; } 2>/dev/null || true
+    fi
+  fi
+}
+# Serialize changes before writing ready.request, not just before launching
+# the child. An atomic link works on minimal hosts without the flock utility.
+# The target disappears if the installer itself is killed.
+background_locks=()
+background_lock() {
+  local lock=$1/background.service.lock owner=/proc/$$/stat current misses=0 deadline=$((SECONDS+30))
+  [[ -d "$1" && ! -L "$1" && -O "$1" && -r "$owner" ]] || fail "Cannot manage $1"
+  while ! ln -sT "$owner" "$lock" 2>/dev/null; do
+    current=$(readlink "$lock" 2>/dev/null || true)
+    if [[ "$current" =~ ^/proc/([1-9][0-9]*)/stat$ ]]; then
+      misses=0
+      if [[ ! -e "$current" ]] && ! kill -0 "${BASH_REMATCH[1]}" 2>/dev/null; then
+        [[ $(readlink "$lock" 2>/dev/null) != "$current" ]] || rm -f -- "$lock"
+      fi
+    else
+      # The lock may have been released between ln and readlink. Retry
+      # once before reporting a filesystem that cannot create safe links.
+      misses=$((misses+1))
+      if [[ -n "$current" || -e "$lock" && ! -L "$lock" || ! -w "$1" || "$misses" -gt 1 ]]; then
+        fail "$(say "Cannot safely lock $1. Files were kept." "无法锁定 $1，已保留原文件。")"
+      fi
+    fi
+    ((SECONDS < deadline)) || fail "$(say "Another operation is still running at $1. Retry later." "请稍后重试，$1 中的操作尚未完成。")"
+    sleep 0.2
+  done
+  background_locks+=("$lock")
+}
+background_unlock() {
+  local lock
+  for lock in ${background_locks[@]+"${background_locks[@]}"}; do
+    [[ -z "${1:-}" || "$lock" == "$1/background.service.lock" ]] || continue
+    [[ -L "$lock" && $(readlink "$lock") == "/proc/$$/stat" ]] || continue
+    rm -f -- "$lock"
+  done
+}
+# A lost or truncated PID record must never make a live service look stopped.
+# Check both the supervisor lock and the executable, including orphaned children.
+background_idle() {
+  local definition=$1 executable=$2 link
+  [[ -r /proc/self/cmdline && ! -L "$definition" && ! -L "$definition.pid" ]] || return 1
+  if [[ -f "$definition" ]]; then
+    if command -v flock >/dev/null; then
+      (exec 9<"$definition" && flock -n 9) || return 1
+    else
+      for link in /proc/[0-9]*/fd/9; do [[ ! "$link" -ef "$definition" ]] || return 1; done
+    fi
+  fi
+  if [[ -f "$executable" ]]; then
+    for link in /proc/[0-9]*/exe; do
+      [[ ! "$link" -ef "$executable" ]] || return 1
+    done
+  fi
+  return 0
+}
+background_check_state() {
+  local bg_parent bg_child
+  if ! background_processes "$1" || { [[ -z "$bg_parent$bg_child" ]] && ! background_idle "$1" "$2"; }; then
+    fail "$(say "Cannot verify the background process. Check $1.pid. Files were kept." "无法确认后台进程，请检查 $1.pid。已保留原文件。")"
+  fi
+}
+background_active() {
+  local bg_parent bg_child
+  background_processes "$1" && [[ -n "$bg_parent$bg_child" ]]
+}
+background_pid() {
+  local bg_parent bg_child
+  background_processes "$1" && [[ -n "$bg_child" ]] && printf '%s\n' "$bg_child"
+}
+# Run in a detached Bash. The program receives no invitation or login token.
+background_supervise() {
+  local state=$1 executable=$2 settings=$3 tag=$4 child='' stopping=0 code installer=$PPID
+  umask 077
+  trap '' HUP
+  trap 'stopping=1; if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; fi' INT TERM
+  publish_pid() {
+    local tmp
+    tmp=$(mktemp "$state.XXXXXX") || return 1
+    printf '%s\t%s\t%s\n' "$$" "${child:-0}" "$tag" > "$tmp" && mv -f -- "$tmp" "$state" || { rm -f -- "$tmp"; return 1; }
+  }
+  publish_pid || exit 1
+  while ((stopping == 0)); do
+    OSS_TRANSFER_BACKGROUND=$tag "$executable" --config "$settings" 9<&- &
+    child=$!
+    if ! publish_pid || ((stopping)); then kill -TERM "$child" 2>/dev/null || true; wait "$child"; exit 1; fi
+    wait "$child"; code=$?
+    if ((stopping)); then wait "$child" 2>/dev/null || true; break; fi
+    child=
+    # A removed Agent (78) must never rejoin on its own.
+    ((code != 0 && code != 78)) || break
+    # Let the installer diagnose or roll back a failed first launch. After
+    # the installing transaction ends, unexpected exits need a restart.
+    if [[ -L "${state%.pid}.lock" && $(readlink "${state%.pid}.lock") == "/proc/$installer/stat" ]]; then break; fi
+    publish_pid || exit 1
+    sleep 5 9<&-
+  done
+}
+background_start() {
+  local definition=$1 executable=$2 settings=$3 directory=$4 tag process bg_parent bg_child deadline
+  background_definition "$definition" "$executable" "$settings" || return 1
+  background_processes "$definition" || return 1
+  [[ -z "$bg_parent$bg_child" ]] && background_idle "$definition" "$executable" || return 1
+  tag=$(nonce) || return 1
+  [[ "$tag" =~ ^[a-f0-9]{64}$ ]] || return 1
+  (
+    trap '' HUP
+    unset TRANSFER_JOIN_TOKEN OSS_TRANSFER_JOIN_TOKEN OSS_TRANSFER_AUTH_TOKEN OSS_TRANSFER_INSTALL_RESULT BASH_ENV
+    cd "$directory" || exit 1
+    exec 9<"$definition" || exit 1
+    if command -v flock >/dev/null; then flock -n 9 || exit 1; fi
+    ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true
+    exec bash -c "$(declare -f background_supervise); background_supervise \"\$@\"" \
+      "oss-transfer-background-$tag" "$definition.pid" "$executable" "$settings" "$tag"
+  ) </dev/null >/dev/null 2>&1 &
+  process=$!
+  deadline=$((SECONDS+10))
+  while kill -0 "$process" 2>/dev/null && ((SECONDS < deadline)); do
+    if background_processes "$definition" && [[ "$bg_parent" == "$process" ]]; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+background_stop() {
+  local definition=$1 bg_parent bg_child executable deadline=$((SECONDS+50))
+  [[ -r /proc/self/cmdline && ! -L "$definition.pid" ]] || return 1
+  # A --keep-data reinstall has config and a database but no install.tsv yet.
+  if [[ ! -e "$definition" && ! -e "$definition.pid" ]]; then
+    background_idle "$definition" "$binary" || return 1
+    return 0
+  fi
+  executable="${definition%/*}/oss-transfer-$(metadata_field "${definition%/*}/install.tsv" role)" || return 1
+  background_processes "$definition" || return 1
+  if [[ -n "$bg_parent" ]]; then kill -TERM "$bg_parent" 2>/dev/null || true
+  elif [[ -n "$bg_child" ]]; then kill -TERM "$bg_child" 2>/dev/null || true; fi
+  while [[ -n "$bg_parent$bg_child" ]]; do
+    ((SECONDS < deadline)) || return 1
+    sleep 0.2
+    background_processes "$definition" || return 1
+  done
+  background_idle "$definition" "$executable" || return 1
+  rm -f -- "$definition.pid"
+}
+
+active() { if ((background)); then background_active "$unit"; elif [[ "$platform" == linux ]]; then systemctl is-active --quiet "$service_name"; elif [[ "$platform" == freebsd ]]; then "$unit" onestatus >/dev/null 2>&1; else launchctl print "$domain/$service_name" >/dev/null 2>&1; fi; }
+stop_service() {
+  local old_pid load_state deadline=$((SECONDS+50))
+  # A bare return inside an ERR trap can reuse the original failure status.
+  if ((background)); then background_stop "$unit" || return 1; return 0; fi
+  old_pid=$(service_pid || true)
+  if [[ "$platform" == linux ]]; then
+    load_state=$(systemd_property "$service_name" LoadState) || return 1
+    # Failed first-time adoption removes the unit but preserves installation
+    # metadata for a retry. An absent unit has nothing to stop; state backup
+    # below still requires the database's exclusive lock.
+    if [[ "$load_state" != not-found ]]; then
+      systemctl stop "$service_name" || return 1
+    elif [[ "$old_pid" != 0 && -n "$old_pid" ]]; then
+      return 1
+    fi
+  elif [[ "$platform" == freebsd ]]; then
+    if [[ -f "$unit" ]] && active; then "$unit" onestop || return 1; fi
+  else
+    launchctl bootout "$domain/$service_name" 2>/dev/null || ! launchctl print "$domain/$service_name" >/dev/null 2>&1 || return 1
+  fi
+  if [[ "$old_pid" =~ ^[1-9][0-9]*$ ]]; then
+    while kill -0 "$old_pid" 2>/dev/null; do
+      ((SECONDS < deadline)) || return 1
+      sleep 1
+    done
+  fi
+}
+start_service() {
+  # Return failures to the caller's ERR trap. With errexit, a failing
+  # simple command inside this function can otherwise bypass rollback.
+  if [[ "${background:-0}" == 1 ]]; then
+    background_start "$unit" "$binary" "$config" "$data_dir" || return 1
+  elif [[ "$platform" == linux ]]; then
+    systemctl daemon-reload || return 1
+    systemctl start "$service_name" || return 1
+  elif [[ "$platform" == freebsd ]]; then
+    "$unit" onestart || return 1
+  else
+    launchctl bootstrap "$domain" "$unit" || return 1
+  fi
+}
+service_pid() {
+  if ((background)); then background_pid "$unit"; elif [[ "$platform" == linux ]]; then systemd_property "$service_name" MainPID; elif [[ "$platform" == freebsd ]]; then if [[ -f "$child_pidfile" && ! -L "$child_pidfile" ]]; then cat "$child_pidfile"; fi; else launchctl print "$domain/$service_name" 2>/dev/null | awk '$1=="pid" && $2=="=" {print $3;exit}'; fi
+}
+nonce() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+# Keep this check before any installation files, backup or service are changed.
+# Socket owners come from the OS, never from an old readiness marker.
+listener_address() {
+  # Normalize compressed IPv6 and IPv4-mapped addresses without a DNS/runtime
+  # dependency. Ordinary IPv4 uses the same representation as ::ffff:a.b.c.d.
+  printf '%s\n' "$1" | awk '
+    { address=tolower($0); zone=""; if (index(address,"%")) { split(address,z,"%"); address=z[1]; zone="%" z[2] }
+      if (index(address,".")) {
+        n=split(address,segments,":"); split(segments[n],v4,".")
+        tail=sprintf("%x:%x",v4[1]*256+v4[2],v4[3]*256+v4[4])
+        if (n==1) address="::ffff:" tail
+        else { sub(/[^:]+$/,tail,address) }
+      }
+      n=split(address,halves,"::"); left=split(halves[1],a,":"); if (halves[1]=="") left=0
+      right=0; if (n==2 && halves[2]!="") right=split(halves[2],b,":")
+      result=""
+      for (i=1;i<=left;i++) { sub(/^0+/,"",a[i]); result=result (result!=""?":":"") (a[i]==""?"0":a[i]) }
+      if (n==2) for (i=0;i<8-left-right;i++) result=result (result!=""?":":"") "0"
+      for (i=1;i<=right;i++) { sub(/^0+/,"",b[i]); result=result (result!=""?":":"") (b[i]==""?"0":b[i]) }
+      print result zone
+    }'
+}
+# Minimal Linux systems can have neither ss nor lsof. /proc/net is scoped
+# to this network namespace. Only an inode owned by the old Master is ours.
+proc_listeners() {
+  local target=$1 owner=$2 file owned=$work/listener-inodes
+  local -a tables=()
+  for file in /proc/net/tcp /proc/net/tcp6; do
+    [[ -e "$file" ]] || continue
+    [[ -r "$file" ]] || return 1
+    tables+=("$file")
+  done
+  ((${#tables[@]})) || return 1
+  : > "$owned"
+  if [[ "$owner" =~ ^[1-9][0-9]*$ ]]; then
+    LC_ALL=C ls -l "/proc/$owner/fd/" 2>/dev/null | sed -n 's/.* -> socket:\[\([0-9]*\)\]$/\1/p' > "$owned" || true
+  fi
+  # All supported Linux targets store each 32-bit address word little-endian.
+  LC_ALL=C awk -v port="$(printf '%04X' "$((10#$target))")" -v owner="$owner" '
+    function octet(h) {return (index("0123456789ABCDEF",substr(h,1,1))-1)*16+index("0123456789ABCDEF",substr(h,2,1))-1}
+    FILENAME==ARGV[1] {ours[$1]=1; next}
+    $4=="0A" {
+      split(toupper($2),raw,":"); if(raw[2]!=port) next
+      hex=""; for(i=1;i<=length(raw[1]);i+=8) for(j=6;j>=0;j-=2) hex=hex substr(raw[1],i+j,2)
+      address=""
+      if(length(hex)==8) {
+        family=4
+        for(i=1;i<=8;i+=2) address=address (i>1?".":"") octet(substr(hex,i,2))
+      } else if(length(hex)==32) {
+        family=6
+        for(i=1;i<=32;i+=4) address=address (i>1?":":"") substr(hex,i,4)
+        address=(hex=="00000000000000000000000000000000"?"::":address)
+        address="[" address "]"
+      } else exit 1
+      print address ":" port "\t" (($10 in ours)?owner:"unknown") "\t" family "\tunknown"
+    }' "$owned" "${tables[@]}"
+}
+check_listener() {
+  [[ "$role" == master ]] || return 0
+  local address port host rows pid endpoint owner old_pid=0 raw errors host_addresses item family v6only normalized overlap
+  address=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
+  port=${address##*:}; host=${address%:*}; host=${host#[}; host=${host%]}
+  host_addresses=$host
+  case "$host" in
+    ''|0.0.0.0|::|127.*|*:*|[0-9]*.[0-9]*.[0-9]*.[0-9]*) ;;
+    *)
+      if command -v getent >/dev/null 2>&1; then
+        host_addresses=$(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u) || true
+        if [[ -z "$host_addresses" ]]; then host_addresses=$(getent hosts "$host" 2>/dev/null | awk '{print $1}' | sort -u) || true; fi
+      elif [[ "$platform" == darwin ]]; then
+        host_addresses=$(dscacheutil -q host -a name "$host" | awk '/ip_address:|ipv6_address:/ {print $2}') || true
+      fi
+      [[ -n "$host_addresses" && "$host_addresses" != "$host" ]] || fail "Cannot resolve listener $address for the port check; use a numeric listen address"
+      ;;
+  esac
+  raw=$work/listeners.raw; rows=$work/listeners.tsv; errors=$work/listeners.error
+  if [[ "$platform" == linux ]] && command -v ss >/dev/null 2>&1; then
+    # CentOS 7.0-7.4 ship iproute 3.10: its ss has no -H, and the oldest
+    # builds print users:(("name",PID,FD)) rather than pid=PID.
+    ss -ltnpe "sport = :$port" > "$raw" 2> "$errors" || fail "Cannot inspect listening port $port with ss"
+    awk '$1=="State" && $2=="Recv-Q" {next} { address=$4; family="unknown"; v6only="unknown"; if (address ~ /^\[/ || /v6only:/) family=6; else if (address ~ /^[0-9]+\./) family=4; if (/v6only:1/) v6only=1; else if (/v6only:0/) v6only=0; owners=0; rest=$0; while (match(rest,/pid=[0-9]+/)) { pid=substr(rest,RSTART+4,RLENGTH-4); print address "\t" pid "\t" family "\t" v6only; rest=substr(rest,RSTART+RLENGTH); owners++ } rest=owners ? "" : $0; while (match(rest,/",[0-9]+,[0-9]+\)/)) { split(substr(rest,RSTART+2,RLENGTH-3),old,","); print address "\t" old[1] "\t" family "\t" v6only; rest=substr(rest,RSTART+RLENGTH); owners++ } if (!owners) print address "\tunknown\t" family "\t" v6only }' "$raw" > "$rows"
+  elif [[ "$platform" == freebsd ]]; then
+    sockstat -l -P tcp -p "$port" > "$raw" 2> "$errors" || fail "Cannot inspect listening port $port with sockstat"
+    awk 'NR>1 {family="unknown"; v6only="unknown"; if ($5=="tcp4") family=4; else if ($5=="tcp6") {family=6; v6only=1} else if ($5=="tcp46") {family=6; v6only=0}; print $6 "\t" $3 "\t" family "\t" v6only}' "$raw" > "$rows"
+  elif command -v lsof >/dev/null 2>&1; then
+    if ! lsof -nP -a -iTCP:"$port" -sTCP:LISTEN -Fptn > "$raw" 2> "$errors"; then
+      [[ ! -s "$errors" && ! -s "$raw" ]] || fail "Cannot inspect listening port $port with lsof"
+    fi
+    awk '/^p/ {pid=substr($0,2); family="unknown"} /^tIPv4/ {family=4} /^tIPv6/ {family=6} /^n/ {print substr($0,2) "\t" (pid ? pid : "unknown") "\t" family "\tunknown"}' "$raw" > "$rows"
+  elif [[ "$platform" == linux ]]; then
+    if ((existed)); then old_pid=$(service_pid || true); fi
+    proc_listeners "$port" "$old_pid" > "$rows" || fail "$(say 'Cannot inspect listening ports. Provide /proc/net, ss or lsof.' '无法检查端口。请挂载 /proc/net 或安装 ss、lsof 之一。')"
+  else
+    fail 'Port inspection requires ss (iproute2) or lsof; install either before retrying'
+  fi
+  if ((existed)); then old_pid=$(service_pid || true); fi
+  while IFS=$'\t' read -r endpoint pid family v6only; do
+    [[ -n "$endpoint" ]] || continue
+    endpoint=${endpoint%:*}; endpoint=${endpoint#[}; endpoint=${endpoint%]}
+    # Go's tcp wildcard listeners use both address families when supported.
+    # Specific IPv6 and IPv4 sockets can coexist; a v6-only wildcard must not
+    # block a specific IPv4 listener. Unknown cross-family overlap is left to
+    # the real bind and startup diagnostic instead of refusing a valid setup.
+    if [[ -n "$host" && "$host" != 0.0.0.0 && "$host" != :: ]]; then
+      overlap=0
+      while IFS= read -r item; do
+        normalized=$(listener_address "$item")
+        if [[ "$normalized" == 0:0:0:0:0:ffff:* ]]; then
+          [[ "$family" != 6 || "$v6only" == 0 || "$v6only" == unknown && "$(listener_address "$endpoint")" == 0:0:0:0:0:ffff:* ]] || continue
+        elif [[ "$family" == 4 || "$family" == unknown && "$endpoint" == '*' ]]; then continue
+        fi
+        if [[ "$endpoint" == '*' || "$endpoint" == 0.0.0.0 || "$endpoint" == :: || "$normalized" == "$(listener_address "$endpoint")" ]]; then overlap=1; fi
+      done <<< "$host_addresses"
+      ((overlap)) || continue
+    fi
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" == "$old_pid" ]] && continue
+    owner='unknown process'
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then owner=$(ps -p "$pid" -o comm= 2>/dev/null || true); owner=${owner:-process}; fi
+    fail "Cannot listen on $address: port $port is already in use by $owner (PID $pid). Stop or reconfigure that service, or select another port. No installation files or services were changed."
+  done < "$rows"
+}
+prepare_start() {
+  agent_waiting_for_master=0
+  launch_id=$(nonce) || return 1
+  startup_log_lines=0
+  [[ ! -f "$log_file" ]] || startup_log_lines=$(wc -l < "$log_file" | tr -d ' ') || return 1
+  startup_previous_attempt=
+  if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then startup_previous_attempt=$(systemd_property "$service_name" ExecMainStartTimestampMonotonic 2>/dev/null || true); fi
+  mkdir -p "$data_dir/runtime" && chmod 700 "$data_dir/runtime" || return 1
+  printf '%s\n' "$launch_id" > "$ready_file.request" && chmod 600 "$ready_file.request" || return 1
+}
+startup_failure() {
+  local status attempt code value detail
+  if [[ -f "$log_file" ]]; then
+    detail=$(tail -n +$((startup_log_lines+1)) "$log_file" | sed -n '/^Service failed:/p' | tail -n 1)
+    if [[ -n "$detail" ]]; then
+      # Avoid printing arbitrary service errors, which can contain endpoint
+      # credentials. The private log retains the full diagnostic.
+      case "$detail" in
+        *'address already in use'*) printf 'Startup failed: the listen address is already in use.\n' >&2;;
+        *'permission denied'*) printf 'Startup failed: permission denied.\n' >&2;;
+        *'enrollment was revoked'*) say 'Startup failed: this Agent was removed from the cluster on the Master. Copy a new join command from Nodes > Add node, or uninstall it with --uninstall --role agent.' '启动失败：此 Agent 已在 Master 上被移除。请从“执行节点 > 添加节点”复制新的加入命令重新加入，或使用 --uninstall --role agent 卸载。' >&2;;
+        *) printf 'The service reported a startup failure.\n' >&2;;
+      esac
+      printf 'Service: %s; log: %s\n' "$service_name" "$log_file" >&2
+      return 0
+    fi
+  fi
+  if [[ "${background:-0}" == 1 ]]; then
+    if ! background_active "$unit"; then
+      say "Process stopped. Check $log_file" "进程已停止，请查看 $log_file" >&2
+      return 0
+    fi
+  elif [[ "$platform" == linux ]]; then
+    status=$(systemctl show "$service_name" -p ExecMainStartTimestampMonotonic -p ExecMainCode -p ExecMainStatus 2>/dev/null) || return 1
+    attempt=$(printf '%s\n' "$status" | sed -n 's/^ExecMainStartTimestampMonotonic=//p')
+    code=$(printf '%s\n' "$status" | sed -n 's/^ExecMainCode=//p')
+    value=$(printf '%s\n' "$status" | sed -n 's/^ExecMainStatus=//p')
+    if [[ -n "$attempt" && "$attempt" != 0 && "$attempt" != "$startup_previous_attempt" && "$code" =~ ^[123]$ && "$value" =~ ^[0-9]+$ && "$value" != 0 ]]; then
+      printf 'Startup failed: %s exited with status %s (code %s). Check %s and journalctl -u %s.\n' "$service_name" "$value" "$code" "$log_file" "$service_name" >&2
+      return 0
+    fi
+  fi
+  return 1
+}
+wait_ready() {
+  local started=$SECONDS deadline=$((SECONDS+startup_timeout)) next_notice=$((SECONDS+10)) pid
+  printf "$(say 'Waiting for %s to become ready (up to %ss)...' '正在等待 %s 就绪（最多 %s 秒）…')\n" "$service_name" "$startup_timeout"
+  while ((SECONDS < deadline)); do
+    pid=$(service_pid || true)
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && "$binary" --config "$config" --check-ready --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then return 0; fi
+    if startup_failure; then return 1; fi
+    # Only an ordinary in-place upgrade may finish in the reconnect loop.
+    # The Agent must attest to this launch and PID. Logs and liveness alone
+    # cannot distinguish an unreachable Master from a rejected identity.
+    if [[ "$role" == agent && "$existed" == 1 && "$enrollment_requested" == 0 && "$pid" =~ ^[1-9][0-9]*$ && -f "$ready_file" ]] &&
+       "$binary" --config "$config" --check-waiting-for-master --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then
+      agent_waiting_for_master=1
+      return 0
+    fi
+    if ((SECONDS >= next_notice)); then
+      printf "$(say 'Still waiting for %s (%ss elapsed); log: %s' '仍在等待 %s（已等待 %s 秒）；日志: %s')\n" "$service_name" "$((SECONDS-started))" "$log_file"
+      next_notice=$((SECONDS+10))
+    fi
+    sleep 1
+  done
+  printf "$(say 'Startup timed out after %ss. Check %s and the %s service status.' '启动等待超过 %s 秒。请检查日志 %s 和 %s 服务状态。')\n" "$startup_timeout" "$log_file" "$service_name" >&2
+  return 1
+}
+commit_start() {
+  local committed_file="$ready_file.committed" temporary_file=
+  # Remote scan copies may be reclaimed only after database rollback is no
+  # longer possible. Failure keeps the backup and leaves reclamation paused.
+  if [[ "$launch_id" =~ ^[a-f0-9]{64}$ && ! -L "$committed_file" && ( ! -e "$committed_file" || -f "$committed_file" ) ]] &&
+     temporary_file=$(mktemp "$committed_file.XXXXXX") &&
+     printf '%s\n' "$launch_id" > "$temporary_file" &&
+     chmod 600 "$temporary_file" && mv -f "$temporary_file" "$committed_file"; then
+    return 0
+  fi
+  [[ -z "$temporary_file" ]] || rm -f "$temporary_file" || true
+  printf 'Warning: could not confirm the installation for scan cleanup; the service remains available.\n' >&2
+  return 1
+}
+print_initial_credentials() {
+  [[ "$role" == master && -f "$log_file" ]] || return 0
+  local password token
+  # Existing logs retain first-install credentials. Only print a password
+  # generated during the startup that this installer just verified.
+  password=$(tail -n +$((startup_log_lines+1)) "$log_file" |
+    sed -n 's/^Initial password: \([A-Za-z0-9_-][A-Za-z0-9_-]*\)$/\1/p' | tail -n 1)
+  if [[ -n "$password" ]]; then
+    printf '\n%s: admin\n%s: %s\n' "$(say 'Initial administrator' '初始管理员')" "$(say 'Initial password' '初始密码')" "$password"
+  else
+    # Fixed-version installs and downgrades can still run the earlier setup UI.
+    token=$(tail -n +$((startup_log_lines+1)) "$log_file" |
+      sed -n 's/^Open the console to complete setup\. Setup token: \([A-Za-z0-9_-][A-Za-z0-9_-]*\)$/\1/p' | tail -n 1)
+    [[ -z "$token" ]] || printf '\n%s: %s\n' "$(say 'Setup token' '初始化密钥')" "$token"
+  fi
+}
+console_url() {
+  local address host port candidate
+  address=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
+  host=${address%:*}; port=${address##*:}; host=${host#[}; host=${host%]}
+  if [[ -z "$host" || "$host" == 0.0.0.0 || "$host" == :: ]]; then
+    # Inspect local interfaces only. Printing an address must not depend on an
+    # external IP lookup, and must retain the listener's actual custom port.
+    candidate=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\./ && $0 !~ /^127\./ {print; exit}') || candidate=
+    if [[ -z "$candidate" ]] && command -v ifconfig >/dev/null 2>&1; then
+      candidate=$(ifconfig 2>/dev/null | awk '$1=="inet" && $2 !~ /^127\./ {print $2; exit}') || candidate=
+    fi
+    host=${candidate:-localhost}
+  fi
+  [[ "$host" != *:* ]] || host=[$host]
+  printf 'http://%s:%s\n' "$host" "$port"
+}
+background_status() {
+  local bg_parent bg_child request
+  background_processes "$unit" || return 1
+  if [[ -z "$bg_parent$bg_child" ]]; then
+    say "$service_name stopped." "$service_name 已停止。"
+  elif [[ -z "$bg_child" ]]; then
+    say "$service_name restarting." "$service_name 正在重启。"
+  elif [[ -f "$ready_file.request" && ! -L "$ready_file.request" ]] &&
+       IFS= read -r request < "$ready_file.request" && [[ "$request" =~ ^[a-f0-9]{64}$ ]]; then
+    if "$binary" --config "$config" --check-ready --expect-pid "$bg_child" --expect-launch-id "$request" >/dev/null 2>&1; then
+      say "$service_name running." "$service_name 运行中。"
+    elif [[ "$role" == agent ]] && "$binary" --config "$config" --check-waiting-for-master --expect-pid "$bg_child" --expect-launch-id "$request" >/dev/null 2>&1; then
+      say "$service_name waiting for Master." "$service_name 正在等待 Master。"
+    else
+      say "$service_name starting." "$service_name 正在启动。"
+    fi
+  else
+    say "$service_name readiness unknown." "$service_name 就绪状态未知。"
+  fi
+}
+# These operations use only the installed, owned files. Never download or
+# reinstall a release just to restart it after a host reboot.
+background_control() {
+  local directory selected target operation saved_role=$role saved_service=$service_name
+  local -a targets=()
+  [[ "$platform" == linux ]] || fail "$(say 'These commands manage Linux background installations only.' '该命令仅管理 Linux 后台进程。')"
+  safe_path "$root_dir"
+  if [[ -n "$install_dir" ]]; then
+    safe_path "$install_dir"
+    targets=("$install_dir")
+  else
+    discover_installations "$role" "$service_name"
+    for directory in ${candidates[@]+"${candidates[@]}"}; do
+      [[ $(metadata_field "$directory/install.tsv" unit) == "$directory/background.service" ]] || continue
+      targets+=("$directory")
+    done
+  fi
+  ((${#targets[@]})) || fail "$(say 'No Linux background installation found. Check the account and --root-dir.' '未找到后台安装，请核对安装账号和 --root-dir。')"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/oss-transfer-control.XXXXXX")
+  trap 'background_unlock; rm -rf -- "$work"' EXIT
+  # Verify all roles before changing any of them. Never use a service name
+  # or a PID supplied by a caller to select an arbitrary process.
+  for directory in "${targets[@]}"; do
+    safe_path "$directory"
+    metadata=$directory/install.tsv
+    transfer_trusted_file "$metadata" || fail "Unsafe or missing installation record: $metadata"
+    if [[ "$background_action" != status ]]; then background_lock "$directory"; fi
+    role=$(metadata_field "$metadata" role)
+    service_name=$(metadata_field "$metadata" serviceName)
+    unit=$directory/background.service
+    config=$(metadata_field "$metadata" config)
+    binary=$directory/oss-transfer-$role
+    [[ ( "$role" == master || "$role" == agent ) && ( -z "$saved_role" || "$role" == "$saved_role" ) &&
+       ( -z "$saved_service" || "$saved_service" == "$service_name" ) && $(metadata_field "$metadata" unit) == "$unit" &&
+       "$config" == /*/service.json && ! -L "$unit.pid" && ( ! -e "$unit.pid" || -f "$unit.pid" ) ]] &&
+       background_definition "$unit" "$binary" "$config" || fail "Background installation does not match $metadata"
+    background_check_state "$unit" "$binary"
+    if [[ "$background_action" != stop ]]; then
+      transfer_trusted_file "$binary" && [[ -x "$binary" ]] && transfer_trusted_file "$config" &&
+        "$binary" --config "$config" --check-config > /dev/null || fail "Check the installation at $directory"
+    fi
+  done
+  background=1
+  existed=1
+  enrollment_requested=0
+  # Stop the Agent first and start the Master first.
+  for operation in stop start status; do
+    [[ "$background_action" == "$operation" || ( "$background_action" == restart && "$operation" != status ) ]] || continue
+    for selected in master agent; do
+      target=$selected
+      if [[ "$operation" == stop ]]; then
+        if [[ "$selected" == master ]]; then target=agent; else target=master; fi
+      fi
+      for directory in "${targets[@]}"; do
+        metadata=$directory/install.tsv
+        [[ $(metadata_field "$metadata" role) == "$target" ]] || continue
+        role=$target
+        service_name=$(metadata_field "$metadata" serviceName)
+        unit=$directory/background.service
+        binary=$directory/oss-transfer-$role
+        config=$(metadata_field "$metadata" config)
+        if [[ "$operation" == stop ]]; then
+          background_stop "$unit" || fail "$(say "Cannot stop $service_name. Files were kept." "未能停止 ${service_name}，已保留原文件。")"
+          say "$service_name stopped." "$service_name 已停止。"
+          continue
+        fi
+        "$binary" --config "$config" --check-config > "$work/config.tsv"
+        data_dir=$(metadata_field "$work/config.tsv" dataDirectory)
+        ready_file=$(metadata_field "$work/config.tsv" readyFile)
+        log_file=$(metadata_field "$work/config.tsv" logFile)
+        safe_path "$data_dir"
+        safe_path "$(dirname "$ready_file")"
+        safe_path "$(dirname "$log_file")"
+        [[ "$data_dir" == "$(metadata_field "$metadata" dataDir)" && ! -L "$ready_file.request" &&
+           ! -L "$ready_file.committed" && ! -L "$log_file" ]] || fail "Unsafe service configuration: $config"
+        if [[ "$operation" == status ]]; then
+          background_status
+          continue
+        elif background_active "$unit"; then
+          background_status
+        else
+          check_listener
+          prepare_start
+          start_service || fail "$(say "Cannot start $service_name. Check its status before retrying." "无法启动 ${service_name}，请先确认进程状态。")"
+          if ! wait_ready; then
+            background_stop "$unit" || true
+            fail "$(say "Startup failed. Check $log_file" "启动失败，请查看 $log_file")"
+          fi
+          commit_start || true
+          if ((agent_waiting_for_master)); then say "$service_name waiting for Master." "$service_name 正在等待 Master。"
+          else say "$service_name started." "$service_name 已启动。"; fi
+        fi
+        if [[ "$role" == master ]]; then printf '%s: %s\n' "$(say 'Web UI' '访问地址')" "$(console_url)"; fi
+      done
+    done
+  done
+}
+# END service lifecycle
+
 # BEGIN uninstall
 # BEGIN embedded data cleanup
 # shellcheck shell=bash
@@ -1389,7 +2007,14 @@ plan_uninstall() {
   fi
   binary=$directory/oss-transfer-$item_role
   case "$platform" in
-    linux) expected=$systemd_unit_dir/$item_service.service;;
+    linux)
+      if [[ "$item_unit" == "$directory/background.service" ]]; then
+        expected=$item_unit
+        if [[ -e "$expected" ]]; then background_definition "$expected" "$binary" "$item_config" || fail "Invalid background service definition: $expected"; fi
+        background_check_state "$expected" "$binary"
+      elif ((user_service)); then
+        fail "$(say 'This installation uses systemd. Run again without --user.' '该安装由 systemd 管理，请去掉 --user 后重试。')"
+      else expected=$systemd_unit_dir/$item_service.service; fi;;
     freebsd) expected=$rc_dir/$item_service;;
     *) if ((user_service)); then expected=$HOME/Library/LaunchAgents/$item_service.plist; else expected=/Library/LaunchDaemons/$item_service.plist; fi;;
   esac
@@ -1491,7 +2116,9 @@ plan_cli_sessions() {
 }
 stop_owned_service() {
   local name=$1 definition=$2 domain=system
-  if [[ "$platform" == linux ]]; then
+  if [[ "$platform" == linux && "$definition" == */background.service && "$definition" != "$systemd_unit_dir/$name.service" ]]; then
+    background_stop "$definition" || return 1
+  elif [[ "$platform" == linux ]]; then
     systemctl stop "$name" || return 1
   elif [[ "$platform" == freebsd ]]; then
     if "$definition" onestatus >/dev/null 2>&1; then "$definition" onestop || return 1; fi
@@ -1502,7 +2129,9 @@ stop_owned_service() {
 }
 remove_owned_service() {
   local name=$1 definition=$2 pidfile
-  if [[ "$platform" == linux ]]; then
+  if [[ "$platform" == linux && "$definition" == */background.service && "$definition" != "$systemd_unit_dir/$name.service" ]]; then
+    rm -f -- "$definition"
+  elif [[ "$platform" == linux ]]; then
     systemctl disable "$name" >/dev/null 2>&1 || true
     rm -f -- "$definition"
     systemctl daemon-reload || true
@@ -1562,7 +2191,7 @@ run_uninstall() {
   fi
   # Every other installation counts, wherever it is, when deciding what is shared.
   local selected_root=$root_explicit
-  root_explicit=0
+  if [[ "$platform" != linux || "$user_service" == 0 ]]; then root_explicit=0; fi
   discover_installations '' ''
   root_explicit=$selected_root
   for directory in ${candidates[@]+"${candidates[@]}"}; do
@@ -1586,6 +2215,14 @@ run_uninstall() {
     { : </dev/tty; } 2>/dev/null || fail "$(say 'Add --yes to uninstall without a prompt' '无交互终端，请加 --yes 确认卸载')"
     read -r -p "$(say 'Uninstall? [y/N] ' '确认卸载？[y/N] ')" answer </dev/tty
     [[ "$answer" == y || "$answer" == Y ]] || { say 'Cancelled; nothing was changed.' '已取消，未做任何更改。'; return 0; }
+  fi
+  if [[ "$platform" == linux ]]; then
+    for directory in "${uninstall_targets[@]}"; do
+      if [[ $(metadata_field "$directory/install.tsv" unit) == "$directory/background.service" ]]; then
+        trap background_unlock EXIT
+        background_lock "$directory"
+      fi
+    done
   fi
   # Stop every service before removing any file, so a failure leaves a
   # complete installation behind.
@@ -1637,6 +2274,7 @@ run_uninstall() {
           } > "$first/installed-version"
         fi;;
       rmdir)
+        if [[ "$platform" == linux && -L "$first/background.service.lock" ]]; then background_unlock "$first"; fi
         if [[ -d "$first" && ! -L "$first" ]]; then
           if [[ -z $(ls -A "$first") ]]; then rmdir -- "$first"
           elif ! listed_in "$first" ${leftovers[@]+"${leftovers[@]}"}; then leftovers+=("$first"); fi
@@ -1659,6 +2297,11 @@ run_uninstall() {
 # END uninstall
 root_explicit=0; [[ -z "$root_dir" ]] || root_explicit=1
 root_dir=${root_dir:-$(default_root)}
+if [[ "$platform" == linux && "$user_service" == 1 ]]; then root_explicit=1; fi
+if [[ -n "${background_action:-}" ]]; then
+  background_control
+  exit 0
+fi
 if ((uninstall)); then
   safe_path "$root_dir"
   run_uninstall
@@ -1678,7 +2321,13 @@ if ((install_queue)); then
     fi
     install_dir=${candidates[0]}
   fi
-  trap clean_queue_stage EXIT
+  if [[ "$platform" == linux && -f "$install_dir/background.service" ]]; then
+    safe_path "$install_dir"
+    trap 'background_unlock; clean_queue_stage' EXIT
+    background_lock "$install_dir"
+  else
+    trap clean_queue_stage EXIT
+  fi
   repair_queue
   exit 0
 fi
@@ -1865,12 +2514,10 @@ else
 fi
 [[ "$service_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]] || fail 'Invalid service name'
 if [[ "$platform" == linux ]]; then
-  command -v systemctl >/dev/null || fail 'systemd is required'
   install_dir=${install_dir:-$root_dir/$role/bin}
   config_dir=${config_dir:-$root_dir/$role/config}
   data_dir=${data_dir:-$root_dir/$role/data}
-  if [[ "$install_dir" == "$root_dir/$role/bin" ]]; then backup_dir=${backup_dir:-$root_dir/$role/backups}; else backup_dir=${backup_dir:-/var/backups/oss-transfer/$role}; fi
-  unit=/etc/systemd/system/$service_name.service
+  if [[ "$install_dir" == "$root_dir/$role/bin" || "$user_service" == 1 ]]; then backup_dir=${backup_dir:-$root_dir/$role/backups}; else backup_dir=${backup_dir:-/var/backups/oss-transfer/$role}; fi
 elif [[ "$platform" == freebsd ]]; then
   [[ -f /etc/rc.subr && -x /usr/sbin/daemon ]] || fail 'FreeBSD rc.d and daemon are required'
   install_dir=${install_dir:-$root_dir/$role/bin}
@@ -1910,8 +2557,19 @@ done
 config=$config_dir/service.json
 binary=$install_dir/oss-transfer-$role
 metadata=$install_dir/install.tsv
+if [[ "$platform" == linux ]]; then
+  linux_unit
+  if ((background)) && [[ ! -s "${OSS_TRANSFER_INSTALL_RESULT:-}" ]]; then
+    resume='bash install.sh start'
+    [[ -z "${SUDO_USER:-}" || "$user_service" == 1 ]] || resume="sudo $resume"
+    if [[ "$install_dir" != "$root_dir/$role/bin" ]]; then resume+=" --install-dir $(printf %q "$install_dir")"
+    elif [[ "$root_dir" != "$(default_root)" ]]; then resume+=" --root-dir $(printf %q "$root_dir")"; fi
+    ((user_service == 0)) || resume+=' --user'
+    say "Background mode. After a reboot, run $resume" "后台运行，不随系统启动。重启后执行 $resume"
+  fi
+fi
 global_cli=/usr/local/bin/oss-transfer-cli
-if [[ "$platform" == darwin && "$user_service" == 1 ]]; then global_cli=$HOME/.local/bin/oss-transfer-cli; fi
+if ((user_service)); then global_cli=$HOME/.local/bin/oss-transfer-cli; fi
 previous_cli=''
 if [[ -f "$metadata" && ! -L "$metadata" ]]; then previous_cli=$(metadata_field "$metadata" cliPath); fi
 
@@ -2003,7 +2661,7 @@ if ((existed)); then
   fi
 fi
 [[ ! -L "$unit" ]] || fail 'Service definition is a symlink'
-if [[ "$platform" == linux ]]; then
+if [[ "$platform" == linux && "$background" == 0 ]]; then
   # A failed query must not be reported as an existing unmanaged service.
   load_state=$(systemd_property "$service_name" LoadState) || fail "Cannot query systemd for $service_name; check that systemd is running"
   if ((existed == 0)) && [[ "$load_state" != not-found ]]; then fail 'An unmanaged service already exists'; fi
@@ -2025,6 +2683,7 @@ had_unit=0
 [[ ! -f "$unit" ]] || had_unit=1
 cleanup() {
   local result=$?
+  if [[ "${background:-0}" == 1 ]]; then background_unlock; fi
   if [[ -n "${queue_stage:-}" ]]; then clean_queue_stage; fi
   rm -rf -- "$work"
   [[ -z "${local_stage:-}" ]] || rm -rf -- "$local_stage"
@@ -2109,7 +2768,8 @@ installation_current() {
   [[ $("$binary" --version 2>/dev/null) == "oss-transfer-$role $version "* ]] || return 1
   installed_cli_version=$("$cli_path" --version --json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || return 1
   [[ "$installed_cli_version" == "$version" ]] || return 1
-  if [[ "$platform" == linux ]]; then systemctl is-active --quiet "$service_name" || return 1
+  if [[ "${background:-0}" == 1 ]]; then background_pid "$unit" >/dev/null || return 1
+  elif [[ "$platform" == linux ]]; then systemctl is-active --quiet "$service_name" || return 1
   elif [[ "$platform" == freebsd ]]; then "$unit" onestatus >/dev/null 2>&1 || return 1
   else
     # A loaded job is not necessarily running: a revoked Agent or a cleanly
@@ -2373,240 +3033,7 @@ check_backup_space() {
     fail "Not enough space for the upgrade backup: $backup_dir needs $(((required+1023)/1024)) MiB; $((available/1024)) MiB available. Free space or choose --backup-dir on another disk. The service has not been stopped."
   fi
 }
-active() { if [[ "$platform" == linux ]]; then systemctl is-active --quiet "$service_name"; elif [[ "$platform" == freebsd ]]; then "$unit" onestatus >/dev/null 2>&1; else launchctl print "$domain/$service_name" >/dev/null 2>&1; fi; }
-stop_service() {
-  local old_pid load_state deadline=$((SECONDS+50))
-  old_pid=$(service_pid || true)
-  if [[ "$platform" == linux ]]; then
-    load_state=$(systemd_property "$service_name" LoadState) || return 1
-    # Failed first-time adoption removes the unit but preserves installation
-    # metadata for a retry. An absent unit has nothing to stop; state backup
-    # below still requires the database's exclusive lock.
-    if [[ "$load_state" != not-found ]]; then
-      systemctl stop "$service_name" || return 1
-    elif [[ "$old_pid" != 0 && -n "$old_pid" ]]; then
-      return 1
-    fi
-  elif [[ "$platform" == freebsd ]]; then
-    if [[ -f "$unit" ]] && active; then "$unit" onestop || return 1; fi
-  else
-    launchctl bootout "$domain/$service_name" 2>/dev/null || ! launchctl print "$domain/$service_name" >/dev/null 2>&1 || return 1
-  fi
-  if [[ "$old_pid" =~ ^[1-9][0-9]*$ ]]; then
-    while kill -0 "$old_pid" 2>/dev/null; do
-      ((SECONDS < deadline)) || return 1
-      sleep 1
-    done
-  fi
-}
-start_service() {
-  # Return failures to the caller's ERR trap. With errexit, a failing
-  # simple command inside this function can otherwise bypass rollback.
-  if [[ "$platform" == linux ]]; then
-    systemctl daemon-reload || return 1
-    systemctl start "$service_name" || return 1
-  elif [[ "$platform" == freebsd ]]; then
-    "$unit" onestart || return 1
-  else
-    launchctl bootstrap "$domain" "$unit" || return 1
-  fi
-}
-service_pid() {
-  if [[ "$platform" == linux ]]; then systemd_property "$service_name" MainPID; elif [[ "$platform" == freebsd ]]; then if [[ -f "$child_pidfile" && ! -L "$child_pidfile" ]]; then cat "$child_pidfile"; fi; else launchctl print "$domain/$service_name" 2>/dev/null | awk '$1=="pid" && $2=="=" {print $3;exit}'; fi
-}
-nonce() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
-# Keep this check before any installation files, backup or service are changed.
-# Socket owners come from the OS, never from an old readiness marker.
-listener_address() {
-  # Normalize compressed IPv6 and IPv4-mapped addresses without a DNS/runtime
-  # dependency. Ordinary IPv4 uses the same representation as ::ffff:a.b.c.d.
-  printf '%s\n' "$1" | awk '
-    { address=tolower($0); zone=""; if (index(address,"%")) { split(address,z,"%"); address=z[1]; zone="%" z[2] }
-      if (index(address,".")) {
-        n=split(address,segments,":"); split(segments[n],v4,".")
-        tail=sprintf("%x:%x",v4[1]*256+v4[2],v4[3]*256+v4[4])
-        if (n==1) address="::ffff:" tail
-        else { sub(/[^:]+$/,tail,address) }
-      }
-      n=split(address,halves,"::"); left=split(halves[1],a,":"); if (halves[1]=="") left=0
-      right=0; if (n==2 && halves[2]!="") right=split(halves[2],b,":")
-      result=""
-      for (i=1;i<=left;i++) { sub(/^0+/,"",a[i]); result=result (result!=""?":":"") (a[i]==""?"0":a[i]) }
-      if (n==2) for (i=0;i<8-left-right;i++) result=result (result!=""?":":"") "0"
-      for (i=1;i<=right;i++) { sub(/^0+/,"",b[i]); result=result (result!=""?":":"") (b[i]==""?"0":b[i]) }
-      print result zone
-    }'
-}
-check_listener() {
-  [[ "$role" == master ]] || return 0
-  local address port host rows pid endpoint owner old_pid=0 raw errors host_addresses item family v6only normalized overlap
-  address=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
-  port=${address##*:}; host=${address%:*}; host=${host#[}; host=${host%]}
-  host_addresses=$host
-  case "$host" in
-    ''|0.0.0.0|::|127.*|*:*|[0-9]*.[0-9]*.[0-9]*.[0-9]*) ;;
-    *)
-      if command -v getent >/dev/null 2>&1; then
-        host_addresses=$(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u) || true
-        if [[ -z "$host_addresses" ]]; then host_addresses=$(getent hosts "$host" 2>/dev/null | awk '{print $1}' | sort -u) || true; fi
-      elif [[ "$platform" == darwin ]]; then
-        host_addresses=$(dscacheutil -q host -a name "$host" | awk '/ip_address:|ipv6_address:/ {print $2}') || true
-      fi
-      [[ -n "$host_addresses" && "$host_addresses" != "$host" ]] || fail "Cannot resolve listener $address for the port check; use a numeric listen address"
-      ;;
-  esac
-  raw=$work/listeners.raw; rows=$work/listeners.tsv; errors=$work/listeners.error
-  if [[ "$platform" == linux ]] && command -v ss >/dev/null 2>&1; then
-    # CentOS 7.0-7.4 ship iproute 3.10: its ss has no -H, and the oldest
-    # builds print users:(("name",PID,FD)) rather than pid=PID.
-    ss -ltnpe "sport = :$port" > "$raw" 2> "$errors" || fail "Cannot inspect listening port $port with ss"
-    awk '$1=="State" && $2=="Recv-Q" {next} { address=$4; family="unknown"; v6only="unknown"; if (address ~ /^\[/ || /v6only:/) family=6; else if (address ~ /^[0-9]+\./) family=4; if (/v6only:1/) v6only=1; else if (/v6only:0/) v6only=0; owners=0; rest=$0; while (match(rest,/pid=[0-9]+/)) { pid=substr(rest,RSTART+4,RLENGTH-4); print address "\t" pid "\t" family "\t" v6only; rest=substr(rest,RSTART+RLENGTH); owners++ } rest=owners ? "" : $0; while (match(rest,/",[0-9]+,[0-9]+\)/)) { split(substr(rest,RSTART+2,RLENGTH-3),old,","); print address "\t" old[1] "\t" family "\t" v6only; rest=substr(rest,RSTART+RLENGTH); owners++ } if (!owners) print address "\tunknown\t" family "\t" v6only }' "$raw" > "$rows"
-  elif [[ "$platform" == freebsd ]]; then
-    sockstat -l -P tcp -p "$port" > "$raw" 2> "$errors" || fail "Cannot inspect listening port $port with sockstat"
-    awk 'NR>1 {family="unknown"; v6only="unknown"; if ($5=="tcp4") family=4; else if ($5=="tcp6") {family=6; v6only=1} else if ($5=="tcp46") {family=6; v6only=0}; print $6 "\t" $3 "\t" family "\t" v6only}' "$raw" > "$rows"
-  elif command -v lsof >/dev/null 2>&1; then
-    if ! lsof -nP -a -iTCP:"$port" -sTCP:LISTEN -Fptn > "$raw" 2> "$errors"; then
-      [[ ! -s "$errors" && ! -s "$raw" ]] || fail "Cannot inspect listening port $port with lsof"
-    fi
-    awk '/^p/ {pid=substr($0,2); family="unknown"} /^tIPv4/ {family=4} /^tIPv6/ {family=6} /^n/ {print substr($0,2) "\t" (pid ? pid : "unknown") "\t" family "\tunknown"}' "$raw" > "$rows"
-  else
-    fail 'Port inspection requires ss (iproute2) or lsof; install either before retrying'
-  fi
-  if ((existed)); then old_pid=$(service_pid || true); fi
-  while IFS=$'\t' read -r endpoint pid family v6only; do
-    [[ -n "$endpoint" ]] || continue
-    endpoint=${endpoint%:*}; endpoint=${endpoint#[}; endpoint=${endpoint%]}
-    # Go's tcp wildcard listeners use both address families when supported.
-    # Specific IPv6 and IPv4 sockets can coexist; a v6-only wildcard must not
-    # block a specific IPv4 listener. Unknown cross-family overlap is left to
-    # the real bind and startup diagnostic instead of refusing a valid setup.
-    if [[ -n "$host" && "$host" != 0.0.0.0 && "$host" != :: ]]; then
-      overlap=0
-      while IFS= read -r item; do
-        normalized=$(listener_address "$item")
-        if [[ "$normalized" == 0:0:0:0:0:ffff:* ]]; then
-          [[ "$family" != 6 || "$v6only" == 0 || "$v6only" == unknown && "$(listener_address "$endpoint")" == 0:0:0:0:0:ffff:* ]] || continue
-        elif [[ "$family" == 4 || "$family" == unknown && "$endpoint" == '*' ]]; then continue
-        fi
-        if [[ "$endpoint" == '*' || "$endpoint" == 0.0.0.0 || "$endpoint" == :: || "$normalized" == "$(listener_address "$endpoint")" ]]; then overlap=1; fi
-      done <<< "$host_addresses"
-      ((overlap)) || continue
-    fi
-    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" == "$old_pid" ]] && continue
-    owner='unknown process'
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then owner=$(ps -p "$pid" -o comm= 2>/dev/null || true); owner=${owner:-process}; fi
-    fail "Cannot listen on $address: port $port is already in use by $owner (PID $pid). Stop or reconfigure that service, or select another port. No installation files or services were changed."
-  done < "$rows"
-}
-prepare_start() {
-  agent_waiting_for_master=0
-  launch_id=$(nonce) || return 1
-  startup_log_lines=0
-  [[ ! -f "$log_file" ]] || startup_log_lines=$(wc -l < "$log_file" | tr -d ' ') || return 1
-  startup_previous_attempt=
-  if [[ "$platform" == linux ]]; then startup_previous_attempt=$(systemd_property "$service_name" ExecMainStartTimestampMonotonic 2>/dev/null || true); fi
-  mkdir -p "$data_dir/runtime" && chmod 700 "$data_dir/runtime" || return 1
-  printf '%s\n' "$launch_id" > "$ready_file.request" && chmod 600 "$ready_file.request" || return 1
-}
-startup_failure() {
-  local status attempt code value detail
-  if [[ -f "$log_file" ]]; then
-    detail=$(tail -n +$((startup_log_lines+1)) "$log_file" | sed -n '/^Service failed:/p' | tail -n 1)
-    if [[ -n "$detail" ]]; then
-      # Avoid printing arbitrary service errors, which can contain endpoint
-      # credentials. The private log retains the full diagnostic.
-      case "$detail" in
-        *'address already in use'*) printf 'Startup failed: the listen address is already in use.\n' >&2;;
-        *'permission denied'*) printf 'Startup failed: permission denied.\n' >&2;;
-        *'enrollment was revoked'*) say 'Startup failed: this Agent was removed from the cluster on the Master. Copy a new join command from Nodes > Add node, or uninstall it with --uninstall --role agent.' '启动失败：此 Agent 已在 Master 上被移除。请从“执行节点 > 添加节点”复制新的加入命令重新加入，或使用 --uninstall --role agent 卸载。' >&2;;
-        *) printf 'The service reported a startup failure.\n' >&2;;
-      esac
-      printf 'Service: %s; log: %s\n' "$service_name" "$log_file" >&2
-      return 0
-    fi
-  fi
-  if [[ "$platform" == linux ]]; then
-    status=$(systemctl show "$service_name" -p ExecMainStartTimestampMonotonic -p ExecMainCode -p ExecMainStatus 2>/dev/null) || return 1
-    attempt=$(printf '%s\n' "$status" | sed -n 's/^ExecMainStartTimestampMonotonic=//p')
-    code=$(printf '%s\n' "$status" | sed -n 's/^ExecMainCode=//p')
-    value=$(printf '%s\n' "$status" | sed -n 's/^ExecMainStatus=//p')
-    if [[ -n "$attempt" && "$attempt" != 0 && "$attempt" != "$startup_previous_attempt" && "$code" =~ ^[123]$ && "$value" =~ ^[0-9]+$ && "$value" != 0 ]]; then
-      printf 'Startup failed: %s exited with status %s (code %s). Check %s and journalctl -u %s.\n' "$service_name" "$value" "$code" "$log_file" "$service_name" >&2
-      return 0
-    fi
-  fi
-  return 1
-}
-wait_ready() {
-  local started=$SECONDS deadline=$((SECONDS+startup_timeout)) next_notice=$((SECONDS+10)) pid
-  printf "$(say 'Waiting for %s to become ready (up to %ss)...' '正在等待 %s 就绪（最多 %s 秒）…')\n" "$service_name" "$startup_timeout"
-  while ((SECONDS < deadline)); do
-    pid=$(service_pid || true)
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && "$binary" --config "$config" --check-ready --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then return 0; fi
-    if startup_failure; then return 1; fi
-    # Only an ordinary in-place upgrade may finish in the reconnect loop.
-    # The Agent must attest to this launch and PID. Logs and liveness alone
-    # cannot distinguish an unreachable Master from a rejected identity.
-    if [[ "$role" == agent && "$existed" == 1 && "$enrollment_requested" == 0 && "$pid" =~ ^[1-9][0-9]*$ && -f "$ready_file" ]] &&
-       "$binary" --config "$config" --check-waiting-for-master --expect-pid "$pid" --expect-launch-id "$launch_id" >/dev/null 2>&1; then
-      agent_waiting_for_master=1
-      return 0
-    fi
-    if ((SECONDS >= next_notice)); then
-      printf "$(say 'Still waiting for %s (%ss elapsed); log: %s' '仍在等待 %s（已等待 %s 秒）；日志: %s')\n" "$service_name" "$((SECONDS-started))" "$log_file"
-      next_notice=$((SECONDS+10))
-    fi
-    sleep 1
-  done
-  printf "$(say 'Startup timed out after %ss. Check %s and the %s service status.' '启动等待超过 %s 秒。请检查日志 %s 和 %s 服务状态。')\n" "$startup_timeout" "$log_file" "$service_name" >&2
-  return 1
-}
-commit_start() {
-  local committed_file="$ready_file.committed" temporary_file=
-  # Remote scan copies may be reclaimed only after database rollback is no
-  # longer possible. Failure keeps the backup and leaves reclamation paused.
-  if [[ "$launch_id" =~ ^[a-f0-9]{64}$ && ! -L "$committed_file" && ( ! -e "$committed_file" || -f "$committed_file" ) ]] &&
-     temporary_file=$(mktemp "$committed_file.XXXXXX") &&
-     printf '%s\n' "$launch_id" > "$temporary_file" &&
-     chmod 600 "$temporary_file" && mv -f "$temporary_file" "$committed_file"; then
-    return 0
-  fi
-  [[ -z "$temporary_file" ]] || rm -f "$temporary_file" || true
-  printf 'Warning: could not confirm the installation for scan cleanup; the service remains available.\n' >&2
-  return 1
-}
-print_initial_credentials() {
-  [[ "$role" == master && -f "$log_file" ]] || return 0
-  local password token
-  # Existing logs retain first-install credentials. Only print a password
-  # generated during the startup that this installer just verified.
-  password=$(tail -n +$((startup_log_lines+1)) "$log_file" |
-    sed -n 's/^Initial password: \([A-Za-z0-9_-][A-Za-z0-9_-]*\)$/\1/p' | tail -n 1)
-  if [[ -n "$password" ]]; then
-    printf '\n%s: admin\n%s: %s\n' "$(say 'Initial administrator' '初始管理员')" "$(say 'Initial password' '初始密码')" "$password"
-  else
-    # Fixed-version installs and downgrades can still run the earlier setup UI.
-    token=$(tail -n +$((startup_log_lines+1)) "$log_file" |
-      sed -n 's/^Open the console to complete setup\. Setup token: \([A-Za-z0-9_-][A-Za-z0-9_-]*\)$/\1/p' | tail -n 1)
-    [[ -z "$token" ]] || printf '\n%s: %s\n' "$(say 'Setup token' '初始化密钥')" "$token"
-  fi
-}
-console_url() {
-  local address host port candidate
-  address=$(awk -F '\t' '$1=="listen"{print $2}' "$work/config.tsv")
-  host=${address%:*}; port=${address##*:}; host=${host#[}; host=${host%]}
-  if [[ -z "$host" || "$host" == 0.0.0.0 || "$host" == :: ]]; then
-    # Inspect local interfaces only. Printing an address must not depend on an
-    # external IP lookup, and must retain the listener's actual custom port.
-    candidate=$(hostname -I 2>/dev/null | tr ' ' '\n' | awk '/^[0-9]+\./ && $0 !~ /^127\./ {print; exit}') || candidate=
-    if [[ -z "$candidate" ]] && command -v ifconfig >/dev/null 2>&1; then
-      candidate=$(ifconfig 2>/dev/null | awk '$1=="inet" && $2 !~ /^127\./ {print $2; exit}') || candidate=
-    fi
-    host=${candidate:-localhost}
-  fi
-  [[ "$host" != *:* ]] || host=[$host]
-  printf 'http://%s:%s\n' "$host" "$port"
-}
+# END backup preflight
 backup_cli_sidecars() {
   local suffix kind path name
   for suffix in cluster.json local-auth.json; do
@@ -2702,14 +3129,14 @@ rollback() {
     cp -p "$backup/service.json" "$config"
     if [[ -f "$backup/install.tsv" ]]; then cp -p "$backup/install.tsv" "$metadata"; else rm -f "$metadata"; fi
     if [[ -f "$backup/unit" ]]; then cp -p "$backup/unit" "$unit"; else rm -f "$unit"; fi
-    if [[ "$platform" == linux ]]; then systemctl daemon-reload; fi
+    if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then systemctl daemon-reload; fi
     if ((was_active)) && [[ -f "$backup/binary" ]]; then
       if prepare_start && start_service && wait_ready; then finish_agent_maintenance;
       else printf 'Rollback files restored, but the original service did not become ready. Check %s\n' "$log_file" >&2; fi
     fi
   else
     rm -f "$unit"
-    if [[ "$platform" == linux ]]; then systemctl daemon-reload; fi
+    if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then systemctl daemon-reload; fi
     if ((enrollment_attempted == 0)) && [[ -n "$adopt_config" && -f "$backup/database" ]]; then
       if ! "$work/$filename" --config "$work/service.json" --restore-state "$backup/database"; then
         printf 'Database rollback incomplete. Current database retained; backup: %s\n' "$backup" >&2
@@ -2735,6 +3162,12 @@ rollback() {
   exit "$result"
 }
 check_listener
+if ((background)); then
+  mkdir -p "$install_dir"
+  background_lock "$install_dir"
+  if ((existed == 0)) && [[ -f "$metadata" ]]; then fail 'Another installation just completed. Run again to check its status.'; fi
+  background_check_state "$unit" "$binary"
+fi
 # Finish the export and verify the driver before stopping an existing service.
 if queue_supported; then
   mkdir -p "$install_dir"
@@ -2760,7 +3193,7 @@ if ((existed)); then
   if [[ -f "$metadata" ]]; then cp -p "$metadata" "$backup/install.tsv"; fi
   if [[ -f "$unit" ]]; then cp -p "$unit" "$backup/unit"; fi
   if active; then was_active=1; fi
-  if [[ "$platform" == linux ]] && systemctl is-enabled --quiet "$service_name"; then was_enabled=1; fi
+  if [[ "$platform" == linux && "$background" == 0 ]] && systemctl is-enabled --quiet "$service_name"; then was_enabled=1; fi
   if [[ "$role" == agent && "$enrollment_requested" == 0 ]]; then
     say 'Protecting Agent tasks during the upgrade...' '正在保护升级期间的 Agent 任务…'
     # Older Agents may have no local grant. Maintenance suppresses takeover,
@@ -2831,7 +3264,9 @@ if ((enrollment_requested)); then
   cat "$work/enroll.log" >&2
 fi
 unset TRANSFER_JOIN_TOKEN
-if [[ "$platform" == linux ]]; then
+if ((background)); then
+  printf 'ExecStart="%s" --config "%s"\n' "$binary" "$config" > "$unit"
+elif [[ "$platform" == linux ]]; then
   service_limits=$(systemd_limits)
   cat > "$unit" <<EOF
 [Unit]
@@ -2892,7 +3327,7 @@ prepare_start
 printf "$(say 'Starting %s...' '正在启动 %s…')\n" "$service_name"
 start_service
 wait_ready
-if [[ "$platform" == linux ]]; then
+if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then
   if ((existed == 0 || had_unit == 0 || was_enabled)); then systemctl enable "$service_name" >/dev/null; fi
 fi
 trap - ERR INT TERM
@@ -5079,23 +5514,27 @@ if [[ "${1:-}" == run ]]; then
   exit 0
 fi
 lang='' role='' method='' version=latest source=auto release_url='' package_dir='' yes=0 upgrade=0 user_service=0 answer=''
-install_dir='' data_dir='' cli_path='' service_name='' master_url='' join_url='' files_dir='' image='' port=1685
+install_dir='' data_dir='' cli_path='' service_name='' master_url='' join_url='' files_dir='' image='' port=1685 port_set=0
 listen='' adopt_config='' root_dir='' with_agent='' config_dir=''
 replace_cli=0 token_stdin=0 no_deps=0 uninstall=0 install_queue=0 keep_data=0 dry_run=0 force=0
-prepared_github=0
+prepared_github=0 quick=0 no_systemd=0 background_action=''
 local_package_dir='' package_file='' package_sha='' offline=0
 native_args=()
 original_args=("$@")
+case "${1:-}" in start|stop|restart|status) background_action=$1; shift;; esac
 say() { if [[ "$lang" == zh ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi; }
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 OSS Transfer installer
 Usage: bash install.sh [options]
+       bash install.sh start|stop|restart|status [--role master|agent] [--root-dir DIR]
        bash install.sh run master|agent start|stop|restart|status|logs|uninstall [options]
 
 Offline: put the platform archive next to install.sh, or use --package FILE.
 A disconnected host can reuse a verified local copy. No other installer is needed.
+Linux without systemd: background mode, no automatic start after a reboot.
+Use bash install.sh start to resume. No package or network is needed.
 Manual: save install.sh beside the extracted binaries and use run --help.
 
   --lang en|zh                   Prompt language (default: asked, or system locale)
@@ -5106,10 +5545,11 @@ Manual: save install.sh beside the extracted binaries and use run --help.
   --version latest|VERSION       Release version (default: latest)
   --source auto|github|jdoss|jdoss-internal  Download source (default: jdoss-internal where JD Cloud's Beijing internal network is reachable, otherwise by public IP location)
   --release-url URL              Fixed release directory or latest
-  --offline                      Skip download probes and use local files or verified cache
+  --offline                      Use local files or verified cache, no downloads
+                                 Compose requires Docker and the matching local image
   --package FILE                 Use a local platform .tar.gz (any filename)
   --sha256 HEX                   Check --package against a separately obtained SHA-256
-  --package-dir DIR              Local native release directory
+  --package-dir DIR              Local release directory
   --port PORT                    Master port (default: 1685)
   --join-url URL                 Agent invitation link
   --master-url URL --token-stdin  Agent enrollment without a link
@@ -5122,7 +5562,8 @@ Manual: save install.sh beside the extracted binaries and use run --help.
   --cli-path PATH --replace-cli  CLI location and explicit backup/replacement
   --install-dir DIR --config-dir DIR --data-dir DIR --backup-dir DIR
   --service-name NAME --adopt-config FILE --listen HOST:PORT
-  --user                        macOS user service
+  --startup-timeout N           Native readiness timeout in seconds (10 to 600)
+  --user                        Linux user background process or macOS LaunchAgent
   --no-deps                     Do not install missing Docker dependencies
   --force                       Reinstall the same version, or install a version
                                 older than the one that last used the data
@@ -5148,13 +5589,19 @@ while (($#)); do
       shift 2;;
     --lang|--role|--method|--version|--source|--release-url|--package-dir|--port|--join-url|--master-url|--files-dir|--image|--install-dir|--data-dir|--cli-path|--service-name|--listen|--adopt-config|--root-dir|--config-dir)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "Missing value: $1"
+      [[ "$1" != --port ]] || port_set=1
       key=${1#--}; key=${key//-/_}; printf -v "$key" '%s' "$2"; shift 2;;
     --backup-dir|--startup-timeout)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "Missing value: $1"
+      if [[ "$1" == --startup-timeout ]]; then
+        [[ "$2" =~ ^[1-9][0-9]{1,2}$ ]] && ((10#$2 <= 600)) || fail '--startup-timeout must be 10 to 600 seconds'
+      fi
       native_args+=("$1" "$2"); shift 2;;
     --yes) yes=1; shift;;
-    --with-agent) with_agent=1; shift;;
-    --without-agent) with_agent=0; shift;;
+    --with-agent|--without-agent)
+      value=1; [[ "$1" == --with-agent ]] || value=0
+      [[ -z "$with_agent" || "$with_agent" == "$value" ]] || fail 'Choose --with-agent or --without-agent'
+      with_agent=$value; shift;;
     --upgrade) upgrade=1; shift;;
     --user) user_service=1; shift;;
     --replace-cli) replace_cli=1; shift;;
@@ -5169,6 +5616,8 @@ while (($#)); do
   esac
 done
 [[ -z "$lang" || "$lang" == en || "$lang" == zh ]] || fail '--lang must be en or zh'
+[[ -z "$method" || "$method" == native || "$method" == compose ]] || fail 'Invalid deployment method'
+[[ -z "$listen" || "$port_set" == 0 ]] || fail "$(say 'Choose --port or --listen.' '--port 和 --listen 只能指定一个。')"
 # Bootstrap scripts from the console pass its language this way; older
 # installers that predate --lang ignore it.
 if [[ -z "$lang" ]]; then case "${OSS_TRANSFER_INSTALL_LANG:-}" in en|zh) lang=$OSS_TRANSFER_INSTALL_LANG;; esac; fi
@@ -5178,13 +5627,27 @@ version_requested=$version
 [[ "$version" == latest || "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || fail 'Invalid version'
 os=$(uname -s)
 [[ "$os" == Linux || "$os" == Darwin || "$os" == FreeBSD ]] || fail 'Use Install.ps1 on Windows'
-[[ "$os" == Darwin || "$user_service" == 0 ]] || fail '--user is macOS only'
+if [[ "$os" == Linux && "$method" != compose ]]; then
+  # Avoid asking for sudo when a minimal host has no service manager. Keep
+  # the same account and root for subsequent control and maintenance calls.
+  if [[ -r /proc/1/comm && ! -d /run/systemd/system && $(cat /proc/1/comm) != systemd ]]; then no_systemd=1; fi
+  user_root=${HOME:-}/.local/share/oss-transfer
+  if [[ $(id -u) != 0 && ( "$no_systemd" == 1 || -f "$user_root/master/bin/background.service" ||
+      -f "$user_root/agent/bin/background.service" || -f "${install_dir:-$user_root}/background.service" ) ]]; then
+    if [[ -n "$root_dir$install_dir" || ( ! -d /opt/oss-transfer && ! -d /opt/oss-transfer-go ) ||
+          -d "$user_root" ]]; then user_service=1; fi
+  fi
+  if ((user_service)); then
+    [[ "${HOME:-}" == /* && "$HOME" != / ]] || fail 'Set HOME to a writable home directory'
+    root_dir=${root_dir:-$HOME/.local/share/oss-transfer}
+  fi
+elif [[ "$os" != Darwin && "$user_service" == 1 ]]; then fail '--user requires Linux background mode or a macOS LaunchAgent'; fi
 # Check before asking for sudo: Docker Desktop cannot use the Compose layout.
 [[ "$method" != compose || "$os" == Linux ]] || fail "$(say 'Docker Compose installation needs Linux. With Docker Desktop on macOS or Windows, copy the Docker command from Nodes > Add node > Docker instead; it needs no root.' 'Docker Compose 安装仅支持 Linux。在 macOS 或 Windows 的 Docker Desktop 上，请改用“执行节点 → 添加节点 → Docker”中的 Docker 指令，无需 root。')"
 if ((user_service == 0)) && [[ $(id -u) != 0 ]]; then
   # A script read from a pipe cannot be started again; ask for sudo in the pipe.
   [[ -f "${BASH_SOURCE[0]:-}" ]] || fail 'Run as root: curl ... | sudo bash (macOS user service: curl ... | bash -s -- --user)'
-  command -v sudo >/dev/null || fail 'Run as root or use --user on macOS'
+  command -v sudo >/dev/null || fail "$(say 'Run as root or use --user for a Linux or macOS user installation.' '请使用 root 运行，或在 Linux、macOS 上添加 --user 安装到当前账号。')"
   # Bash before 4.4 treats an empty "${array[@]}" as unset under set -u. sudo
   # resets the environment, so an inherited language is passed explicitly.
   exec sudo bash "${BASH_SOURCE[0]}" ${original_args[@]+"${original_args[@]}"} ${lang:+--lang "$lang"}
@@ -5192,8 +5655,14 @@ fi
 prompt() {
   # The reply must not be named "answer": callers read that global after return.
   local name=$1 label=$2 fallback=$3 prompt_reply
+  ((interactive)) || fail "$(say 'No interactive terminal. Use --yes with explicit options.' '未检测到交互终端。请指定安装选项并添加 --yes。')"
   printf '%s [%s]: ' "$label" "$fallback" >&2
-  IFS= read -r prompt_reply </dev/tty || fail 'Input ended; use --yes with explicit options'
+  if [[ "$name" == join_url ]]; then
+    IFS= read -rs prompt_reply </dev/tty || fail "$(say 'No invitation entered.' '未输入邀请链接。')"
+    printf '\n' >&2
+  else
+    IFS= read -r prompt_reply </dev/tty || fail "$(say 'Input ended. Use --yes with explicit options.' '输入已结束。非交互安装请指定选项并添加 --yes。')"
+  fi
   printf -v "$name" '%s' "${prompt_reply:-$fallback}"
 }
 interactive=0
@@ -5291,7 +5760,7 @@ uninstall_compose() {
   fi
 }
 # Both maintenance operations work with a piped copy of this script alone.
-run_embedded_native() {
+run_embedded_native() (
   local field value
   local -a args=("$@" --lang "$lang")
   for field in role root_dir install_dir service_name cli_path; do
@@ -5306,7 +5775,7 @@ run_embedded_native() {
   trap 'rm -rf -- "$maintenance_stage"' EXIT
   transfer_embedded_native_installer > "$maintenance_stage/native-install.sh"
   bash "$maintenance_stage/native-install.sh" "${args[@]}"
-}
+)
 run_install_queue() {
   [[ "${role:-master}" == master && "${method:-native}" == native && "$version" == latest && "$source" == auto && "$port" == 1685 &&
      -z "$package_dir$release_url$join_url$master_url$files_dir$image$listen$adopt_config$config_dir$data_dir$with_agent" ]] &&
@@ -5350,20 +5819,44 @@ uninstall_menu() {
   case "$answer" in 1) keep_data=1;; 2) keep_data=0;; *) fail 'Choose 1 or 2';; esac
   run_uninstall
 }
+run_background_action() {
+  [[ "$os" == Linux && "${method:-native}" == native && "$version" == latest && "$source" == auto && "$port" == 1685 &&
+     -z "$package_dir$package_file$package_sha$release_url$join_url$master_url$files_dir$image$listen$adopt_config$config_dir$data_dir$with_agent$cli_path" ]] &&
+    ((install_queue == 0 && uninstall == 0 && upgrade == 0 && force == 0 && no_deps == 0 && replace_cli == 0 && token_stdin == 0 && ${#native_args[@]} == 0)) ||
+    fail "$(say 'Use start, stop, restart or status separately for Linux background installations.' '启动、停止、重启和状态查询仅用于 Linux 后台安装，请单独执行。')"
+  run_embedded_native --background-action "$1"
+  exit 0
+}
+if [[ -n "$background_action" ]]; then run_background_action "$background_action"; fi
 if [[ -n "$package_file$package_sha" ]] && ((install_queue || uninstall)); then
   fail "$(say 'Package options are for installation and upgrade only.' '安装包参数仅用于安装和升级。')"
 fi
 if ((install_queue)); then run_install_queue; fi
 if ((uninstall)); then run_uninstall; fi
+if [[ -n "$join_url$master_url" || "$token_stdin" == 1 ]]; then
+  role=${role:-agent}
+  [[ "$role" == agent ]] || fail "$(say 'Join options are for Agents only.' '加入集群参数仅用于 Agent。')"
+  [[ -z "$join_url" || ( -z "$master_url" && "$token_stdin" == 0 ) ]] || fail "$(say 'Use --join-url or --master-url with --token-stdin.' '请使用 --join-url，或使用 --master-url 配合 --token-stdin。')"
+  [[ -n "$master_url" || "$token_stdin" == 0 ]] || fail '--token-stdin requires --master-url'
+  # Existing Agent upgrade commands can repeat --master-url as a hint.
+  [[ "$upgrade" == 0 || "$method" == compose || ( -z "$join_url${TRANSFER_JOIN_TOKEN:-}" && "$token_stdin" == 0 ) ]] || fail "$(say 'To rejoin an Agent, install it with a new invitation without --upgrade.' '重新加入集群时请使用新邀请，去掉 --upgrade。')"
+fi
+if ((upgrade)) && [[ -n "$adopt_config" || "$replace_cli" == 1 ]]; then
+  fail "$(say 'Use --adopt-config and --replace-cli during installation, without --upgrade.' '接管配置或替换 CLI 时请使用安装命令，去掉 --upgrade。')"
+fi
 # A file or directory supplied by the operator always takes precedence over
 # directory discovery. Never silently replace a rejected input with a download.
 if [[ -n "$package_sha" ]]; then
   [[ -n "$package_file" && "$package_sha" =~ ^[a-f0-9]{64}$ ]] || fail "$(say 'Use --sha256 with --package FILE and a 64-character SHA-256.' '请用 --package 指定文件，--sha256 填写 64 位 SHA-256。')"
 fi
 if [[ -n "$package_file$package_dir" ]] || ((offline)); then
-  [[ -z "$release_url" && "$source" == auto && "$method" != compose ]] || fail "$(say 'Local packages require native mode without --source or --release-url.' '使用本地安装包时，请勿指定在线下载源或 Docker Compose。')"
+  [[ -z "$release_url" && "$source" == auto ]] || fail "$(say 'Do not combine local packages with --source or --release-url.' '使用本地安装包时，请勿指定在线下载源。')"
+  if [[ "$method" == compose ]]; then
+    ((offline)) || fail "$(say 'Use --offline to match a local Docker image to a release.' '使用本地发布文件核对 Docker 镜像时请添加 --offline。')"
+    no_deps=1
+  fi
   [[ -z "$package_file" || -z "$package_dir" ]] || fail "$(say 'Choose --package or --package-dir.' '--package 和 --package-dir 只能指定一个。')"
-  if [[ -n "$package_file$package_dir" ]]; then method=native; fi
+  if [[ -n "$package_file$package_dir" && -z "$method" ]]; then method=native; fi
 fi
 if [[ -z "$release_url$package_file$package_dir" && "$source" == auto ]] && local_package_dir=$(transfer_local_package_dir "${BASH_SOURCE[0]:-}" "$platform" "$arch"); then
   printf '%s: %s\n' "$(say 'Using local release files (offline)' '使用本地安装包目录（离线）')" "$local_package_dir"
@@ -5430,25 +5923,41 @@ recorded_version() {
 }
 # Rerunning the same one-line command offers to upgrade what is already installed.
 if ((interactive && upgrade == 0)) && [[ -z "$role$method$package_dir$release_url$adopt_config" ]]; then
-  installed=''
+  installed='' background_found=0
   for candidate in master agent; do
-    [[ -z $(existing_install_dir "$candidate") ]] || installed+=" $candidate"
+    found=$(existing_install_dir "$candidate")
+    [[ -n "$found" ]] || continue
+    installed+=" $candidate"
+    if [[ "$os" == Linux && -f "$found/background.service" ]]; then background_found=1; fi
   done
   if [[ -n "$installed" ]]; then
     roles=${installed# }
     roles=${roles/master/Master}
     roles=${roles/agent/Agent}
     say "Installed: ${roles/ /, }" "已安装：${roles/ /、}" >&2
+    if ((background_found)); then
+      run_embedded_native --background-action status
+      prompt answer "$(say '1 Start / 2 Stop / 3 Restart / 4 More' '1 启动 / 2 停止 / 3 重启 / 4 更多')" 1
+      case "$answer" in
+        1) run_background_action start;;
+        2) run_background_action stop;;
+        3) run_background_action restart;;
+        4) method=native;;
+        *) fail "$(say 'Invalid selection.' '选项无效。')";;
+      esac
+    fi
     choices=$(say '1 Upgrade / 2 Install another role / 3 Uninstall' '1 升级 / 2 安装其他角色 / 3 卸载')
+    offer_queue=0
     if [[ "$installed" == *master* && "$platform" != freebsd && ( "$arch" == amd64 || "$arch" == arm64 ) ]]; then
       choices+=$(say ' / 4 Install queue component' ' / 4 补装队列组件')
+      offer_queue=1
     fi
     prompt answer "$choices" 1
     case "$answer" in
       1) upgrade=1;;
       2) :;;
       3) uninstall_menu;;
-      4) run_install_queue;;
+      4) ((offer_queue)) || fail 'Invalid selection'; run_install_queue;;
       *) fail "$(say 'Invalid selection.' '选项无效。')";;
     esac
     if [[ "$upgrade" == 1 && "$installed" == *master* && "$installed" != *agent* && -z "$with_agent" ]]; then
@@ -5456,6 +5965,18 @@ if ((interactive && upgrade == 0)) && [[ -z "$role$method$package_dir$release_ur
       case "$answer" in y|Y) with_agent=1; role=master;; n|N) with_agent=0;; *) fail 'Choose y or n';; esac
     fi
   fi
+fi
+# A first install needs only a role and a confirmation. Keep all custom
+# deployment, listener and single-role choices available in the same menu.
+if ((interactive && upgrade == 0)) && [[ -z "$role$method$with_agent$adopt_config$join_url$master_url$release_url$listen" ]]; then
+  prompt answer "$(say '1 Master + local Agent / 2 Join a Master / 3 Customize / 4 Uninstall' '1 Master + 本机 Agent / 2 加入已有集群 / 3 自定义安装 / 4 卸载')" 1
+  case "$answer" in
+    1) role=master; method=native; with_agent=1; quick=1;;
+    2) role=agent; method=native;;
+    3) :;;
+    4) uninstall_menu;;
+    *) fail "$(say 'Invalid selection.' '选项无效。')";;
+  esac
 fi
 # Generated Agent commands and local package installs already chose native mode.
 if [[ -z "$method" && ( -n "$release_url" || -n "$package_dir" || -n "$local_package_dir" || "$upgrade" == 1 || "$offline" == 1 ) ]]; then method=native; fi
@@ -5470,17 +5991,28 @@ if ((yes == 0)); then
     case "$role" in 1) role=master;; 2) role=agent;; esac
   fi
   if [[ -z "$method" ]]; then
-    if [[ "$os" != Linux ]]; then method=native; else
+    if [[ "$os" != Linux || "$user_service" == 1 ]]; then method=native; else
       prompt method "$(say 'Deployment: 1 Native (recommended) / 2 Docker Compose' '部署方式：1 原生服务（推荐） / 2 Docker Compose')" 1
       case "$method" in 1) method=native;; 2) method=compose;; esac
     fi
   fi
 fi
-if ((upgrade == 0)); then role=${role:-master}; fi
 method=${method:-native}
+if [[ "$upgrade" == 0 || "$method" == compose ]]; then role=${role:-master}; fi
 if [[ "$with_agent" == 1 && -z "$role" && "$upgrade" == 1 ]]; then role=master; fi
 [[ -z "$role" || "$role" == master || "$role" == agent ]] || fail 'Invalid role'
 [[ "$method" == native || "$method" == compose ]] || fail 'Invalid deployment method'
+if [[ "$role" == agent && ( "$port_set" == 1 || -n "$listen" ) ]]; then
+  fail "$(say '--port and --listen are for a Master only.' '--port 和 --listen 仅用于 Master。')"
+fi
+if [[ "$method" == native && -n "$image$files_dir" ]]; then
+  fail "$(say '--image and --files-dir require --method compose.' '--image 和 --files-dir 仅用于 Docker Compose。')"
+fi
+if [[ "$method" == compose ]]; then
+  [[ -z "$root_dir$config_dir" ]] || fail "$(say 'For Compose, use --install-dir and --data-dir.' 'Compose 请用 --install-dir 和 --data-dir 指定目录。')"
+  [[ ${#native_args[@]} == 0 && -z "$listen$adopt_config$cli_path" && "$replace_cli" == 0 ]] ||
+    fail "$(say 'Native configuration/package options cannot be used with Compose' 'Docker Compose 不支持原生安装配置。')"
+fi
 if [[ "$with_agent" == 1 && ( "$role" != master || "$method" != native ) ]]; then
   fail '--with-agent requires a native Master installation'
 fi
@@ -5492,7 +6024,7 @@ if [[ "$role" == master && "$method" == native && "$upgrade" == 0 && -z "$with_a
   fi
 fi
 with_agent=${with_agent:-0}
-if ((yes == 0)) && [[ "$role" == master && -z "$listen" && "$upgrade" == 0 && -z "$adopt_config" ]]; then
+if ((yes == 0 && quick == 0)) && [[ "$role" == master && -z "$listen" && "$upgrade" == 0 && -z "$adopt_config" ]]; then
   prompt port "$(say 'Master port' '主节点端口')" "$port"
 fi
 if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then fail 'Invalid port'; fi
@@ -5529,7 +6061,8 @@ valid_master_origin() {
 enrollment_input() {
   local join_master join_token
   if [[ "$role" == agent && "$upgrade" == 0 && -z "$adopt_config" && -z "$master_url" && -z "$join_url" && "$yes" == 0 ]] && [[ -z $(retained_role_config agent) ]]; then
-    prompt join_url "$(say 'Agent invitation link from the console' '控制台生成的执行节点邀请链接')" ''
+    prompt join_url "$(say 'Agent invitation link from the console (hidden)' '粘贴 Agent 邀请链接（输入不显示）')" ''
+    [[ -n "$join_url" ]] || fail "$(say 'No invitation entered.' '未输入邀请链接。')"
   fi
   if [[ -n "$join_url" ]]; then
     [[ "$role" == agent && "$join_url" =~ ^(.+)/api/agents/bootstrap/([A-Za-z0-9_-]+)$ ]] || fail 'Use the Agent invitation link from the console'
@@ -5630,9 +6163,15 @@ verify_local_agent_cluster() {
   # A retained Agent must belong to this Master. This also accepts an existing
   # identity using a private IP instead of the local Master's loopback origin.
   # The origin is often http://[::1]:PORT; curl 7.29 would glob its brackets.
-  printf 'header = "Authorization: Bearer %s"\n' "$token" |
-    curl --config - --fail --silent --show-error --globoff --connect-timeout 5 --max-time 15 "$origin/api/auth/current" -o /dev/null ||
-    fail 'Existing Agent belongs to another cluster or its identity is unavailable; its data has been kept'
+  if command -v curl >/dev/null; then
+    printf 'header = "Authorization: Bearer %s"\n' "$token" |
+      curl --config - --fail --silent --show-error --globoff --connect-timeout 5 --max-time 15 "$origin/api/auth/current" -o /dev/null && return 0
+  else
+    # The bundled CLI calls the same read-only endpoint. Never put the
+    # retained Agent credential in arguments or use a saved admin session.
+    OSS_TRANSFER_AUTH_TOKEN=$token "$master_cli" --host "$origin" --json whoami >/dev/null 2>&1 && return 0
+  fi
+  fail 'Existing Agent belongs to another cluster or its identity is unavailable; its data has been kept'
 }
 install_local_agent() {
   local master_install master_metadata master_cli master_config master_data master_service origin
@@ -5686,7 +6225,9 @@ install_local_agent() {
   elif [[ -n "$package_dir" ]]; then agent_args+=(--package-dir "$package_dir")
   else agent_args+=(--release-url "$release_url"); fi
   if [[ ! -f "$agent_config" ]]; then
-    name=$(hostname | cut -c 1-80)
+    name=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
+    name=${name:0:80}
+    name=${name:-local-agent}
     invitation=$("$master_cli" --host "$origin" --json agent invite --label "$name" --master-url "$origin") || fail 'Master installed; local Agent invitation failed'
     token=$(printf '%s\n' "$invitation" | sed -nE 's/.*"inviteToken"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)".*/\1/p')
     [[ "$token" =~ ^[A-Za-z0-9_-]{20,128}$ ]] || fail 'Master installed; local Agent invitation was invalid'
@@ -5697,7 +6238,7 @@ install_local_agent() {
   fi
   ((agent_downgrade == 0)) || agent_args+=(--force)
   if [[ -f "$agent_config" ]]; then say 'Checking local Agent…' '正在检查本机 Agent…'; else say 'Installing local Agent…' '正在安装本机 Agent…'; fi
-  if ! bash "$stage/native-install.sh" "${agent_args[@]}"; then
+  if ! bash "$native_runner" "${agent_args[@]}"; then
     unset TRANSFER_JOIN_TOKEN
     fail "$(say 'Master is ready. Local Agent installation failed; rerun this installer to finish it.' 'Master 已就绪，但本机 Agent 安装失败。请重新运行安装脚本完成安装。')"
   fi
@@ -5744,6 +6285,9 @@ print_native_plan() {
   say 'Installation plan:' '安装计划：'
   printf '  %s: %s\n' "$(say Role 角色)" "$role_text" "$(say Version 版本)" "$version_text" \
     "$(say Programs 程序目录)" "$plan_install" "$(say Data 数据目录)" "$plan_data" "$(say Service 服务)" "$plan_service"
+  if [[ "$os" == Linux && ( "$no_systemd" == 1 || "$user_service" == 1 || -f "$plan_install/background.service" ) ]]; then
+    say '  Background mode. Start manually after a reboot.' '  后台运行，系统重启后需手动启动。'
+  fi
   if [[ "$role" == master && ! -f "$metadata_file" && -z "$config" && -z "$adopt_config" ]]; then
     printf '  %s: %s\n' "$(say Listen 监听地址)" "${listen:-0.0.0.0:$port}"
   fi
@@ -5911,6 +6455,9 @@ offline_package() {
 }
 
 if [[ -n "$local_package_dir" ]]; then package_dir=$local_package_dir; fi
+if [[ "$method" == compose && "$offline" == 1 && -z "$package_dir$package_file" ]]; then
+  fail "$(say 'Place manifest.tsv or the platform archive beside install.sh and load the matching Docker image with docker load -i FILE.' '请将 manifest.tsv 或平台压缩包放在 install.sh 旁，用 docker load -i 文件名 导入同版镜像。')"
+fi
 if [[ -z "$release_url$package_dir$package_file" ]]; then
   if ((offline)); then
     offline_package
@@ -6041,6 +6588,13 @@ if [[ "$method" == native ]]; then
     native_runner=$stage/embedded-native-install.sh
     transfer_embedded_native_installer > "$native_runner"
   fi
+  # Older bundles lack the Linux background manager. Keep all advertised
+  # package digests, but use the current embedded transaction for both roles.
+  if [[ "$os" == Linux && ( "$no_systemd" == 1 || "$user_service" == 1 ) ]] &&
+     grep -Fq 'systemd is required' "$native_runner"; then
+    native_runner=$stage/embedded-native-install.sh
+    transfer_embedded_native_installer > "$native_runner"
+  fi
   [[ -z "$root_dir" ]] || native_args+=(--root-dir "$root_dir")
   [[ -z "$config_dir" ]] || native_args+=(--config-dir "$config_dir")
   # Refuse to put an older release over data a newer one last used, unless
@@ -6138,7 +6692,7 @@ fi
 [[ "$os" == Linux && "$user_service" == 0 ]] || fail 'The Compose installer requires Linux and root'
 # --force only skips the native same-version check; Compose never skips.
 ((force == 0)) || say 'Note: --force applies to native installations only; it is ignored for Docker Compose.' '提示：--force 仅适用于原生安装，Docker Compose 安装会忽略它。'
-[[ ( -z "$package_dir" || "$prepared_github" == 1 || -n "$local_package_dir" ) && ${#native_args[@]} == 0 && -z "$listen" && -z "$adopt_config" && -z "$cli_path" && "$replace_cli" == 0 ]] || fail 'Native configuration/package options cannot be used with Compose'
+[[ -z "$package_dir" || "$prepared_github" == 1 || -n "$local_package_dir" || "$offline" == 1 ]] || fail 'Native configuration/package options cannot be used with Compose'
 service_name=${service_name:-oss-transfer-$role}
 [[ "$service_name" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || fail 'Invalid Compose project name'
 install_dir=${install_dir:-/opt/oss-transfer-compose/$role}
@@ -6152,6 +6706,33 @@ compose_upgrade_image() {
   [[ "${name##*/}" != *:* ]] || name=${name%:*}
   printf '%s\n' "${image:-${name:-moonwx/osstransfer}:$version}"
 }
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid Docker image revision in release manifest'
+[[ -z "$image" || "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail 'Invalid Docker image'
+compose_image_matches() {
+  local revision
+  revision=$(docker image inspect "$1" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null) &&
+    [[ "$revision" == "$commit" ]]
+}
+require_offline_image() {
+  compose_image_matches "$1" ||
+    fail "$(say "Local image $1 is missing or differs from v$version. Load the matching image with docker load -i FILE." "本机缺少与 v$version 匹配的镜像 $1。请用 docker load -i 文件名 导入同版镜像。")"
+}
+# Never recommend an online pull on a disconnected host, including when
+# rerunning the installer against a project created in online mode.
+offline_compose_existing() {
+  local file=$1 project=$2 cmd
+  [[ -f "$file" && ! -L "$file" && -n "$current_image" ]] ||
+    fail "$(say "Cannot identify a Compose installation in $file." "未找到可识别的 Compose 安装，请检查 ${file}。")"
+  [[ "$upgrade_image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail 'Invalid Docker image'
+  docker info >/dev/null 2>&1 || fail "$(say 'Start Docker first.' '请先启动 Docker。')"
+  require_offline_image "$upgrade_image"
+  printf -v cmd 'docker compose -p %q -f %q up -d --pull never' "$project" "$file"
+  if [[ "$current_image" == "$upgrade_image" ]]; then
+    say "Already configured for $upgrade_image. To recreate the container, run $cmd" "已配置镜像 ${upgrade_image}。如需重建容器，执行 $cmd"
+    exit 0
+  fi
+  fail "$(say "Back up your data, set the image in $file to $upgrade_image and run $cmd" "请先备份数据，将 $file 中的 image 改为 ${upgrade_image}，然后执行 $cmd")"
+}
 if ((upgrade)); then
   # Compose upgrades by recreating the container from the new image. The
   # project name must be the installation's own: without -p, Compose would use
@@ -6164,6 +6745,7 @@ if ((upgrade)); then
   fi
   current_image=$(compose_image "$existing_file")
   upgrade_image=$(compose_upgrade_image "$current_image")
+  ((offline == 0)) || offline_compose_existing "$existing_file" "$existing_project"
   if [[ -n "$current_image" && "$current_image" == "$upgrade_image" ]]; then
     say "$existing_file already uses $upgrade_image; nothing was changed. To recreate its container, run: docker compose -p $existing_project -f $existing_file up -d" "${existing_file} 已使用 ${upgrade_image}，未做任何更改。如需重建容器，请运行：docker compose -p $existing_project -f $existing_file up -d"
     exit 0
@@ -6188,6 +6770,7 @@ if [[ -f "$install_dir/docker-compose.yml" ]] && command -v docker >/dev/null 2>
   [[ -n $(docker ps -aq --filter "label=com.docker.compose.project=$service_name" 2>/dev/null || true) ]]; then
   current_image=$(compose_image "$install_dir/docker-compose.yml")
   upgrade_image=$(compose_upgrade_image "$current_image")
+  ((offline == 0)) || offline_compose_existing "$install_dir/docker-compose.yml" "$service_name"
   if [[ -n "$current_image" && "$current_image" == "$upgrade_image" ]]; then
     fail "$(say "An installation of $upgrade_image already exists in $install_dir. To recreate its container, run: $compose_command up -d" "${install_dir} 中已有安装，使用 ${upgrade_image}。如需重建容器，请运行：$compose_command up -d")"
   fi
@@ -6234,7 +6817,6 @@ if [[ "$role" == agent && "$reuse_agent" == 0 ]]; then
 fi
 [[ -z "$files_dir" || -d "$files_dir" ]] || fail 'Create the local-files directory and grant container UID 65532 access first'
 image=${image:-moonwx/osstransfer:$version}
-[[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]+$ ]] || fail 'Invalid Docker image'
 if ! { command -v docker >/dev/null && docker compose version >/dev/null 2>&1; }; then
   ((no_deps == 0)) || fail 'Install Docker Engine and the Compose plugin first'
   [[ -r /etc/os-release ]] || fail 'Install Docker Engine and the Compose plugin first'
@@ -6267,10 +6849,12 @@ if ((yes == 0)); then
 fi
 # Reuse the exact release already present locally; otherwise fetch it before
 # creating any application files or containers.
-if [[ $(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true) != "$commit" ]]; then
+if ((offline)); then
+  require_offline_image "$image"
+elif ! compose_image_matches "$image"; then
   docker pull "$image"
+  compose_image_matches "$image" || fail 'Image commit differs from the selected release'
 fi
-[[ $(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}') == "$commit" ]] || fail 'Image commit differs from the selected release'
 [[ -e "$install_dir" ]] || created_install_dir=1
 [[ -e "$data_dir" ]] || created_data_dir=1
 compose_rollback=1
@@ -6284,6 +6868,10 @@ cat > "$compose_file" <<EOF
 services:
   $role:
     image: '$image'
+EOF
+# Compose can pull a local :latest tag by default, even after image inspect.
+((offline == 0)) || printf '    pull_policy: never\n' >> "$compose_file"
+cat >> "$compose_file" <<EOF
     command: ['oss-transfer-$role', '--data-dir', '/data']
     restart: unless-stopped
     read_only: true
@@ -6338,10 +6926,22 @@ fi
 compose_rollback=0
 container=$("${compose[@]}" ps -q "$role")
 [[ -n "$container" ]] || fail 'Container was not created'
+# A preloaded, offline Docker host may not have curl. Probe only the
+# published loopback port and require an actual successful HTTP response.
+compose_master_ready() (
+  if command -v curl >/dev/null; then
+    curl --noproxy '*' -fsS --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null
+    exit $?
+  fi
+  exec 8<>"/dev/tcp/127.0.0.1/$port" || exit 1
+  printf 'GET /healthz HTTP/1.0\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\n\r\n' "$port" >&8 || exit 1
+  IFS=' ' read -r -t 3 protocol status _ <&8 || exit 1
+  [[ "$protocol" == HTTP/* && "$status" == 2[0-9][0-9] ]]
+)
 if [[ "$role" == master ]]; then
   deadline=$((SECONDS+120)); ready=0
   while ((SECONDS < deadline)); do
-    if [[ $(docker inspect "$container" --format '{{.State.Status}}') == running ]] && curl -fsS --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null; then ready=1; break; fi
+    if [[ $(docker inspect "$container" --format '{{.State.Status}}') == running ]] && compose_master_ready 2>/dev/null; then ready=1; break; fi
     sleep 1
   done
   ((ready)) || fail "Master did not become ready; inspect logs in $install_dir"

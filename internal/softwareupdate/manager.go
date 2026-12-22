@@ -103,7 +103,8 @@ func New(options Options) *Manager {
 func evaluate(options Options, executable string) Info {
 	info := Info{Role: options.Role, Version: options.Version, Commit: options.Commit, Platform: platform(), PrereleaseUpdates: true}
 	installed, err := inspectInstallation(options, executable)
-	if err != nil {
+	var unsupported *capabilityError
+	if err != nil && !errors.As(err, &unsupported) {
 		// The manual supervisor identifies itself, even inside a development
 		// container: neither the installer nor a new image updates it.
 		if os.Getenv(LauncherVariable) == RunScriptLauncher {
@@ -120,7 +121,6 @@ func evaluate(options Options, executable string) Info {
 	}
 	if err != nil {
 		info.Reason, info.Detail = "UNMANAGED", err.Error()
-		var unsupported *capabilityError
 		if errors.As(err, &unsupported) {
 			info.Reason = unsupported.code
 		}
@@ -329,6 +329,11 @@ func inspectInstallation(options Options, executable string) (installation, erro
 	}
 	if err = regular(installed.CLIPath); err != nil {
 		return installed, err
+	}
+	// A background installation stays under install.sh even if systemd
+	// becomes available later. The update helper must reject it as well.
+	if installed.Unit == filepath.Join(filepath.Dir(executable), "background.service") {
+		return installed, &capabilityError{"UNMANAGED", "Online updates require a systemd-managed service"}
 	}
 	return installed, nil
 }

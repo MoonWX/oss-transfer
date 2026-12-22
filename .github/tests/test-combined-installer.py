@@ -391,13 +391,64 @@ class CombinedInstallerTests(unittest.TestCase):
             functions += wrapper[start:end+1] + ('}\n' if wrapper[end:end+3] == '\n}\n' else '\n')
         functions += source[source.index('transfer_version_older() {'):source.index('\n}\n', source.index('transfer_version_older() {'))+3]
         values = dict(lang='en', role=role, with_agent=with_agent, install_dir='', data_dir='', service_name='', config_dir='',
-                      root_dir=str(self.cluster), os='Linux', user_service='0', listen='', port='1685', adopt_config='',
+                      root_dir=str(self.cluster), os='Linux', user_service='0', no_systemd='0', listen='', port='1685', adopt_config='',
                       version='4.2.0-rc.1')
         values.update(variables)
         script = 'set -euo pipefail\n' + functions + ''.join(f'{key}={self.shell_quote(value)}\n' for key, value in values.items()) + 'print_native_plan\n'
         result = subprocess.run(['bash', '-c', script], text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
+
+    def test_local_agent_on_minimal_system_without_hostname(self):
+        self.shell_script('hostname', 'exit 127')
+        result = self.run_installer('--role', 'master', '--with-agent')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        invitation, = [e['args'] for e in self.events() if e['event'] == 'invite']
+        self.assertEqual(invitation[invitation.index('--label')+1], 'local-agent')
+
+    def test_conflicting_options_stop_before_native_install(self):
+        for arguments, expected in [
+            (('--with-agent', '--without-agent'), '--with-agent'),
+            (('--port', '1685', '--listen', 'localhost:9876'), '--port'),
+            (('--role', 'agent', '--listen', 'localhost:9876'), '--listen'),
+            (('--role', 'agent', '--port', '1685'), '--port'),
+            (('--role', 'master', '--join-url', 'http://example/api/agents/bootstrap/secret'), 'Agents only'),
+            (('--role', 'agent', '--token-stdin'), '--master-url'),
+            (('--role', 'agent', '--join-url', 'secret', '--master-url', 'https://host'), '--join-url'),
+            (('--role', 'agent', '--join-url', 'secret', '--upgrade'), '--upgrade'),
+            (('--upgrade', '--adopt-config', '/not-used'), '--adopt-config'),
+            (('--upgrade', '--replace-cli'), '--replace-cli'),
+            (('--image', 'org/test'), '--method compose'),
+            (('--files-dir', '/tmp/unused'), '--method compose'),
+            (('--startup-timeout', '0'), '10 to 600'),
+            (('--startup-timeout', '601'), '10 to 600'),
+            (('--startup-timeout', '08'), '10 to 600'),
+        ]:
+            with self.subTest(arguments=arguments):
+                result = self.run_installer(*arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn('secret', result.stderr)
+                self.assertFalse(self.events_file.exists())
+
+    def test_missing_argument_values_never_trigger_download(self):
+        for option in ('package', 'package-file', 'sha256', 'lang', 'role', 'method', 'version', 'source',
+                       'release-url', 'package-dir', 'port', 'join-url', 'master-url', 'files-dir', 'image',
+                       'install-dir', 'data-dir', 'cli-path', 'service-name', 'listen', 'adopt-config', 'root-dir',
+                       'config-dir', 'backup-dir', 'startup-timeout'):
+            with self.subTest(option=option):
+                result = self.run_installer('--' + option, '--yes')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing value: --' + option, result.stderr)
+                self.assertFalse(self.events_file.exists())
+
+    def test_background_controls_never_consume_install_options(self):
+        for action in ('start', 'stop', 'restart', 'status'):
+            result = subprocess.run(['bash', str(INSTALLER), action, '--lang', 'en', '--upgrade', '--yes'],
+                                    env=self.environment, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('separately', result.stderr)
+            self.assertFalse(self.events_file.exists())
 
     def test_plan_lists_roles_prerelease_directories_and_service(self):
         plan = self.plan()
@@ -408,6 +459,13 @@ class CombinedInstallerTests(unittest.TestCase):
         self.assertIn('角色: 执行节点\n  版本: 4.2.0\n', plan)
         self.assertNotIn('预发布', plan)
         self.assertNotIn('监听地址', plan)
+
+    def test_background_install_explains_restart_before_confirmation(self):
+        for options in (dict(no_systemd='1'), dict(user_service='1')):
+            with self.subTest(options=options):
+                plan = self.plan(lang='zh', **options)
+                self.assertEqual(plan.count('系统重启后需手动启动'), 1)
+        self.assertNotIn('Background mode', self.plan())
 
     def test_plan_shows_the_kept_installation_it_replaces(self):
         config = self.keep_agent_data('4.1.41')

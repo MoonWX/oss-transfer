@@ -2,6 +2,7 @@
 """Exercise native installer port ownership and startup failure handling."""
 import os
 import importlib.util
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -141,7 +142,7 @@ class StartupTests(unittest.TestCase):
         self.bin.mkdir()
         source = INSTALLER.read_text()
         self.functions = self.root / "functions.sh"
-        self.functions.write_text(installer_say(source) + source[source.index("listener_address() {"):source.index("rollback() {")])
+        self.functions.write_text(installer_say(source) + source[source.index("listener_address() {"):source.index("# END service lifecycle")])
         self.environment = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                                 QA_ROOT=str(self.root), QA_OWN_PID="0", QA_LISTEN="0.0.0.0:1685",
                                 QA_PLATFORM="linux", QA_EXISTED="0", QA_SS="", QA_SOCKET_STATUS="0",
@@ -307,6 +308,31 @@ trap 'echo rollback; exit 7' ERR
                 self.assertEqual(result.returncode, 7, result.stderr)
                 self.assertEqual(result.stdout.strip(), 'rollback')
 
+    def test_background_stop_returns_its_own_status_during_rollback(self):
+        source = INSTALLER.read_text()
+        stop = source[source.index("stop_service() {"):source.index("start_service() {")]
+        # bash 5 can return the failing command's status for a bare return
+        # in an ERR trap. Exercise exactly the call used by rollback().
+        body = """
+set -euo pipefail
+unit=example background=1 stop_code=$1
+background_stop() { return "$stop_code"; }
+rollback() {
+    trap - ERR
+    set +e
+    if ! stop_service; then echo blocked; else echo restored; fi
+    exit 7
+}
+trap rollback ERR
+false
+"""
+        for code, expected in [(0, "restored"), (1, "blocked")]:
+            with self.subTest(code=code):
+                result = subprocess.run(["bash", "-c", stop + body, "test", str(code)],
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
     def test_systemd_execution_failure_is_reported_without_waiting_for_restarts(self):
         result = self.run_shell('wait_ready', QA_MANAGER_STATUS='ExecMainStartTimestampMonotonic=101\nExecMainCode=1\nExecMainStatus=203')
         self.assertNotEqual(result.returncode, 0)
@@ -383,6 +409,160 @@ trap 'echo rollback; exit 7' ERR
                                QA_LOG=current + 'Initial password: modern_password\n')
         self.assertEqual(modern.returncode, 0, modern.stderr)
         self.assertEqual(modern.stdout, '\nInitial administrator: admin\nInitial password: modern_password\n')
+
+
+class LinuxBackgroundTests(unittest.TestCase):
+    """Exercise the Linux probes against private files, without touching host processes."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='installer background ')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.proc = self.root / 'proc'
+        for path in ('self/cmdline', 'self/stat', '1/comm'):
+            dest = self.proc / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_text('init\n')
+        self.exe = self.root / 'oss-transfer-master'
+        self.config = self.root / 'service.json'
+        self.definition = self.root / 'background.service'
+        self.state = self.root / 'background.service.pid'
+        self.record = self.root / 'install.tsv'
+        source = INSTALLER.read_text()
+        helpers = installer_say(source)
+        for start, end in [('metadata_field()', '# Configuration values'),
+                           ('systemd_property()', '# The running systemd'),
+                           ('linux_unit()', 'background_supervise()'),
+                           ('proc_listeners()', 'check_listener()')]:
+            helpers += source[source.index(start+' {'):source.index(end, source.index(start+' {'))]
+        self.helpers = re.sub(r'/(?:proc/|run/systemd/|(?:usr/)?lib/systemd/)', lambda m: '.'+m[0], helpers)
+
+    def shell(self, command):
+        init = """
+set -euo pipefail
+work=$1 install_dir=$1 config_dir=$1 lang=en role=master service_name=private-qa
+unit=$1/background.service background=0 user_service=0 systemd_unit_dir=$1/system
+fail() { echo "$*" >&2; exit 1; }
+systemctl() { return 1; }
+"""
+        return subprocess.run(['bash', '-c', init+self.helpers+command, 'test', str(self.root)],
+                              cwd=self.root, capture_output=True, text=True, timeout=20)
+
+    def install_record(self):
+        self.record.write_text(f"role\tmaster\nunit\t{self.definition}\nconfig\t{self.config}\n")
+        self.definition.write_text(f'ExecStart="{self.exe}" --config "{self.config}"\n')
+        self.exe.write_text('installed executable')
+
+    def test_new_install_falls_back_only_without_a_systemd_owner(self):
+        probe = 'linux_unit; echo "$background"'
+        current = self.shell(probe)
+        self.assertEqual(current.stdout.strip(), '1', current.stderr)
+        self.assertEqual(self.shell('systemctl() { echo LoadState=not-found; }; '+probe).stdout.strip(), '0')
+        (self.proc/'1/comm').write_text('systemd\n')
+        self.assertIn('Cannot reach systemd', self.shell(probe).stderr)
+        (self.proc/'1/comm').write_text('init\n')
+        self.record.write_text(f'unit\t{self.root}/system/private-qa.service\n')
+        self.assertIn('Cannot reach systemd', self.shell(probe).stderr)
+        self.assertIn('without --user', self.shell('user_service=1; '+probe).stderr)
+
+    def test_saved_background_install_is_not_migrated_if_systemd_returns(self):
+        self.install_record()
+        result = self.shell('systemctl() { exit 6; }; linux_unit; echo "$background"')
+        self.assertEqual(result.stdout.strip(), '1', result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_proc_is_required_for_background_mode(self):
+        (self.proc / 'self/cmdline').unlink()
+        result = self.shell('linux_unit')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('/proc', result.stderr)
+
+    def test_dead_installer_lock_can_be_reclaimed_and_released_on_error(self):
+        lock = self.root / 'background.service.lock'
+        lock.symlink_to('./proc/99999999/stat')
+        result = self.shell("""
+mkdir -p "proc/$$"; touch "proc/$$/stat"
+kill() { return 1; }
+sleep() { :; }
+# Bind the Linux -T semantics without relying on the host's ln.
+ln() { [[ "$1" == -sT && ! -L "$3" ]] && command ln -s "$2" "$3"; }
+trap background_unlock EXIT
+background_lock "$install_dir"
+[[ $(readlink "$unit.lock") == "./proc/$$/stat" ]]
+exit 7
+""")
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertFalse(lock.is_symlink())
+
+    def test_unavailable_or_foreign_lock_blocks_changes(self):
+        lock = self.root / 'background.service.lock'
+        for foreign in [False, True]:
+            with self.subTest(foreign=foreign):
+                if foreign:
+                    lock.write_text("owner")
+                result = self.shell("""
+mkdir -p "proc/$$"; touch "proc/$$/stat"
+attempts=0
+ln() { attempts=$((attempts+1)); if ((attempts > 2)); then exit 9; fi; return 1; }
+sleep() { :; }
+trap background_unlock EXIT
+background_lock "$install_dir"
+""")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Cannot safely lock', result.stderr)
+                if foreign:
+                    self.assertEqual(lock.read_text(), 'owner')
+
+    def test_unlock_does_not_remove_another_installers_lock(self):
+        lock = self.root / 'background.service.lock'
+        lock.symlink_to('./proc/99999999/stat')
+        result = self.shell('background_locks=("$unit.lock"); background_unlock')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(lock.is_symlink())
+
+    def test_unrelated_pid_and_untrusted_state(self):
+        self.install_record()
+        self.state.write_text('35\t36\t'+'a'*64+'\n')
+        unrelated = self.proc / '36'
+        unrelated.mkdir()
+        (unrelated / 'cmdline').write_bytes(b'other\0')
+        self.assertNotEqual(self.shell('background_active "$unit"').returncode, 0)
+        self.assertEqual(self.shell('linux_unit').returncode, 0)
+        self.state.unlink()
+        self.state.symlink_to(self.exe)
+        self.assertNotEqual(self.shell('linux_unit').returncode, 0)
+        self.assertEqual(self.exe.read_text(), 'installed executable')
+
+    def test_live_binary_without_matching_state_blocks_maintenance(self):
+        self.install_record()
+        pid = self.proc/'36'
+        pid.mkdir()
+        (pid/'exe').symlink_to(self.exe)
+        (pid/'cmdline').write_bytes(f'{self.exe}\0--config\0{self.config}\0'.encode())
+        for data in (None, '', '35\t36\t'+'a'*64+'\n'):
+            with self.subTest(data=data):
+                if data is not None:
+                    self.state.write_text(data)
+                (pid/'environ').write_bytes(b'OSS_TRANSFER_BACKGROUND=wrong\0')
+                self.assertIn('Cannot verify', self.shell('linux_unit').stderr)
+        (pid/'environ').write_bytes(b'OTHER=one\0OSS_TRANSFER_BACKGROUND='+b'a'*64+b'\0')
+        result = self.shell('linux_unit; background_pid "$unit"')
+        self.assertEqual(result.stdout.strip(), '36', result.stderr)
+
+    def test_proc_port_checks_match_address_family_and_socket_owner(self):
+        network = self.proc/'net'
+        network.mkdir()
+        fd = self.proc/'35/fd'
+        fd.mkdir(parents=True)
+        (fd/'6').symlink_to('socket:[500]')
+        (network/'tcp').write_text('0: 0100007F:0695 0 0A 0 0 0 0 0 500\n1: 00000000:0695 0 01 0 0 0 0 0 600\n')
+        (network/'tcp6').write_text('0: 00000000000000000000000001000000:0695 0 0A 0 0 0 0 0 600\n')
+        result = self.shell('proc_listeners 1685 35')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            '127.0.0.1:0695\t35\t4\tunknown',
+            '[0000:0000:0000:0000:0000:0000:0000:0001]:0695\tunknown\t6\tunknown',
+        ])
 
 
 class SystemdCompatibilityTests(unittest.TestCase):
@@ -1065,7 +1245,7 @@ metadata_field() { awk -F '\\t' -v key="$2" '$1==key {print $2}' "$1"; }
 class BackupSpaceTests(unittest.TestCase):
     def test_directory_and_write_probe_failures_happen_before_service_stop(self):
         source = INSTALLER.read_text()
-        functions = source[source.index('check_backup_space() {'):source.index('\nactive() {')]
+        functions = source[source.index('check_backup_space() {'):source.index('\n# END backup preflight')]
         with tempfile.TemporaryDirectory(prefix='installer-backup-write-') as directory:
             root = Path(directory)
             blocked = root/'not-a-directory'
@@ -1092,7 +1272,7 @@ database=$TEST_ROOT/missing.db; binary=$TEST_ROOT/missing-binary; cli_path=$TEST
         source = INSTALLER.read_text()
         self.assertLess(source.index('\n  check_backup_space\n'),
                         source.index('\n  stop_service\n'))
-        functions = source[source.index('check_backup_space() {'):source.index('\nactive() {')]
+        functions = source[source.index('check_backup_space() {'):source.index('\n# END backup preflight')]
         with tempfile.TemporaryDirectory(prefix='installer-backup-space-') as directory:
             root = Path(directory)
             (root/'bin').mkdir()

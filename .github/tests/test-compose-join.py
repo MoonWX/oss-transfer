@@ -68,14 +68,19 @@ class ComposeJoin(unittest.TestCase):
         self.service = self.root / "service"
         self.data = self.root / "data"
 
-    def join(self, enroll="ok", up="ok", args=(), invitation=True, **env):
+    def join(self, enroll="ok", up="ok", args=(), invitation=True, offline=False, **env):
+        source = ["--source", "github"]
+        if offline:
+            source = ["--offline", "--package-dir", str(self.root)]
+            (self.root / "manifest.tsv").write_text(
+                f"format\toss-transfer-go-v1\nversion\t{DOWNLOAD.TAG[1:]}\ncommit\t{DOWNLOAD.COMMIT}\n")
         environment = dict(self.base.env, TMPDIR=str(self.root), DOCKER_LOG=str(self.log), DOCKER_STATE=str(self.state),
                            EXPECTED_COMMIT=DOWNLOAD.COMMIT, ENROLL=enroll, UP=up, AGENT_DATA=str(self.data), **env)
         enrollment = ["--master-url", "http://10.0.0.1:1685", "--token-stdin"] if invitation else []
         environment.pop("TRANSFER_JOIN_TOKEN", None)
         environment.pop("OSS_TRANSFER_JOIN_TOKEN", None)
         return subprocess.run(
-            ["bash", str(ROOT / "install.sh"), "--role", "agent", "--method", "compose", "--source", "github",
+            ["bash", str(ROOT / "install.sh"), "--role", "agent", "--method", "compose", *source,
              "--version", DOWNLOAD.TAG, "--yes", "--no-deps", *enrollment,
              "--install-dir", str(self.service), "--data-dir", str(self.data), *args],
             input="join-token\n" if invitation else "", env=environment, text=True, capture_output=True,
@@ -83,6 +88,57 @@ class ComposeJoin(unittest.TestCase):
 
     def calls(self):
         return self.log.read_text() if self.log.exists() else ""
+
+    def test_offline_image_must_match_before_creating_files(self):
+        docker = self.bin / "docker"
+        docker.write_text(DOCKER.replace('"$EXPECTED_COMMIT"', '"wrong"'))
+        result = self.join(offline=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('docker load', result.stderr)
+        self.assertNotIn('pull ', self.calls())
+        self.assertFalse(self.service.exists())
+        self.assertFalse(self.data.exists())
+
+    def test_offline_image_is_never_pulled_even_for_latest(self):
+        result = self.join(offline=True, args=('--image', 'example/local:latest'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("    pull_policy: never", (self.service / "docker-compose.yml").read_text())
+        self.assertNotIn('pull ', self.calls())
+        self.assertNotIn('Download source', result.stdout)
+
+    def test_offline_compose_upgrade_keeps_project_without_suggesting_a_pull(self):
+        self.service.mkdir()
+        config = self.service / "docker-compose.yml"
+        original = "# oss-transfer-project: edge-agent\nservices:\n  agent:\n    image: 'registry/app:older'\n"
+        config.write_text(original)
+        result = self.join(offline=True, args=('--upgrade',))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("registry/app:4.1.5", result.stderr)
+        self.assertIn("docker compose -p edge-agent", result.stderr)
+        self.assertIn("up -d --pull never", result.stderr)
+        self.assertNotIn(" pull", result.stderr)
+        self.assertEqual(config.read_text(), original)
+        self.assertNotIn("pull ", self.calls())
+        self.assertNotIn("up -d", self.calls())
+
+    def test_offline_existing_tag_still_requires_the_expected_image(self):
+        result = self.join(offline=True, args=('--image', 'registry/test:latest'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = (self.service / "docker-compose.yml").read_text()
+        for upgrade in ((), ('--upgrade',)):
+            with self.subTest(upgrade=upgrade):
+                args = (*upgrade, '--image', 'registry/test:latest')
+                result = self.join(offline=True, args=args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("up -d --pull never", result.stdout)
+                docker = self.bin / 'docker'
+                docker.write_text(DOCKER.replace('"$EXPECTED_COMMIT"', '"wrong"'))
+                result = self.join(offline=True, args=args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("docker load", result.stderr)
+                self.assertNotIn(" pull", result.stderr)
+                self.assertEqual((self.service / "docker-compose.yml").read_text(), original)
+                docker.write_text(DOCKER)
 
     def test_failed_enrollment_cleans_up_and_the_same_command_succeeds_again(self):
         result = self.join(enroll="denied")

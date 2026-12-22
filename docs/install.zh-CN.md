@@ -8,11 +8,11 @@
 
 ## 开始之前
 
-Linux 需要 systemd 219 及以上，加上 Bash、curl、tar 和 SHA-256 工具。以 root 身份或通过 `sudo` 运行安装脚本。macOS、Windows、FreeBSD 的安装方式见[其他系统](#其他系统)。
+Linux 需要 Bash 4.2 及以上版本、tar、gzip 和 SHA-256 工具。在线下载需要 curl 7.29 及以上版本。默认优先使用 systemd，未运行 systemd 时自动选择后台模式。macOS、Windows、FreeBSD 的安装方式见[其他系统](#其他系统)。
 
 Master 默认监听 TCP `1685`。浏览器、CLI、每个执行节点（Agent）都要能访问这个端口。执行节点不需要开放任何入站端口。完整的端口清单见[规划](planning.zh-CN.md)。
 
-安装脚本安装的原生服务在 Linux 和 FreeBSD 上以 root 运行（systemd 单元和 rc.d 脚本没有指定其他用户），macOS 系统服务以 root 运行，Windows 服务以 LocalSystem 运行。macOS 使用 `--user` 时改为当前登录用户。在线更新也需要这些权限。用控制台 Docker 指令启动的执行节点在容器内以 UID 65532 运行。
+Linux 的 systemd 服务、FreeBSD 的 rc.d 服务和 macOS 系统服务以 root 运行。Linux 和 macOS 支持用 `--user` 安装到当前账号。Windows 服务以 LocalSystem 运行，使用控制台 Docker 指令启动的执行节点在容器内以 UID 65532 运行。
 
 ## 在 Linux 上安装
 
@@ -24,7 +24,7 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 
 在中国大陆，可以将地址替换为镜像 `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh`。
 
-安装脚本依次询问语言、角色（Master 还是 Agent）、部署方式（原生还是 Docker Compose）。安装原生 Master 时，还会询问是否在本机同时安装一个执行节点。如果安装了，它会自动加入该 Master，无需单独配置。
+首次运行选择 **Master + 本机 Agent**，核对安装计划并确认。本机 Agent 会自动加入集群。另一台机器选择 **加入已有集群**，粘贴邀请链接。单独安装 Master、指定端口或使用 Docker Compose 时，选择 **自定义安装**。
 
 通过管道运行时，参数写在 `bash -s --` 后面。例如无人值守地安装 Master 和本机执行节点：
 
@@ -82,6 +82,23 @@ Tasks: /usr/local/bin/oss-transfer-cli task list
 
 ## 其他系统
 
+### 没有 systemd 的 Linux 主机
+
+保留 `install.sh`，无需解压平台包。脚本会启动后台进程，并在程序异常退出后尝试重启。主动停止的服务和已从集群移除的 Agent 不会自动重启。已有的 systemd 服务如果暂时无法连接服务管理器，请先恢复 systemd。脚本会保留原有安装。
+
+主机重启后，使用安装时的账号运行 `bash install.sh start`。无需联网或重新提供安装包。也可以直接运行 `bash install.sh`，查看状态后选择启动、停止、重启或更多操作。升级、补装队列组件和卸载位于 **更多**。
+
+```bash
+bash install.sh status
+bash install.sh restart --role agent
+bash install.sh stop
+bash install.sh start
+```
+
+省略 `--role` 时，先停止 Agent，再停止 Master，启动时顺序相反。使用自定义目录时沿用原来的 `--root-dir` 或 `--install-dir`。以 root 安装时用 root 执行，普通用户安装时沿用原账号和 `--user`。默认用户目录为 `$HOME/.local/share/oss-transfer`，CLI 位于 `$HOME/.local/bin/oss-transfer-cli`。
+
+后台模式需要可读的 `/proc`。主机重启、容器退出或会话管理器清理进程后，需要重新启动服务。容器内请将数据目录放在持久卷上，并保持容器主进程运行。后台模式使用 `bash install.sh --upgrade` 升级。
+
 ### 较旧的 systemd
 
 安装脚本和在线更新支持 systemd 219、Bash 4.2、curl 7.29 及以上，安装命令与其他 Linux 相同。较旧的 systemd 在在线更新时有两处不同：
@@ -121,7 +138,7 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 bash install.sh --role master
 ```
 
-在所有系统上，都使用安装脚本打印的 `admin` 密码登录。原生 Master 安装脚本会询问是否同时安装本机执行节点。
+使用安装脚本打印的 `admin` 密码登录。
 
 ## 下载源
 
@@ -185,7 +202,7 @@ OSS_TRANSFER_IMAGE=moonwx/osstransfer:<版本号>
 
 ## 路径和端口
 
-新的原生安装将文件集中在同一个根目录下。Linux 默认使用 `/opt/oss-transfer`，macOS 默认使用 `/Library/Application Support/OSS Transfer`（`--user` 时位于用户的 Library 下），FreeBSD 默认使用 `/usr/local/lib/oss-transfer`，Windows 默认使用 `%ProgramData%\OSS Transfer`。需要安装到其他磁盘时，用 `--root-dir` 或 `-RootDir`。操作系统的服务注册仍在该目录之外；Unix 系统还保留全局 CLI 入口。
+新安装的主程序、配置和数据位于同一个根目录下。Linux 系统安装默认使用 `/opt/oss-transfer`，用户安装使用 `$HOME/.local/share/oss-transfer`。macOS 默认使用 `/Library/Application Support/OSS Transfer`（`--user` 时位于用户的 Library 下），FreeBSD 默认使用 `/usr/local/lib/oss-transfer`，Windows 默认使用 `%ProgramData%\OSS Transfer`。使用 `--root-dir` 或 `-RootDir` 可指定其他磁盘。系统服务注册文件及 Unix 的 CLI 入口位于该目录之外。
 
 Linux 默认位置：
 

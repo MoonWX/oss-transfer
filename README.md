@@ -40,11 +40,11 @@ Agents connect to the Master through long polls and heartbeats, so the Master do
 
 Before a production migration, read [Planning](docs/planning.md) to understand where to deploy Agents, which ports to open, and which permissions the keys need. For HTTPS and credential security, see [Security](docs/security.md).
 
-Most Linux servers are well served by native services: a single command installs everything, and online upgrades are supported afterwards. The steps below follow this approach. For macOS, Windows, FreeBSD and custom installation directories, see [Installation options](docs/install.md). For hosts without internet access, see [Offline installation](docs/offline-install.md).
+On Linux, one command installs the Master and a local Agent. Hosts with systemd also support online upgrades from the console. For macOS, Windows, FreeBSD and custom directories, see [Installation options](docs/install.md). For disconnected hosts, see [Offline installation](docs/offline-install.md).
 
 When Docker is available on the host, Docker Compose can be used instead. Docker Desktop on macOS and Windows works as well. Follow [Docker Compose](docs/docker-compose.md) for steps 1 through 3, then continue from step 4 below.
 
-On hosts that have neither systemd nor Docker (for example containerized development machines), the programs from the release archive can be run directly; see [Run manually](#run-manually-without-systemd-or-docker), then continue from step 2 below.
+Without systemd, `install.sh` starts the services in the background. After a host reboot, run `bash install.sh start` as the installation user. An extracted archive can also be [run manually](#run-manually-without-systemd-or-docker).
 
 ### 1. Install the Master
 
@@ -58,13 +58,13 @@ From mainland China, use the mirror:
 curl -fsSL https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh | sudo bash
 ```
 
-The installer asks whether to install a Master or an Agent, whether to use native services or Docker Compose, and whether to install an Agent on the same host. Choose Master and native services here. Programs, configuration and data go under `/opt/oss-transfer/` by default. To pass options through the pipe, add `-s --`, for example to install a specific version without prompts:
+Select **Master + local Agent** and confirm. The Agent joins the cluster automatically. Choose **Customize** to install the Master alone, change the port or select Docker Compose. To pass options through a pipe, add `-s --` after `bash`. This command installs a specific version without prompts.
 
 ```sh
 curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --version <version> --yes
 ```
 
-In most cases the defaults are suitable; press Enter through all prompts.
+The default port is `1685`. The default directory for root is `/opt/oss-transfer/`.
 
 After a successful installation, the last few lines of output look like this:
 
@@ -76,7 +76,7 @@ Initial administrator: admin
 Initial password: <random password>
 ```
 
-Without the local Agent, the first line is `=== master <version> · Installed successfully ===`. If the installation fails, the installer prints the reason and the log path. Run `sudo systemctl status oss-transfer-master` to check the service status, fix the cause and run the same command again. The installer can repair an incomplete installation.
+For a standalone Master, the first line is `=== master <version> · Installed successfully ===`. If installation fails, check the indicated log, resolve the problem and rerun the command. Check a system service with `sudo systemctl status oss-transfer-master` or a background process with `bash install.sh status`.
 
 ### 2. Sign in
 
@@ -278,7 +278,7 @@ An object can change after a scan has passed it. Before cutover, stop source wri
 | Windows | amd64, arm64 |
 | FreeBSD | amd64, arm64 |
 
-Native Linux services require systemd 219 or later, Bash 4.2 or later, and curl 7.29 or later.
+Linux requires Bash 4.2 or later. System services require systemd 219 or later. Online downloads require curl 7.29 or later.
 
 Stable releases are available on [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases), Docker Hub and JD Cloud OSS. Use `install.sh` on Linux, macOS and FreeBSD, or `Install.ps1` on Windows. For disconnected hosts, follow the [offline installation guide](docs/offline-install.md).
 

@@ -39,11 +39,11 @@ Master 提供控制台、API 和调度服务。执行节点（Agent）部署在�
 
 正式迁移前，建议先读一遍[规划迁移](docs/planning.zh-CN.md)，了解执行节点部署在哪里、需要开放哪些端口、密钥需要哪些权限。HTTPS 和凭证安全见[安全说明](docs/security.zh-CN.md)。
 
-大多数 Linux 服务器适合使用原生服务，一行命令即可安装完成，后续也支持在线升级。下面的步骤按这种方式编写。macOS、Windows、FreeBSD 和自定义安装目录见[安装选项](docs/install.zh-CN.md)，无法联网的主机见[离线安装](docs/offline-install.zh-CN.md)。
+Linux 上用一条命令安装 Master 和本机执行节点。有 systemd 的主机还支持控制台在线升级。macOS、Windows、FreeBSD 和自定义目录见[安装选项](docs/install.zh-CN.md)，无法联网的主机见[离线安装](docs/offline-install.zh-CN.md)。
 
 主机上有 Docker 时，也可以用 Docker Compose 部署，macOS 和 Windows 的 Docker Desktop 同样适用。第 1 到 3 步按 [Docker Compose](docs/docker-compose.zh-CN.md) 操作，然后从第 4 步继续。
 
-既没有 systemd 也不便安装 Docker（例如容器化的开发机），可以直接运行发布包中的程序，见[手动运行](#手动运行不依赖-systemd-和-docker)，之后从第 2 步继续。
+没有 systemd 时，`install.sh` 自动在后台运行服务。主机重启后，用安装时的账号执行 `bash install.sh start`。已有解压目录也可以[手动运行](#手动运行不依赖-systemd-和-docker)。
 
 ### 1. 安装 Master
 
@@ -57,13 +57,13 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 curl -fsSL https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh | sudo bash
 ```
 
-安装脚本会询问安装 Master 还是执行节点、使用原生服务还是 Docker Compose，以及是否在本机同时安装一个执行节点。这里选择 Master 和原生服务。程序、配置和数据默认放在 `/opt/oss-transfer/`。如果需要通过管道传参，加 `-s --`，例如不提问、安装指定版本：
+首次运行选择 **Master + 本机 Agent**，确认安装即可。本机执行节点会自动加入集群。单独安装 Master、修改端口或选择 Docker Compose 时，选择 **自定义安装**。使用管道传参时，在 `bash` 后加 `-s --`。下面的命令安装指定版本，跳过交互询问。
 
 ```sh
 curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/install.sh | sudo bash -s -- --role master --with-agent --version <版本号> --yes
 ```
 
-在大多数情况下，使用安装脚本时，可以一路回车，全部使用默认值。
+首次安装的默认端口为 `1685`，root 的默认目录为 `/opt/oss-transfer/`。
 
 安装完成后，输出的最后几行大致如下：
 
@@ -75,7 +75,7 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 初始密码: <随机密码>
 ```
 
-未安装本机执行节点时，第一行是 `=== master <版本号> · 安装成功 ===`。如果安装失败，安装器会输出原因和日志路径。可以用 `sudo systemctl status oss-transfer-master` 查看服务状态，问题解决后重新运行同一条命令即可。安装器能修复未完成的安装。
+单独安装 Master 时，首行为 `=== master <版本号> · 安装成功 ===`。安装失败时，按提示检查日志，解决问题后重新执行安装命令。系统服务可用 `sudo systemctl status oss-transfer-master` 查看，后台进程可用 `bash install.sh status` 查看。
 
 ### 2. 登录
 
@@ -277,7 +277,7 @@ Docker 部署时，在 Master 容器中运行：`docker compose exec master oss-
 | Windows | amd64、arm64 |
 | FreeBSD | amd64、arm64 |
 
-Linux 原生服务需要 systemd 219、Bash 4.2、curl 7.29 及以上版本。
+Linux 需要 Bash 4.2 及以上版本。使用系统服务时需要 systemd 219 及以上版本，在线下载需要 curl 7.29 及以上版本。
 
 正式版发布到 [GitHub Releases](https://github.com/MoonWX/oss-transfer/releases)、Docker Hub 和京东云 OSS。Linux、macOS 和 FreeBSD 使用 `install.sh`，Windows 使用 `Install.ps1`。离线环境请按[离线安装](docs/offline-install.zh-CN.md)准备对应的平台包。
 

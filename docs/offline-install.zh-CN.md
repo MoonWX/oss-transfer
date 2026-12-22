@@ -41,10 +41,10 @@ Apple Silicon 对应 `arm64`。Linux 还有 `armv7`、`riscv64` 和 `loong64` �
 
 ## 2. 拷贝并安装 Master
 
-将整个文件夹拷贝到离线主机，压缩包无需解压。Linux 在该文件夹中打开终端，执行：
+将文件夹拷贝到离线主机，在该目录打开终端。保留平台压缩包的原文件名，无需解压。在 Linux 上运行下面的命令。
 
 ```bash
-sudo bash install.sh --role master
+bash install.sh
 ```
 
 脚本先检查自身所在目录，再检查当前目录。可用 `--package-dir 目录` 指定发布文件夹，也可以直接指定一个压缩包，路径包含空格时请加引号。
@@ -57,11 +57,13 @@ sudo bash install.sh --role master --package "/mnt/usb/oss-transfer-linux-amd64.
 
 脚本会显示复用的版本。离线时无法确认它是否为最新版本。指定 `--version` 时只接受匹配的安装包。升级到其他版本时，请携带该版本的压缩包。自定义安装目录请沿用原来的 `--root-dir` 或 `--install-dir`。
 
-安装过程中脚本会询问是否同时安装本机执行节点。如果选择安装，该节点会自动加入集群，无需额外配置。安装结束时输出 `=== master <版本号> · 安装成功 ===`，以及访问地址和初始密码。
+选择 **Master + 本机 Agent**，确认安装。本机执行节点会自动加入集群，完成后脚本显示访问地址和初始密码。只安装 Master 时选择 **自定义安装**。
+
+Linux 没有 systemd 时，脚本自动在后台运行。普通用户首次安装到自己的主目录，无需 sudo。主机重启后，使用安装时的账号运行 `bash install.sh start` 即可。安装包可以移走，请保留脚本。使用 `bash install.sh status` 查看状态。详见[后台模式](install.zh-CN.md#没有-systemd-的-linux-主机)。
 
 打开 `http://<master-ip>:1685`，用 `admin` 和初始密码登录，设置一个至少 8 个字符的新密码。其他检查项见[检查安装结果](install.zh-CN.md#检查安装结果)。
 
-macOS 和 FreeBSD 使用同样的命令。macOS 上如果要安装为当前用户服务，移除 `sudo` 并加上 `--user`，升级时也需要保留该参数。FreeBSD 没有 `sudo` 时，切换到 root 执行。Windows 在拷贝后的文件夹中打开管理员 PowerShell：
+下文的 `sudo` 示例适用于系统安装。Linux 用户安装请去掉 `sudo` 并保留 `--user`。macOS 用户服务也采用 `--user`。FreeBSD 请使用 root。Windows 在拷贝后的文件夹中打开管理员 PowerShell。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role master
@@ -95,8 +97,8 @@ sudo bash install.sh --role agent --upgrade --yes
 
 ## 注意事项
 
-- Unix 主机提前安装 Bash、curl、tar 和 SHA-256 工具。Linux 需要 systemd 219、Bash 4.2、curl 7.29 及以上版本。FreeBSD 在断网前执行 `pkg install -y bash curl`。没有 `sudo` 时，以 root 运行安装命令。
+- Linux 离线原生安装需要 Bash 4.2 及以上版本、tar、gzip、SHA-256 工具和常用 Unix 命令。后台模式需要可读的 `/proc`。无须为本地安装额外安装 systemd 或 curl。FreeBSD 在断网前执行 `pkg install -y bash curl`。
 - 所有包必须来自同一版本。Master 离线时，缺少的执行节点平台包需要补充到原安装文件夹，再按上面的 Master 升级命令导入，这会重启 Master。
 - 邀请有有效期，只能使用一次。过期后重新生成即可。
 - 升级成功后，临时备份会自动删除；失败时脚本尝试恢复并保留备份。如果计划降级，应提前另做备份，见[备份与恢复](operations.zh-CN.md#备份与恢复)。
-- 本页安装的是原生服务。离线 Docker 部署还需要提前准备容器镜像 `moonwx/osstransfer`。在联网机器上用 `docker save` 导出，在离线主机上用 `docker load` 导入，详见 [Docker Compose](docker-compose.zh-CN.md)。
+- 使用 Docker Compose 时，预先安装 Docker 和 Compose，将同版 `manifest.tsv` 或平台压缩包放在脚本旁，用 `docker load -i 镜像文件` 导入同版镜像。运行 `sudo bash install.sh --method compose --offline`，脚本不会下载组件或拉取镜像。镜像缺失或提交号不匹配时停止安装。详见 [Docker Compose](docker-compose.zh-CN.md)。

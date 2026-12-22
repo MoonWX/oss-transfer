@@ -41,10 +41,10 @@ To install directly on a Windows host, prepare `Install.ps1` and the correspondi
 
 ## 2. Copy and install the Master
 
-Copy the whole folder to the offline host. The archives do not need to be extracted. On Linux, open a terminal in that folder and run:
+Copy the folder to the offline host. Keep the original archive name and leave the file compressed. On Linux, open a terminal in that folder and run the following command.
 
 ```bash
-sudo bash install.sh --role master
+bash install.sh
 ```
 
 The script checks its own directory first, then the current directory. Use `--package-dir DIR` for a release folder or select one archive directly. Quote paths containing spaces.
@@ -57,11 +57,13 @@ If you brought only `install.sh` and the default download sources are unreachabl
 
 The script shows which version it reused. It cannot check for a newer release while offline. If you specify `--version`, the archive must match it. To upgrade to another release, bring its archive. For custom installations, reuse the original `--root-dir` or `--install-dir` option.
 
-During installation the script asks whether to install an Agent on the same host. If you choose to install one, it joins the cluster automatically with no further configuration. The installer finishes with `=== master <version> · Installed successfully ===`, the web console address and the initial password.
+Choose **Master + local Agent** and confirm. The local Agent joins automatically. The installer prints the console address and the initial password. Choose **Customize** for a standalone Master.
+
+On Linux without systemd, the installer starts the services in the background. A first installation as a regular user goes under the home directory without sudo. After rebooting, run `bash install.sh start` as the installation user. Keep the script. You can move the archive elsewhere. Use `bash install.sh status` to check the services. See [background mode](install.md#linux-without-systemd).
 
 Open `http://<master-ip>:1685`, sign in as `admin` with the initial password, and set a new password of at least 8 characters. For other items to verify, see [check the installation](install.md#check-the-installation).
 
-macOS and FreeBSD use the same command. On macOS, to install as a user service, omit `sudo` and add `--user`; keep that flag when upgrading. On FreeBSD without `sudo`, run as root. On Windows, open Administrator PowerShell in the copied folder:
+The `sudo` examples below apply to system installations. On Linux, omit `sudo` and keep `--user` for user installations. Use `--user` for a macOS user service as well. On FreeBSD, run as root. On Windows, open Administrator PowerShell in the copied folder.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role master
@@ -95,8 +97,8 @@ To reinstall after removing the software, keep the original configuration and th
 
 ## Notes
 
-- Install Bash, curl, tar and a SHA-256 tool on Unix hosts ahead of time. Linux requires systemd 219, Bash 4.2 and curl 7.29 or later. On FreeBSD, run `pkg install -y bash curl` before disconnecting. Run the installation commands as root if `sudo` is unavailable.
+- Offline native installation on Linux needs Bash 4.2 or later, tar, gzip, a SHA-256 tool and standard Unix utilities. Background mode needs readable `/proc`. Local installation works without systemd or curl. On FreeBSD, run `pkg install -y bash curl` before disconnecting.
 - All packages must come from the same release. When an offline Master is missing a package for an Agent platform, add that archive to the original installation folder and run the Master upgrade command above to import it. This restarts the Master.
 - Invitations expire and can only be used once. Generate a new one when needed.
 - A successful upgrade deletes its temporary backup automatically. A failed upgrade attempts to restore the previous version and retains the backup. If you plan to downgrade, make a separate backup beforehand; see [backup and restore](operations.md#backup-and-restore).
-- This page covers native service installation. Offline Docker deployment also requires the `moonwx/osstransfer` container image to be prepared in advance. Export it with `docker save` on a connected machine and import it with `docker load` on the offline host; see [Docker Compose](docker-compose.md) for details.
+- For Docker Compose, install Docker and Compose beforehand. Place the matching `manifest.tsv` or platform archive beside the script. Import the matching image with `docker load -i FILE`. Run `sudo bash install.sh --method compose --offline`. This skips dependency downloads and image pulls. A missing image or mismatched commit stops installation. See [Docker Compose](docker-compose.md).

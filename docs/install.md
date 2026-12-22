@@ -8,11 +8,11 @@ If you need to set up a cluster for a large-scale migration, read [planning](pla
 
 ## Before you start
 
-Linux requires systemd 219 or later, plus Bash, curl, tar and a SHA-256 tool. Run the installer as root or through `sudo`. For macOS, Windows and FreeBSD, see [other systems](#other-systems).
+Linux requires Bash 4.2 or later, tar, gzip and a SHA-256 tool. Online downloads require curl 7.29 or later. The installer uses systemd when available and starts background processes on hosts without it. For macOS, Windows and FreeBSD, see [other systems](#other-systems).
 
 The Master listens on TCP `1685` by default. Browsers, the CLI and every Agent (execution node) must be able to reach this port. Agents do not need any inbound port open. See [planning](planning.md) for the full port list.
 
-Native services installed by the installer run as root on Linux and FreeBSD (the systemd unit and rc.d script do not specify another user), as root for a macOS system service, and as LocalSystem on Windows. A macOS `--user` installation runs as the current signed-in user. Online updates also require these privileges. Agents started with the console's Docker command run as UID 65532 inside the container.
+Linux systemd services, FreeBSD rc.d services and macOS system services run as root. On Linux and macOS, `--user` installs for the current account. Windows services run as LocalSystem. Agents started with the Docker command from the console run as UID 65532 in the container.
 
 ## Install on Linux
 
@@ -24,7 +24,7 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 
 From mainland China, replace the URL with the mirror `https://moonwx.s3.cn-north-1.jdcloud-oss.com/oss-transfer/latest/install.sh`.
 
-The installer asks for the language, the role (Master or Agent) and the deployment method (native or Docker Compose). When installing a native Master, it also asks whether to install an Agent on the same host. If one is installed, it joins the Master automatically and requires no separate configuration.
+On first use, select **Master + local Agent**, review the plan and confirm. The local Agent joins automatically. On another host, choose **Join a Master** and paste the invitation link. Choose **Customize** to install only the Master, select a port or use Docker Compose.
 
 To pass options through a pipe, place them after `bash -s --`. For example, to install a Master and a local Agent unattended:
 
@@ -82,6 +82,23 @@ From the CLI, `oss-transfer-cli agent invite` prints the same commands; see [CLI
 
 ## Other systems
 
+### Linux without systemd
+
+Keep `install.sh`. Leave the platform archive compressed. The installer starts background processes and retries after a crash. An intentional stop or removal of an Agent from the cluster prevents automatic restart. If an existing systemd installation loses its connection to the service manager, restore systemd first. The installer keeps the existing installation.
+
+After a host reboot, run `bash install.sh start` as the installation user. This works without network access or the package. Running `bash install.sh` again shows the status and offers start, stop and restart actions. Choose **More** to upgrade, add the queue component or uninstall.
+
+```bash
+bash install.sh status
+bash install.sh restart --role agent
+bash install.sh stop
+bash install.sh start
+```
+
+Without `--role`, the Agent stops before the Master and starts after it. Repeat the original `--root-dir` or `--install-dir` for custom locations. Manage a root installation as root. For a user installation, keep the same account and `--user`. The default user directory is `$HOME/.local/share/oss-transfer` and the CLI is at `$HOME/.local/bin/oss-transfer-cli`.
+
+Background mode needs readable `/proc`. Start the services again after a host reboot, a container exit or session cleanup that terminates processes. In a container, use a persistent volume for data and keep the main process running. Upgrade background installations with `bash install.sh --upgrade`.
+
 ### Older systemd
 
 The installer and online updates support systemd 219, Bash 4.2 and curl 7.29 or later; the installation command is the same as on other Linux systems. Older systemd versions differ in two ways during online updates:
@@ -121,7 +138,7 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 bash install.sh --role master
 ```
 
-On every system, sign in with the `admin` password printed by the installer. The native Master installer asks whether to install a local Agent as well.
+Sign in with the `admin` password printed by the installer.
 
 ## Download sources
 
@@ -185,7 +202,7 @@ Prereleases are experimental. See [trying a prerelease](operations.md#try-a-prer
 
 ## Paths and ports
 
-New native installations keep their files under a single root directory. Linux defaults to `/opt/oss-transfer`, macOS to `/Library/Application Support/OSS Transfer` (under the user's Library with `--user`), FreeBSD to `/usr/local/lib/oss-transfer`, and Windows to `%ProgramData%\OSS Transfer`. Use `--root-dir` or `-RootDir` to install to a different disk. OS service registration remains outside this directory; Unix systems also keep a global CLI entry point.
+New native installations keep their programs, configuration and data under one root. Linux uses `/opt/oss-transfer` for system installations and `$HOME/.local/share/oss-transfer` for user installations. macOS defaults to `/Library/Application Support/OSS Transfer` (under the user Library with `--user`), FreeBSD to `/usr/local/lib/oss-transfer`, and Windows to `%ProgramData%\OSS Transfer`. Use `--root-dir` or `-RootDir` to install to a different disk. System registration files and the Unix CLI entry point remain outside that directory.
 
 Default Linux locations:
 

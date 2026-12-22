@@ -23,6 +23,7 @@ import {
 } from "@mui/material";
 import { api, ApiError, download, useApi, useNotify } from "../lib/api";
 import { t, useI18n } from "../lib/i18n";
+import { getByteUnits } from "../lib/byteUnits";
 import { useNodeLabels } from "../lib/workerStatus";
 import type { NodeDisplay } from "../lib/nodeRegistry";
 import { formatBytes, formatNumber } from "./Common";
@@ -161,11 +162,6 @@ export function ExportUnfinished({
 function newTarget(key: number, type: Target["type"], node = ""): Target {
   return { key, type, node, path: "", alias: "", bucket: "", limit: "" };
 }
-function parseLimit(text: string) {
-  if (!text.trim()) return;
-  const bytes = Math.floor(Number(text) * 1024 ** 3);
-  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
-}
 function describe(n: number, size: number) {
   return t("{n} 个文件", { n: formatNumber(n) }) + " · " + formatBytes(size);
 }
@@ -182,6 +178,14 @@ export default function RecoveryDialog({
   useI18n();
   const notify = useNotify();
   const label = useNodeLabels();
+  // Keep the input and its conversion together if another tab changes units
+  // while an operator is editing or reviewing a recovery plan.
+  const [limitUnits] = useState(getByteUnits);
+  function parseLimit(text: string) {
+    if (!text.trim()) return;
+    const bytes = Math.floor(Number(text) * limitUnits.base ** 3);
+    return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : 0;
+  }
   const next = useRef(0);
   const [groups, setGroups] = useState(() =>
     tasks.map((r) => [
@@ -591,7 +595,7 @@ export default function RecoveryDialog({
                         )}
                       </Box>
                       <TextField
-                        label={t("上限 GiB")}
+                        label={t("上限 {unit}", { unit: limitUnits.labels[3] })}
                         placeholder={t("不限")}
                         value={item.limit}
                         error={parseLimit(item.limit) === 0}

@@ -134,7 +134,7 @@ test("multi-task recovery routes disjoint lists, warns and replays only the same
     other = group(8);
   await expect(local.getByText(/photos-02/)).toBeVisible();
   await local.getByLabel("目标目录").fill("/data02/photos");
-  await local.getByLabel("上限 GiB").fill("500");
+  await local.getByLabel("上限 GB").fill("500");
   await local.getByRole("button", { name: "添加目标" }).click();
   await local.getByLabel("目标目录").nth(1).fill("/data03/photos");
   await other.getByRole("combobox", { name: "目标存储连接" }).click();
@@ -154,7 +154,7 @@ test("multi-task recovery routes disjoint lists, warns and replays only the same
       type: "LOCAL",
       executionNodeIp: "10.0.1.12",
       localPath: "/data02/photos",
-      limitBytes: 500 * 1024 ** 3,
+      limitBytes: 500 * 1000 ** 3,
     },
     {
       type: "LOCAL",
@@ -217,9 +217,9 @@ test("detail shows the true total and blocks insufficient capacity", async ({
   await page.getByRole("button", { name: label }).click();
   const dlg = page.getByRole("dialog", { name: /换目标补传/ });
   await dlg.getByLabel("目标目录").fill("/new");
-  await dlg.getByLabel("上限 GiB").fill("-1");
+  await dlg.getByLabel("上限 GB").fill("-1");
   await expect(dlg.getByRole("button", { name: "预览分配" })).toBeDisabled();
-  await dlg.getByLabel("上限 GiB").fill("0.5");
+  await dlg.getByLabel("上限 GB").fill("0.5");
   await dlg.getByRole("button", { name: "预览分配" }).click();
   await expect(dlg.getByText(/8 个文件.*未分配/)).toBeVisible();
   await expect(dlg.getByRole("button", { name: /创建/ })).toBeDisabled();

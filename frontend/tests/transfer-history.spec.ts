@@ -96,7 +96,7 @@ test("a stale last poll is reconciled even with automatic refresh off", async ({
 });
 
 test("readable speed ticks, smoothing boundaries and minute continuity", () => {
-  const unit = 1024 ** 2;
+  const unit = 1000 ** 2;
   const peak = plotTransfer(
     [{ at: start, objects: 0, bytesPerSecond: 429 * unit }],
     "speed",
@@ -174,7 +174,7 @@ test("zoom stays local and longer ranges request minute summaries only on demand
   await select("平均时长", "30 秒均值");
   await graph.press("End");
   await expect(chart.getByTestId("transfer-reading")).toContainText(
-    "117.5 KiB/s",
+    "120.3 KB/s",
   );
   expect(reads).toHaveLength(0);
   await select("时间范围", "最近 24 小时");
@@ -223,7 +223,7 @@ test("task rows show real zero and a reliable ETA without polling each detail", 
   const pace = page.locator('[data-testid="task-pace"]:visible');
   await expect(pace).toHaveCount(3);
   await expect(pace.filter({ hasText: "剩余约 5 分钟" })).toHaveCount(1);
-  await expect(pace.filter({ hasText: "142 MiB/s" })).toHaveCount(2);
+  await expect(pace.filter({ hasText: "148.9 MB/s" })).toHaveCount(2);
   await expect(pace.filter({ hasText: "0 B/s" })).toHaveCount(1);
   expect(requests.some((r) => /^\/api\/master\/tasks\/\d+/.test(r.path))).toBe(
     false,
@@ -269,7 +269,7 @@ test("the chart can be inspected by keyboard and pointer without closing the dra
   const tip = chart.getByTestId("transfer-reading");
   await expect(graph).toHaveAccessibleName("传输速度");
   await graph.focus();
-  await expect(tip).toContainText("4 KiB/s");
+  await expect(tip).toContainText("4.1 KB/s");
   await graph.press("ArrowLeft");
   await expect(tip).toContainText("0 B/s");
   await graph.press("ArrowLeft");
@@ -330,7 +330,7 @@ for (const [locale, theme, label] of [
     await expect(chart.getByRole("button").last()).toBeDisabled();
     await graph.press("End");
     await expect(chart.getByTestId("transfer-reading")).toContainText(
-      "4 KiB/s",
+      "4.1 KB/s",
     );
     const rects = await chart
       .getByRole("button")

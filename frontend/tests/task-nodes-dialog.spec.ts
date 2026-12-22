@@ -691,7 +691,7 @@ test("the preflight lists each node's note and write check, and the reasons of a
     "已写入测试文件，所有节点读取校验通过并已清理",
   );
   await expect(added).toContainText(
-    "写入检查目录：/mnt/share · Agent 运行 UID：1001 · 可用空间：1 GiB",
+    "写入检查目录：/mnt/share · Agent 运行 UID：1001 · 可用空间：1.1 GB",
   );
   await expect(added).toContainText("通过 · 目录");
 
@@ -862,7 +862,7 @@ test("the open dialog refreshes statistics live and keeps selections, paths and 
     page,
     scanner.filter({ hasText: /未完成子任务\s*9(?!\d)/ }),
   );
-  await expect(leaving).toContainText(/带宽份额\s*1(\.0)? MiB\/s/);
+  await expect(leaving).toContainText(/带宽份额\s*1(\.0)? MB\/s/);
   await expect(leaving).toHaveAttribute("data-marked", "remove");
   await expect(box.getByTestId("task-node-add-10.0.1.14")).toContainText(
     "将添加",

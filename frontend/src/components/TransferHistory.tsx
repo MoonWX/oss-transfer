@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useApi } from "../lib/api";
+import { useByteUnits } from "../lib/byteUnits";
 import {
   alpha,
   Box,
@@ -164,6 +165,7 @@ function Trends({
   refreshMs,
 }: HistoryProps & { points: TransferPoint[] }) {
   useI18n();
+  const units = useByteUnits();
   const [selected, setSelected] = useState<Metric>("speed");
   const [at, setAt] = useState<number>();
   const [selectedRange, setRange] = useState(initialMinutes);
@@ -243,13 +245,13 @@ function Trends({
     return data.filter((v) => v.at >= cutoff);
   }, [source, average, metric, cutoff, minutes, minuteOnly]);
   const { top, divisions, order, unit, coordinates, segments } = useMemo(
-    () => plotTransfer(points, metric, minutes),
-    [points, metric, minutes],
+    () => plotTransfer(points, metric, minutes, units),
+    [points, metric, minutes, units],
   );
   const ticks = Array.from({ length: divisions + 1 }, (_, index) => index);
   const unitLabel =
     metric === "speed"
-      ? ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"][order]
+      ? units.labels[order] + "/s"
       : metric === "requests"
         ? t("次/秒")
         : "";

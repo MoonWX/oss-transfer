@@ -132,10 +132,12 @@ test("a finished SKIP task with skipped objects explains them and links to a pre
   await expect(details).toContainText(
     "扫描后在源端删除的对象也会跳过，报告中标记为 SOURCE_DELETED",
   );
-  await expect(panel.getByRole("link", { name: "比对源和目标" })).toHaveCount(
-    0,
-  );
-  const link = panel.getByRole("link", { name: "对象比对", exact: true });
+  await expect(
+    panel.getByRole("link", { name: "对象比对", exact: true }),
+  ).toHaveCount(0);
+  const link = panel
+    .getByTestId("task-detail-actions")
+    .getByRole("link", { name: "比对源和目标", exact: true });
   await expect(link).toHaveAttribute(
     "href",
     "/tools?sourceBucket=production%2Fmedia-archive&destBucket=backup%2Fmedia-backup&sourcePrefix=2026%2F&destPrefix=archive%2F2026%2F",
@@ -195,7 +197,9 @@ test("a local SKIP task links to the original node and directory by task ID", as
   await expect(panel.getByText(note, { exact: true })).toBeVisible();
   await panel.getByText("跳过规则", { exact: true }).click();
   await expect(
-    panel.getByRole("link", { name: "对象比对", exact: true }),
+    panel
+      .getByTestId("task-detail-actions")
+      .getByRole("link", { name: "比对源和目标", exact: true }),
   ).toHaveAttribute("href", "/tools?comparisonTask=2100");
 });
 
@@ -218,7 +222,10 @@ test.describe("English", () => {
       "Objects deleted at the source after the scan are also skipped and marked SOURCE_DELETED in the report.",
     );
     await expect(
-      panel.getByRole("link", { name: "Compare objects", exact: true }),
+      panel.getByRole("link", {
+        name: "Compare source and target",
+        exact: true,
+      }),
     ).toBeVisible();
   });
 });

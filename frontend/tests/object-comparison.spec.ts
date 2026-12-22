@@ -159,7 +159,7 @@ test("content mode starts a streaming SHA-256 comparison and cancellation keeps 
   ).toBeVisible();
   await expect(
     // One object: the read rate, not objects per second.
-    page.getByText(/^已用 1 分 5 秒，已读取 3 MiB（平均 .+\/秒）$/),
+    page.getByText(/^已用 1 分 5 秒，已读取 3\.1 MB（平均 .+\/秒）$/),
   ).toBeVisible();
   await expect(page.getByText("a".repeat(64), { exact: true })).toBeVisible();
   await expect(page.getByText("不同：SHA-256", { exact: true })).toBeVisible();

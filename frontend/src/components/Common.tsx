@@ -1,4 +1,5 @@
 import { t, useI18n, getLocale } from "../lib/i18n";
+import { byteOrder, getByteUnits } from "../lib/byteUnits";
 import type { ReactElement, ReactNode } from "react";
 import {
   Alert,
@@ -20,8 +21,12 @@ export const formatNumber = (n: unknown) =>
 export function formatBytes(value: unknown) {
   const n = Number(value || 0);
   if (!Number.isFinite(n) || n <= 0) return "0 B";
-  const index = Math.min(Math.floor(Math.log(n) / Math.log(1024)), 5);
-  return `${(n / 1024 ** index).toLocaleString(getLocale(), { maximumFractionDigits: index ? 1 : 0 })} ${["B", "KiB", "MiB", "GiB", "TiB", "PiB"][index]}`;
+  const units = getByteUnits();
+  const index = byteOrder(n, units);
+  const amount = (n / units.base ** index).toLocaleString(getLocale(), {
+    maximumFractionDigits: index || n < 1 ? 1 : 0,
+  });
+  return `${amount} ${units.labels[index]}`;
 }
 export const statusLabels: Record<string, string> = {
   get RECOVERING() {

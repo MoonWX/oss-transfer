@@ -121,7 +121,7 @@ test("backups load on demand and cleanup can remove every eligible backup withou
   ).toBeVisible();
   const table = page.getByRole("table", { name: "升级备份", exact: true });
   const master = table.getByRole("row").filter({ hasText: "Master" });
-  await expect(master).toContainText("10 GiB");
+  await expect(master).toContainText("10.7 GB");
   const reads = f.softwareReads();
   await expect.poll(f.softwareReads).toBeGreaterThan(reads);
   expect(f.requests.filter((request) => request.method === "GET")).toHaveLength(
@@ -140,7 +140,7 @@ test("backups load on demand and cleanup can remove every eligible backup withou
   ).toBeDisabled();
   await master.getByRole("button", { name: "清理备份" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("删除 4 份备份，释放约 10 GiB");
+  await expect(dialog).toContainText("删除 4 份备份，释放约 10.7 GB");
   f.hold();
   await dialog
     .getByRole("button", { name: "确认清理" })
@@ -161,7 +161,7 @@ test("backups load on demand and cleanup can remove every eligible backup withou
   await expect(master.getByRole("cell").nth(2)).toHaveText("0 B");
   await expect(master.getByRole("button", { name: "清理备份" })).toBeDisabled();
   await expect(
-    page.getByText("已清理 4 份备份，释放 10 GiB。", { exact: true }),
+    page.getByText("已清理 4 份备份，释放 10.7 GB。", { exact: true }),
   ).toBeVisible();
   expect(f.requests.filter((request) => request.method === "POST")).toEqual([
     {
@@ -196,7 +196,7 @@ test("offline backup data stays unknown; failed cleanup preserves totals and can
     reclaimableBytes: 2 * GiB,
   });
   await page.getByRole("button", { name: "刷新备份", exact: true }).click();
-  await expect(offline).toContainText("8 GiB");
+  await expect(offline).toContainText("8.6 GB");
   f.fail("节点正在更新或清理备份，请稍后刷新。");
   await offline.getByRole("button", { name: "清理备份" }).click();
   const dialog = page.getByRole("dialog");
@@ -211,14 +211,14 @@ test("offline backup data stays unknown; failed cleanup preserves totals and can
       })
       .getByRole("row", { includeHidden: true })
       .filter({ hasText: "Offline (10.0.1.11)" }),
-  ).toContainText("8 GiB");
+  ).toContainText("8.6 GB");
   await expect
     .poll(() => f.requests.filter((request) => request.method === "GET").length)
     .toBe(3);
   f.fail("");
   await dialog.getByRole("button", { name: "确认清理" }).click();
   await expect(dialog).toBeHidden();
-  await expect(offline).toContainText("6 GiB");
+  await expect(offline).toContainText("6.4 GB");
   await expect(offline.getByRole("button")).toBeDisabled();
   expect(
     f.requests
@@ -245,7 +245,7 @@ test("a partly completed cleanup refreshes remaining backups without resubmittin
     .filter({ hasText: "Master" });
   await master.getByRole("button", { name: "清理备份" }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("删除 2 份备份，释放约 6 GiB");
+  await expect(dialog).toContainText("删除 2 份备份，释放约 6.4 GB");
   f.hold();
   f.fail("部分备份清理失败。");
   await dialog.getByRole("button", { name: "确认清理" }).click();
@@ -262,13 +262,13 @@ test("a partly completed cleanup refreshes remaining backups without resubmittin
   });
   f.release();
   await expect(dialog.getByRole("alert")).toHaveText("部分备份清理失败。");
-  await expect(dialog).toContainText("删除 1 份备份，释放约 4 GiB");
+  await expect(dialog).toContainText("删除 1 份备份，释放约 4.3 GB");
   await expect(dialog.getByRole("button", { name: "确认清理" })).toBeEnabled();
   expect(
     f.requests.filter((request) => request.method === "POST"),
   ).toHaveLength(1);
   await dialog.getByRole("button", { name: "取消" }).click();
-  await expect(master).toContainText("8 GiB");
+  await expect(master).toContainText("8.6 GB");
   await expect(master.getByRole("cell").nth(1)).toHaveText("3");
   expect(f.requests.filter((request) => request.method === "GET")).toHaveLength(
     2,

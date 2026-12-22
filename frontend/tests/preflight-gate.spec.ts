@@ -41,7 +41,10 @@ test("local creation requires a fresh successful preflight, including form submi
               ...node,
               valid: nextValid,
               pathType: nextValid ? "DIRECTORY" : "MISSING",
-              message: nextValid ? undefined : "共享目标目录不存在",
+              freeBytes: nextValid ? 2500000000000 : undefined,
+              message: nextValid
+                ? "目标目录可写，可用空间 2.3 TiB"
+                : "共享目标目录不存在",
             }),
           ),
         },
@@ -78,6 +81,7 @@ test("local creation requires a fresh successful preflight, including form submi
   nextValid = true;
   await preflight.click();
   await expect(page.getByText("节点预检通过", { exact: true })).toBeVisible();
+  await expect(page.getByText("可用空间：2.5 TB")).toBeVisible();
   await expect(create).toBeEnabled();
   expect(validations).toHaveLength(2);
   expect(validations[0]).toEqual(validations[1]);

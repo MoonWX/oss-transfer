@@ -365,7 +365,7 @@ for (const theme of ["light", "dark"] as const)
     await page.goto("/tools?comparison=comparison-1");
     await expect(
       page.getByText(
-        /^已检查 10，平均 .* 个\/秒，已用 1 小时 2 分，已读取 5 GiB（平均 .+\/秒）$/,
+        /^已检查 10，平均 .* 个\/秒，已用 1 小时 2 分，已读取 5\.4 GB（平均 .+\/秒）$/,
       ),
     ).toBeVisible();
     await expect(

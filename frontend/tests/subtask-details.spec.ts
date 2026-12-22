@@ -3,6 +3,12 @@ import { advanceUntilVisible, installPausedClock } from "./clock";
 import { mockApi, tasks } from "./fixtures";
 import { mockTaskChildren, revealChildren } from "./task-children-fixture";
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("oss-transfer-byte-units", "binary"),
+  );
+});
+
 type Direction = "OSS_TO_OSS" | "OSS_TO_LOCAL" | "LOCAL_TO_OSS";
 type TaskRecord = Record<string, any>;
 

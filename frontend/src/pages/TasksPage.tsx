@@ -175,6 +175,41 @@ const groupIncomplete = (task: Task) =>
 const reportAvailable = (task: Task) =>
   !groupIncomplete(task) &&
   ["STOPPED", "COMPLETED", "FAILED", "PARTIAL_FAILED"].includes(task.status);
+
+// Both entry points must use the same source selection and target naming.
+function comparisonScope(task?: Task) {
+  const sourceObjectKey = task?.objectKey || task?.sourceEndpoint?.objectKey;
+  const sourcePrefix =
+    task?.prefix ||
+    (task?.sourceEndpoint?.prefixFilterEnabled === true
+      ? task.sourceEndpoint.prefix
+      : task?.keyMapping?.mode === "REPLACE_PREFIX"
+        ? task.keyMapping.sourcePrefix
+        : undefined);
+  const comparisonLink =
+    task && !groupIncomplete(task)
+      ? taskComparisonLink(task, sourceObjectKey, sourcePrefix) || ""
+      : "";
+  return { sourceObjectKey, sourcePrefix, comparisonLink };
+}
+
+function CompareTaskLink({ task }: { task: Task }) {
+  if (task.status !== "COMPLETED") return null;
+  const { comparisonLink } = comparisonScope(task);
+  if (!comparisonLink) return null;
+  return (
+    <Button
+      component={RouterLink}
+      to={comparisonLink}
+      size="small"
+      aria-label={tr("比对任务 {id}", { id: task.taskIndex })}
+      sx={{ minWidth: 0, px: 1, whiteSpace: "nowrap" }}
+    >
+      {tr("比对")}
+    </Button>
+  );
+}
+
 // SKIP decides by name alone, so a finished task with skipped objects says
 // so and links to the task’s comparison scope when available.
 function SkippedNotCompared({ comparison }: { comparison: string }) {
@@ -936,20 +971,9 @@ function TaskDetail({
   const childNode = view?.childNode;
   const download = current?.direction === "OSS_TO_LOCAL";
   const showMapping = !local || download;
-  const sourceObjectKey =
-    current?.objectKey || current?.sourceEndpoint?.objectKey;
-  const sourcePrefix =
-    current?.prefix ||
-    (current?.sourceEndpoint?.prefixFilterEnabled === true
-      ? current.sourceEndpoint.prefix
-      : current?.keyMapping?.mode === "REPLACE_PREFIX"
-        ? current.keyMapping.sourcePrefix
-        : undefined);
-  // Opens object comparison for this task's source and target, paired the
-  // way the task names target keys.
-  const comparisonLink = current
-    ? taskComparisonLink(current, sourceObjectKey, sourcePrefix) || ""
-    : "";
+  const { sourceObjectKey, sourcePrefix, comparisonLink } =
+    comparisonScope(current);
+  const compareAtTop = current?.status === "COMPLETED" && !!comparisonLink;
   const outcome = current?.recoverySummary;
   const redirectable =
     !!current && canRedirect(current) && reportAvailable(current);
@@ -1249,6 +1273,20 @@ function TaskDetail({
                   "& > span > .MuiButton-root": { px: 0.75, minHeight: 38 },
                 }}
               >
+                {compareAtTop && (
+                  <Button
+                    variant="contained"
+                    component={RouterLink}
+                    to={comparisonLink}
+                    onClick={onClose}
+                    startIcon={<CompareArrowsRounded />}
+                    aria-label={tr("比对源和目标")}
+                  >
+                    {compact || locale !== "zh-CN"
+                      ? tr("比对")
+                      : tr("比对源和目标")}
+                  </Button>
+                )}
                 {canStartTask(current) && (
                   <Button
                     variant="contained"
@@ -1696,7 +1734,7 @@ function TaskDetail({
             <Typography variant="h6">
               {outcome ? tr("原目标传输统计") : tr("传输统计")}
             </Typography>
-            {comparisonLink && !showSkipNote && (
+            {comparisonLink && !compareAtTop && !showSkipNote && (
               <Button
                 size="small"
                 startIcon={<CompareArrowsRounded />}
@@ -1733,7 +1771,11 @@ function TaskDetail({
             refreshMs={refreshMs}
           />
           <ScanProgress activity={current.scanActivity} />
-          {showSkipNote && <SkippedNotCompared comparison={comparisonLink} />}
+          {showSkipNote && (
+            <SkippedNotCompared
+              comparison={compareAtTop ? "" : comparisonLink}
+            />
+          )}
           {!outcome &&
             (current.failedObjectCount > 0 ||
               ["FAILED", "PARTIAL_FAILED"].includes(current.status)) &&
@@ -3052,7 +3094,11 @@ export default function TasksPage({
       )}
       <Paper
         variant="outlined"
-        sx={{ overflow: "hidden", borderRadius: radii.surface }}
+        sx={{
+          overflow: "hidden",
+          borderRadius: radii.surface,
+          containerType: "inline-size",
+        }}
       >
         <Stack
           direction="row"
@@ -3312,10 +3358,27 @@ export default function TasksPage({
           </>
         ) : (
           <>
-            <TableContainer sx={{ display: { xs: "none", md: "block" } }}>
+            <TableContainer
+              sx={{
+                display: "none",
+                "@container (min-width: 900px)": { display: "block" },
+              }}
+            >
               <Table
                 size="small"
-                sx={{ tableLayout: "fixed", minWidth: 1080 }}
+                sx={{
+                  tableLayout: "fixed",
+                  "& .MuiTableCell-paddingCheckbox": {
+                    width: 48,
+                    px: 0,
+                    textAlign: "center",
+                  },
+                  "@container (max-width: 1079px)": {
+                    "& .MuiTableCell-root:not(.MuiTableCell-paddingCheckbox)": {
+                      px: 1,
+                    },
+                  },
+                }}
                 aria-label={tr("迁移任务列表")}
               >
                 <TableHead>
@@ -3354,19 +3417,19 @@ export default function TasksPage({
                         />
                       </TableCell>
                     )}
-                    <TableCell sx={{ width: 100 }}>{tr("任务")}</TableCell>
-                    <TableCell sx={{ width: "30%" }}>
-                      {tr("来源 / 目标")}
-                    </TableCell>
+                    <TableCell sx={{ width: 92 }}>{tr("任务")}</TableCell>
+                    <TableCell>{tr("来源 / 目标")}</TableCell>
                     <TableCell sx={{ width: "21%" }}>
                       {tr("已处理 / 已发现")}
                     </TableCell>
                     <TableCell sx={{ width: 112 }}>{tr("状态")}</TableCell>
-                    <TableCell sx={{ width: 150 }}>{tr("执行节点")}</TableCell>
-                    <TableCell align="right" sx={{ width: 75 }}>
+                    <TableCell sx={{ width: "13%" }}>
+                      {tr("执行节点")}
+                    </TableCell>
+                    <TableCell align="right" sx={{ width: 62 }}>
                       {tr("失败")}
                     </TableCell>
-                    <TableCell sx={{ width: 65 }} />
+                    <TableCell sx={{ width: 128 }} />
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -3471,18 +3534,25 @@ export default function TasksPage({
                           </Typography>
                         )}
                       </TableCell>
-                      <TableCell>
-                        <Tooltip title={tr("查看详情")}>
-                          <IconButton
-                            size="small"
-                            aria-label={tr("查看任务 {value1}", {
-                              value1: task.taskIndex,
-                            })}
-                            onClick={() => setDetailId(task.taskIndex)}
-                          >
-                            <ArrowForwardRounded sx={{ fontSize: 18 }} />
-                          </IconButton>
-                        </Tooltip>
+                      <TableCell sx={{ pl: 0, pr: 1.5 }}>
+                        <Stack
+                          direction="row"
+                          alignItems="center"
+                          justifyContent="flex-end"
+                        >
+                          <CompareTaskLink task={task} />
+                          <Tooltip title={tr("查看详情")}>
+                            <IconButton
+                              size="small"
+                              aria-label={tr("查看任务 {value1}", {
+                                value1: task.taskIndex,
+                              })}
+                              onClick={() => setDetailId(task.taskIndex)}
+                            >
+                              <ArrowForwardRounded sx={{ fontSize: 18 }} />
+                            </IconButton>
+                          </Tooltip>
+                        </Stack>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -3490,7 +3560,10 @@ export default function TasksPage({
               </Table>
             </TableContainer>
             <Stack
-              sx={{ display: { xs: "flex", md: "none" } }}
+              sx={{
+                display: "flex",
+                "@container (min-width: 900px)": { display: "none" },
+              }}
               divider={<Divider />}
             >
               {shown.map((task) => (
@@ -3537,15 +3610,26 @@ export default function TasksPage({
                     justifyContent="space-between"
                     alignItems="center"
                   >
-                    <Typography variant="caption" color="text.secondary">
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ overflowWrap: "anywhere" }}
+                    >
                       {workers(task, nodeLabel)} · {task.duration || "—"}
                     </Typography>
-                    <Button
-                      size="small"
-                      onClick={() => setDetailId(task.taskIndex)}
+                    <Stack
+                      direction="row"
+                      alignItems="center"
+                      sx={{ flexShrink: 0 }}
                     >
-                      {tr("查看详情")}
-                    </Button>
+                      <CompareTaskLink task={task} />
+                      <Button
+                        size="small"
+                        onClick={() => setDetailId(task.taskIndex)}
+                      >
+                        {tr("查看详情")}
+                      </Button>
+                    </Stack>
                   </Stack>
                 </Box>
               ))}

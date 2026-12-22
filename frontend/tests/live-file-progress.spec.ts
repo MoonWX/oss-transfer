@@ -2,6 +2,12 @@ import { expect, test, type Page } from "@playwright/test";
 import { mockApi, tasks } from "./fixtures";
 import { mockTaskChildren, revealChildren } from "./task-children-fixture";
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("oss-transfer-byte-units", "binary"),
+  );
+});
+
 async function arrange(page: Page, openChild = true) {
   await mockApi(page);
   await page.addInitScript(() =>

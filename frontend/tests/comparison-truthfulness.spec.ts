@@ -90,10 +90,10 @@ test("a side whose size was not read shows no size", async ({ page }) => {
   await page.goto("/tools?comparison=comparison-1");
   const line = (number: number) =>
     page.getByRole("row").filter({ hasText: `2026/file-000${number}.bin` });
-  await expect(line(1)).toContainText("2 KiB");
+  await expect(line(1)).toContainText("2 KB");
   await expect(line(1)).toContainText("—");
   await expect(line(1)).not.toContainText("0 B");
-  await expect(line(2)).toContainText("1 KiB");
+  await expect(line(2)).toContainText("1 KB");
   await expect(line(2)).toContainText("—");
   await expect(line(2)).not.toContainText("0 B");
   // An empty object keeps its real size.

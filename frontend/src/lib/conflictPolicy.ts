@@ -71,7 +71,14 @@ export function taskComparisonLink(
   sourceObjectKey?: string,
   sourcePrefix?: string,
 ): string | null {
-  if (task.legacy || task.inventoryId || task.inventoryManifestId) return null;
+  if (
+    task.legacy ||
+    task.legacyHistorical ||
+    task.migrationRecoveryRequired ||
+    task.inventoryId ||
+    task.inventoryManifestId
+  )
+    return null;
   const bound = ["LOCAL_TO_OSS", "OSS_TO_LOCAL", "URL_TO_OSS"].includes(
     task.direction,
   );

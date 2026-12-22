@@ -71,7 +71,7 @@ import {
 } from "../components/TransferEndpoints";
 import type { NodeDisplay } from "../lib/nodeRegistry";
 import { useNodeLabels } from "../lib/workerStatus";
-import { PageHeader } from "../components/Common";
+import { formatBytes, PageHeader } from "../components/Common";
 import {
   definitelyRejected,
   hasProbeDetail,
@@ -130,6 +130,7 @@ type Precheck = {
       message?: string;
       code?: string;
       pathType?: string;
+      freeBytes?: number;
     }
   >;
   /**
@@ -2283,9 +2284,25 @@ function TransferEditor({
                             >
                               <TransferProblem
                                 message={
-                                  binding.message ||
-                                  binding.code ||
-                                  tr(binding.valid ? "将创建目录" : "预检失败")
+                                  binding.valid &&
+                                  !binding.code &&
+                                  binding.freeBytes != null
+                                    ? [
+                                        binding.pathType === "MISSING" &&
+                                          tr("将创建目录"),
+                                        tr("可用空间：{size}", {
+                                          size: formatBytes(binding.freeBytes),
+                                        }),
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ")
+                                    : binding.message ||
+                                      binding.code ||
+                                      tr(
+                                        binding.valid
+                                          ? "将创建目录"
+                                          : "预检失败",
+                                      )
                                 }
                               />
                             </Typography>

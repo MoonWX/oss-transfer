@@ -1,4 +1,5 @@
 import { t, useI18n } from "./lib/i18n";
+import { binary, decimal, setByteUnits, useByteUnits } from "./lib/byteUnits";
 import {
   Component,
   Suspense,
@@ -394,6 +395,7 @@ function Workspace({
   const notify = useNotify();
   const [mobileOpen, setMobileOpen] = useState(false);
   const sidebarPreference = useSidebarPreference();
+  const units = useByteUnits();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const sidebarWidth = sidebarPreference.collapsed
@@ -1029,14 +1031,67 @@ function Workspace({
           </WorkerStatusProvider>
         </Box>
       </Box>
-      <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
+      <Menu
+        anchorEl={menu}
+        open={!!menu}
+        onClose={() => setMenu(null)}
+        slotProps={{
+          list: {
+            sx: {
+              display: "grid",
+              alignItems: "center",
+              gridTemplateColumns: "minmax(0, 1fr) 55px 55px 16px",
+              "& > [role=menuitem]": { gridColumn: "1 / -1" },
+            },
+          },
+        }}
+      >
         <Typography
-          sx={{ px: 2, py: 1 }}
+          component="li"
+          role="presentation"
+          sx={{ gridColumn: "1 / -1", px: 2, py: 1, overflowWrap: "anywhere" }}
           variant="body2"
           color="text.secondary"
         >
           {user.username}
         </Typography>
+        <Typography
+          component="li"
+          role="presentation"
+          variant="body2"
+          sx={{ px: 2, py: 1.25 }}
+        >
+          {t("显示单位")}
+        </Typography>
+        {[decimal, binary].map((choice) => (
+          <MenuItem
+            key={choice.base}
+            role="menuitemradio"
+            aria-checked={units === choice}
+            selected={units === choice}
+            title={choice === decimal ? "1 TB = 1,000 GB" : "1 TiB = 1,024 GiB"}
+            onClick={() => setByteUnits(choice)}
+            sx={{
+              justifyContent: "center",
+              minHeight: 34,
+              px: 0,
+              py: 0.5,
+              fontSize: 13,
+              fontWeight: 500,
+              border: 1,
+              borderColor: "divider",
+              borderRadius:
+                choice === decimal ? "20px 0 0 20px" : "0 20px 20px 0",
+              borderLeftWidth: choice === decimal ? 1 : 0,
+              "&.Mui-selected": {
+                color: "primary.main",
+                bgcolor: "action.selected",
+              },
+            }}
+          >
+            {choice.labels[4]}
+          </MenuItem>
+        ))}
         <MenuItem
           onClick={() => {
             setMenu(null);

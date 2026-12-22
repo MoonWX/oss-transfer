@@ -76,7 +76,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     en: "No Agent available",
     ja: "使用可能な実行ノードがありません",
   },
-  "上限 GiB": { en: "Limit (GiB)", ja: "上限 (GiB)" },
+  "上限 {unit}": { en: "Limit ({unit})", ja: "上限 ({unit})" },
   移除目标: { en: "Remove destination", ja: "転送先を削除" },
   "还有 {value} 未分配。请增加目标或调整上限。": {
     en: "Unassigned: {value}. Add a destination or raise the limit.",
@@ -3912,6 +3912,7 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     ja: "ほか {count} 台のノード",
   },
   比对: { en: "Compare", ja: "比較" },
+  "比对任务 {id}": { en: "Compare task {id}", ja: "タスク {id} を比較" },
   比对源和目标: {
     en: "Compare source and target",
     ja: "転送元と転送先を比較",

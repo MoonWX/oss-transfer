@@ -1,3 +1,5 @@
+import { byteOrder, decimal, type ByteUnits } from "./byteUnits";
+
 export type TransferPoint = {
   at: number;
   objects: number;
@@ -21,12 +23,13 @@ export function reading(point: TransferPoint, metric: Metric) {
 
 // Choose a shared unit and readable 1/2/2.5/5 ticks. Keep the true zero
 // baseline and never clip an outlier or invent fractional object counts.
-export function transferScale(peak: number, metric: Metric) {
-  const order =
-    metric === "speed" && peak >= 1024
-      ? Math.min(5, Math.floor(Math.log2(peak) / 10))
-      : 0;
-  const unit = 1024 ** order;
+export function transferScale(
+  peak: number,
+  metric: Metric,
+  units: ByteUnits = decimal,
+) {
+  const order = metric === "speed" ? byteOrder(peak, units) : 0;
+  const unit = units.base ** order;
   if (!peak) return { top: 0, divisions: 1, unit, order };
   const goal = peak / unit / 5;
   const power = 10 ** Math.floor(Math.log10(goal));
@@ -94,6 +97,7 @@ export function plotTransfer(
   points: TransferPoint[],
   metric: Metric,
   minutes = false,
+  units: ByteUnits = decimal,
 ) {
   const first = points[0]?.at ?? 0,
     span = (points.at(-1)?.at ?? first) - first;
@@ -101,6 +105,7 @@ export function plotTransfer(
   const scale = transferScale(
     values.reduce<number>((a, b) => Math.max(a, b ?? 0), 0),
     metric,
+    units,
   );
   const { top } = scale;
   const coordinates = points.map((p, i) => {

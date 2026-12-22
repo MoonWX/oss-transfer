@@ -110,6 +110,33 @@ class RunScriptTests(unittest.TestCase):
         self.assertTrue(installer.is_file())
         self.assertEqual(list(other_dir.iterdir()), [])
 
+    def test_invalid_manual_options_are_rejected_before_touching_data(self):
+        installer = self.root / "install.sh"
+        shutil.copy(ROOT / "install.sh", installer)
+        for program in (self.script, installer):
+            self.script = program
+            for role, action, options in [
+                ("master", "restart", ["--listen"]),
+                ("agent", "restart", ["--join-url"]),
+                ("agent", "start", ["--join-url", "--data", "x"]),
+                ("master", "status", ["--data", ""]),
+                ("master", "start", ["--join-url", "private-invitation"]),
+                ("agent", "restart", ["--listen", "127.0.0.1:18080"]),
+                ("master", "stop", ["--listen", "127.0.0.1:18080"]),
+                ("agent", "logs", ["--join-url", "private-invitation"]),
+            ]:
+                with self.subTest(program=program.name, role=role, action=action, option=options[0]):
+                    result = self.run_script(role, action, *options)
+                    self.assertEqual(result.returncode, 2, result)
+                    self.assertIn(options[0], result.stderr)
+                    self.assertNotIn("unbound variable", result.stderr)
+                    self.assertNotIn("private-invitation", result.stderr)
+                    self.assertFalse((self.root / "data").exists())
+
+    def test_status_of_never_started_role_does_not_create_directories(self):
+        self.assertEqual(self.run_script("master", "status").returncode, 3)
+        self.assertFalse((self.root / "data").exists())
+
     def test_piped_manual_command_refuses_to_run_working_directory_programs(self):
         result = subprocess.run(["bash", "-s", "--", "run", "master", "start"],
                                 input=(ROOT / "install.sh").read_bytes(), cwd=self.root,

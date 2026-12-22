@@ -113,20 +113,37 @@ role=$1 action=$2; shift 2
 dir=$(cd "$(dirname "$0")" && pwd)
 yes=0 dry_run=0 keep_data=0
 [[ "$action" != --uninstall ]] || action=uninstall
+case "$action" in start|stop|restart|status|logs|uninstall) ;; *) usage;; esac
 data="$dir/data/$role" listen="" join_url=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --data) [[ -n "${2:-}" && "$2" != --* ]] || usage; data=$2; shift 2;;
+    --data|--listen|--join-url)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        echo "缺少参数值 / missing value: $1" >&2
+        exit 2
+      fi
+      case "$1" in
+        --data) data=$2;;
+        --listen) listen=$2;;
+        --join-url) join_url=$2;;
+      esac
+      shift 2;;
     --keep-data) keep_data=1; shift;;
     --dry-run) dry_run=1; shift;;
     --yes) yes=1; shift;;
-    --listen) listen=$2; shift 2;;
-    --join-url) join_url=$2; shift 2;;
     *) echo "未知选项 / unknown option: $1" >&2; usage;;
   esac
 done
 if [[ "$action" != uninstall ]] && ((keep_data || yes || dry_run)); then usage; fi
-if [[ "$action" == uninstall && -n "$listen$join_url" ]]; then usage; fi
+# Validate the whole invocation before a restart stops the current program.
+if [[ -n "$listen" && ( "$role" != master || ( "$action" != start && "$action" != restart ) ) ]]; then
+  echo "--listen 仅用于启动或重启 Master / use --listen with master start or restart" >&2
+  exit 2
+fi
+if [[ -n "$join_url" && ( "$role" != agent || ( "$action" != start && "$action" != restart ) ) ]]; then
+  echo "--join-url 仅用于启动或重启 Agent / use --join-url with agent start or restart" >&2
+  exit 2
+fi
 # The invitation link must not carry the installer's query (?lang=zh …).
 join_url=${join_url%%\?*}
 binary="$dir/oss-transfer-$role"
@@ -134,7 +151,7 @@ binary="$dir/oss-transfer-$role"
 [[ "$data" == / ]] || data=${data%/}
 if [[ "$action" != uninstall ]]; then
   [[ -x "$binary" ]] || { echo "找不到 $binary / program not found" >&2; exit 1; }
-  mkdir -p "$data/logs" "$data/run"
+  if [[ "$action" == start || "$action" == restart ]]; then mkdir -p "$data/logs" "$data/run"; fi
 else
   if ! transfer_state_path "$data" || [[ -L "$data/run" || -L "$binary" || -e "$dir/install.tsv" ]]; then
     echo "无法确认独立运行目录 / unsafe or managed installation: $data" >&2; exit 1

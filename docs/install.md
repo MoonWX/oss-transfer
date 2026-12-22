@@ -45,6 +45,7 @@ Log: /opt/oss-transfer/master/data/logs/service.log
 Installation: /opt/oss-transfer/master/bin
 CLI: /usr/local/bin/oss-transfer-cli
 Tasks: /usr/local/bin/oss-transfer-cli task list
+Queue component: /opt/oss-transfer/master/bin/oss-transfer-queue
 
 === master <version> · Installed successfully ===
 Web UI: http://10.0.0.5:1685
@@ -331,7 +332,21 @@ After reviewing the plan, omit `--dry-run`. Substitute `master` to remove the Ma
 
 ### Queue component
 
-The Linux, macOS and Windows packages for amd64 and arm64 include an optional component in the CLI. Verify the package, then run the following commands from its extracted directory. Use a new output directory.
+On Linux and macOS hosts with amd64 or arm64 processors, `install.sh` extracts `oss-transfer-queue` from the matching CLI, verifies it and places it beside the native Master during installation and upgrades. Agent-only installs skip this step. Tasks still use the built-in queue by default. The installer does not deploy a broker such as Kafka or start a standalone receiver.
+
+If the console reports a missing queue component, run the new installer on the Master host and choose **Install queue component**. Alternatively, run the command below. It uses local files only, requires no restart and leaves tasks and connection settings intact.
+
+```sh
+sudo bash install.sh --install-queue
+```
+
+For a macOS user service, run `bash install.sh --user --install-queue`. For a custom root, pass the original `--root-dir`. If the host has several Masters, select one with `--service-name` or `--install-dir`. Repeating the command leaves a matching component in place. A normal upgrade also restores a missing component.
+
+Starting with v4.1.51, the CLI in supported release packages includes the component. If the installed CLI is missing or mismatched, use `--cli-path` to specify an `oss-transfer-cli` that matches the Master version, commit and platform. Check and back up any unrecognized file at the destination before moving it. Uninstall removes only a component whose checksum still matches the installation record.
+
+#### Manual deployment and standalone receivers
+
+For a manual deployment, Windows installation or standalone receiver, verify the platform package and run the following commands from its extracted directory. Use a new output directory.
 
 ```sh
 ./oss-transfer-cli queue export ./queue
@@ -341,7 +356,7 @@ shasum -a 256 -c SHA256SUMS
 
 Linux also supports `sha256sum -c SHA256SUMS`. On Windows run `.\oss-transfer-cli.exe queue export .\queue` and compare `Get-FileHash -Algorithm SHA256` output with the manifest. Export works offline and leaves services stopped or running as they were.
 
-To use an external queue, place `oss-transfer-queue` (`oss-transfer-queue.exe` on Windows) beside the Master executable. Give the service account execute permission and restrict write access to administrators. Replace this component when upgrading. The default built-in queue works without it. Deploy receivers on separate hosts as needed. See [receiver groups](../eventqueue/receiver/README.md) for load balancing, credentials and replicas.
+To install the component manually, place `oss-transfer-queue` (`oss-transfer-queue.exe` on Windows) beside the Master executable. Give the service account execute permission and restrict write access to administrators. Replace the component during manual upgrades. Deploy receivers on separate hosts as needed. See [receiver groups](../eventqueue/receiver/README.md) for load balancing, credentials and replicas.
 
 Before removing a manually deployed component, disable its notifications and drain its queue. Stop the service instance before removing its configuration, credentials and route cache. Keep binaries and service templates that other instances still use.
 

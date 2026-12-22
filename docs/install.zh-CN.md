@@ -45,6 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/MoonWX/oss-transfer/main/install.sh
 Installation: /opt/oss-transfer/master/bin
 CLI: /usr/local/bin/oss-transfer-cli
 Tasks: /usr/local/bin/oss-transfer-cli task list
+队列组件: /opt/oss-transfer/master/bin/oss-transfer-queue
 
 === master <版本号> · 安装成功 ===
 访问地址: http://10.0.0.5:1685
@@ -331,7 +332,21 @@ bash oss-transfer-run.sh agent uninstall --dry-run
 
 ### 队列组件
 
-Linux、macOS 和 Windows 的 amd64、arm64 平台包通过 CLI 附带可选组件。先校验平台包，在解压目录内运行下列命令。输出目录必须尚未创建。
+在 Linux 和 macOS 的 amd64、arm64 主机上，`install.sh` 安装或升级原生 Master 时，会从同一平台包的 CLI 中取出 `oss-transfer-queue`，校验后放在 Master 程序旁。仅安装执行节点时跳过此步骤。任务默认使用内置队列，脚本不会部署 Kafka 等消息服务，也不会启动独立接收器。
+
+如果控制台提示“Master 未安装队列组件”，在 Master 主机上运行新版脚本，选择 **补装队列组件**。也可以直接运行以下命令。补装只使用本机文件，无需重启服务，不修改任务和连接配置。
+
+```sh
+sudo bash install.sh --install-queue
+```
+
+macOS 用户服务使用 `bash install.sh --user --install-queue`。自定义根目录沿用安装时的 `--root-dir`。同一主机上有多个 Master 时，用 `--service-name` 或 `--install-dir` 指定其中一个。重复运行不会覆盖相同组件，常规升级也会补齐缺失的组件。
+
+从 v4.1.51 起，受支持的正式平台包在 CLI 中附带队列组件。如果本机 CLI 缺失或版本不符，用 `--cli-path` 指向与 Master 同版本、同提交、同平台的 `oss-transfer-cli`。遇到来源不明的同名文件，先核实用途并备份。卸载时，脚本只清理安装记录中校验和仍匹配的队列组件。
+
+#### 手动部署和独立接收器
+
+手动部署、Windows 安装或单独部署接收器时，先校验平台包，在解压目录运行以下命令。输出目录必须尚未创建。
 
 ```sh
 ./oss-transfer-cli queue export ./queue
@@ -341,7 +356,7 @@ shasum -a 256 -c SHA256SUMS
 
 Linux 也可用 `sha256sum -c SHA256SUMS`。Windows 使用 `.\oss-transfer-cli.exe queue export .\queue`，用 `Get-FileHash -Algorithm SHA256` 核对清单。导出过程离线运行，不启动服务。
 
-Master 使用外部队列时，将 `oss-transfer-queue`（Windows 为 `oss-transfer-queue.exe`）放在 Master 程序旁，确保服务账户有执行权限，其他用户没有写权限。升级后同步替换此组件。默认内置队列无需部署。独立接收器可部署在其他主机上，按[接收组部署说明](../eventqueue/receiver/README.zh-CN.md)配置负载均衡、凭据和副本。
+手动为 Master 安装外部队列组件时，将 `oss-transfer-queue`（Windows 为 `oss-transfer-queue.exe`）放在 Master 程序旁，确保服务账户有执行权限，其他用户没有写权限。手动升级时一并替换该组件。独立接收器可部署在其他主机上，按[接收组部署说明](../eventqueue/receiver/README.zh-CN.md)配置负载均衡、凭据和副本。
 
 移除手动部署的组件前，先停用相应通知并确认队列已消费完毕。停止对应服务实例，再清理该实例的配置、凭据和路由缓存。其他实例仍在使用时保留共用程序和服务模板。
 

@@ -48,7 +48,7 @@ def sync(check=False):
     native = updated['deploy/native/install.sh']
     if DELIMITER in native or not native.endswith('\n'):
         raise SystemExit('deploy/native/install.sh cannot be embedded in install.sh')
-    native_body = (NATIVE_START + '# Generated from deploy/native/install.sh; used only when an offline package lacks native-install.sh.\n'
+    native_body = (NATIVE_START + '# Generated from deploy/native/install.sh; offline maintenance and installation fallback.\n'
                    + 'transfer_embedded_native_installer() {\n'
                    + f"  cat <<'{DELIMITER}'\n" + native + DELIMITER + '\n}\n' + NATIVE_END)
     updated['install.sh'] = replace_block(updated['install.sh'], NATIVE_START, NATIVE_END, native_body, END)

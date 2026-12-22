@@ -11,6 +11,22 @@ import (
 	"testing/fstest"
 )
 
+func TestQueueExportSkipsMasterDiscovery(t *testing.T) {
+	_, executable := discoveryTestPaths(t)
+	if err := os.WriteFile(executable+".cluster.json", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseGlobals([]string{"task", "list"}); err == nil {
+		t.Fatal("broken connection file should block online commands")
+	}
+	for _, origin := range []string{"", "invalid-origin"} {
+		t.Setenv("OSS_TRANSFER_MASTER_SERVER", origin)
+		if _, err := parseGlobals([]string{"queue", "export", "offline"}); err != nil {
+			t.Fatal("offline export consulted Master settings:", err)
+		}
+	}
+}
+
 func TestQueueExportOffline(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "queue files")
 	t.Setenv("OSS_TRANSFER_AUTH_TOKEN", "never-send")

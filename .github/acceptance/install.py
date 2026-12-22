@@ -637,7 +637,33 @@ func main(){
         self.record('installed_cli_verified_and_can_log_in')
         config=self.root/'master/config/service.json'
         config_bytes=config.read_bytes()
+        companion=self.root/'master/bin/oss-transfer-queue'
+        bundled=self.system in ('Linux','Darwin') and self.arch in ('amd64','arm64')
+        if bundled:
+            def queue_available():
+                return self.api('/api/master/queue-connections',unwrap=False)['available']
+            require(companion.is_file() and not companion.is_symlink() and queue_available(),
+                    'Fresh Master cannot use the bundled queue component')
+            digest=hashlib.sha256(companion.read_bytes()).digest()
+            key=self.root/'master/data/master.db.key'
+            key_bytes=key.read_bytes()
+            companion.unlink()
+            require(not queue_available(),'Master did not notice missing queue component')
+            command=['bash',self.args.repo/'install.sh','--install-queue','--install-dir',companion.parent,
+                     '--service-name',self.names['master'],'--yes']
+            if self.system=='Darwin' and not self.args.system: command.append('--user')
+            result=self.invoke(command,env=self.installer_env)
+            require(result.returncode==0 and queue_available() and self.pid('master')==before,
+                    'Offline component repair failed or restarted the Master')
+            require(hashlib.sha256(companion.read_bytes()).digest()==digest and key.read_bytes()==key_bytes,
+                    'Offline repair changed the database key or installed another driver')
+            companion.unlink()
         self.install('master')
+        if bundled:
+            require(self.pid('master')==before and queue_available() and key.read_bytes()==key_bytes and
+                    hashlib.sha256(companion.read_bytes()).digest()==digest,
+                    'Same-version repair restarted the Master or failed to restore the component')
+            self.record('native_master_installs_queue_and_repairs_offline_without_restart')
         before=self.pid('master')
         require(before>0,'Repeat install did not leave a running service')
         require(config.read_bytes()==config_bytes,'Repeat install changed configuration')
@@ -646,6 +672,7 @@ func main(){
         invite=self.api('/api/master/agents/invitations',{'address':'lifecycle-agent','label':'persisted Agent label'})
         self.secrets.append(invite['inviteToken'])
         self.install('agent',token=invite['inviteToken'])
+        require(not (self.root/'agent/bin/oss-transfer-queue').exists(),'Agent installed a Master queue component')
         agent_before=self.pid('agent')
         nodes=self.api('/api/master/nodes')['nodes']
         require(len(nodes)==1 and nodes[0]['label']=='persisted Agent label','Agent enrollment did not persist')
@@ -810,6 +837,7 @@ func main(){
                 require(not any(p.exists() for p in (data/'agent.db',data/'agent.db.key',agent_config,self.agent_cli_path)),
                         'Agent uninstall left local state or credentials')
                 self.uninstall('master')
+                require(not companion.exists(),'Uninstall left the managed queue component')
                 require(not any(p.exists() for p in (self.root/'master/data/master.db',self.root/'master/data/master.db.key',config,self.cli_path)),
                         'Master uninstall left local state or credentials')
                 self.record('uninstall_deletes_only_its_own_local_state')

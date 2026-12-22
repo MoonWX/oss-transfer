@@ -291,6 +291,22 @@ echo "waiting=$agent_waiting_for_master"
         self.assertNotIn('private-endpoint-password', result.stderr)
         self.assertNotIn('timed out', result.stderr)
 
+    def test_service_start_errors_reach_installer_rollback_under_errexit(self):
+        source = INSTALLER.read_text()
+        start = source[source.index('start_service() {'):source.index('\nservice_pid() {')]
+        for platform, failure in [('linux', 'daemon-reload'), ('linux', 'start'), ('darwin', 'bootstrap'),
+                                  ('freebsd', 'onestart')]:
+            with self.subTest(platform=platform, failure=failure):
+                result = subprocess.run(['bash', '-c', """set -euo pipefail
+platform=$1; failure=$2; unit=fake_service; domain=test; service_name=test
+fake_service() { [[ "$1" != "$failure" ]]; }
+systemctl() { fake_service "$@"; }
+launchctl() { fake_service "$@"; }
+trap 'echo rollback; exit 7' ERR
+""" + start + '\nstart_service\n', 'test', platform, failure], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertEqual(result.stdout.strip(), 'rollback')
+
     def test_systemd_execution_failure_is_reported_without_waiting_for_restarts(self):
         result = self.run_shell('wait_ready', QA_MANAGER_STATUS='ExecMainStartTimestampMonotonic=101\nExecMainCode=1\nExecMainStatus=203')
         self.assertNotEqual(result.returncode, 0)
@@ -972,7 +988,7 @@ class ReinstallationTests(unittest.TestCase):
         end = self.source.index('\nif [[ -z "$release_url" && -z "$package_dir" ]]; then', start)
         body = '''set -euo pipefail
 role=$TEST_ROLE; service_name=$TEST_SERVICE; root_dir=$TEST_ROOT/app
-platform=linux; user_service=0; upgrade=0; uninstall=0; install_dir=; config_dir=; adopt_config=
+platform=linux; user_service=0; upgrade=0; uninstall=0; install_queue=0; install_dir=; config_dir=; adopt_config=
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 safe_path() { return 0; }
 metadata_field() { awk -F '\\t' -v key="$2" '$1==key {print $2}' "$1"; }

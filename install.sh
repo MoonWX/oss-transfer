@@ -395,7 +395,7 @@ transfer_version_older() {
 
 # END embedded download source
 # BEGIN embedded native installer
-# Generated from deploy/native/install.sh; used only when an offline package lacks native-install.sh.
+# Generated from deploy/native/install.sh; offline maintenance and installation fallback.
 transfer_embedded_native_installer() {
   cat <<'OSS_TRANSFER_EMBEDDED_NATIVE_INSTALLER'
 #!/usr/bin/env bash
@@ -815,6 +815,7 @@ master_url=
 token_stdin=0
 upgrade=0
 uninstall=0
+install_queue=0
 dry_run=0
 keep_data=0
 force=0
@@ -845,6 +846,9 @@ Usage: bash install.sh [--role master|agent] [--upgrade] [options]
   --version VERSION   Release version (default: latest)
   --package-dir DIR    Install verified files from a local release directory
   --upgrade            Back up and upgrade an existing installation
+  --install-queue      Add the bundled queue component offline, without a restart.
+                       Automatic for Linux and macOS amd64/arm64 Masters.
+                       Use --cli-path for a matching CLI in another directory.
   --adopt-config FILE   Install a service for stopped, existing Go data
   --cli-path FILE       CLI location (default: global when available)
   --replace-cli         Back up and replace an existing unmanaged CLI
@@ -878,6 +882,7 @@ while (($#)); do
     --token-stdin) token_stdin=1; shift;;
     --upgrade) upgrade=1; shift;;
     --uninstall) uninstall=1; shift;;
+    --install-queue) install_queue=1; shift;;
     --dry-run) dry_run=1; shift;;
     --keep-data) keep_data=1; shift;;
     --force) force=1; shift;;
@@ -895,7 +900,13 @@ fi
 export OSS_TRANSFER_INSTALL_LANG=$lang
 [[ -z "$role" || "$role" == master || "$role" == agent ]] || fail 'Role must be master or agent'
 [[ -z "$adopt_config" || "$upgrade" == 0 ]] || fail 'Choose --adopt-config or --upgrade'
-if ((uninstall)); then
+if ((install_queue)); then
+  [[ "${role:-master}" == master && "$source" == auto && "$requested_version" == latest && "$listen" == 0.0.0.0:1685 && "$startup_timeout" == 120 &&
+     -z "$adopt_config$release_url$package_dir$master_url$config_dir$data_dir$backup_dir" ]] &&
+    ((uninstall == 0 && upgrade == 0 && force == 0 && dry_run == 0 && keep_data == 0 && replace_cli == 0 && token_stdin == 0)) ||
+    fail "$(say 'Use --install-queue separately on a native Master.' '请在原生 Master 上单独使用 --install-queue。')"
+  role=master
+elif ((uninstall)); then
   # Uninstalling never downloads or installs anything.
   [[ "$source" == auto && "$listen" == 0.0.0.0:1685 && "$startup_timeout" == 120 && "$upgrade" == 0 && "$force" == 0 && "$replace_cli" == 0 && "$token_stdin" == 0 && -z "$adopt_config$release_url$package_dir$cli_path$master_url$config_dir$data_dir$backup_dir" && "$requested_version" == latest ]] ||
     fail "$(say '--uninstall accepts only --role, --dry-run, --keep-data, --service-name, --root-dir, --install-dir, --user, --lang and --yes' '--uninstall 只能与 --role、--dry-run、--keep-data、--service-name、--root-dir、--install-dir、--user、--lang 和 --yes 一起使用')"
@@ -1016,6 +1027,157 @@ discover_installations() {
       case "$installed_binary" in */oss-transfer-master|*/oss-transfer-agent) add_candidate "$(dirname "$installed_binary")";; esac
     done
   fi
+}
+# The optional driver lives in the platform CLI. Export it beside the Master
+# so publication is atomic even when TMPDIR is on a different filesystem.
+queue_stage=
+queue_path=
+queue_sha=
+queue_previous=
+queue_changed=0
+queue_supported() {
+  [[ "$role" == master && ( "$platform" == linux || "$platform" == darwin ) && ( "$arch" == amd64 || "$arch" == arm64 ) ]] &&
+    ! transfer_version_older "$version" 4.1.51
+}
+# Never execute a program selected by a writable record or path as root.
+queue_trusted() {
+  local path=$1 mode
+  [[ -f "$path" && ! -L "$path" && -O "$path" ]] || return 1
+  while [[ -n "$path" && "$path" != / ]]; do
+    if [[ "$platform" == darwin ]]; then mode=$(stat -Lf '%Lp' "$path") || return 1
+    else mode=$(stat -c '%a' "$path") || return 1; fi
+    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    [[ -O "$path" || ( "$platform" == darwin && -L "$path" ) ]] || return 1
+    (( (8#$mode & 0022) == 0 )) || [[ -d "$path" && -k "$path" ]] || return 1
+    ((EUID == 0)) || break
+    path=${path%/*}
+  done
+}
+clean_queue_stage() {
+  if [[ -n "${queue_stage:-}" ]]; then rm -rf -- "$queue_stage"; fi
+}
+# Only the program and its identity are consumed. Never treat names from the
+# checksum file as paths or execute an existing, unidentified companion.
+queue_digest() {
+  local folder=$1 name digest
+  [[ -d "$folder" && ! -L "$folder" && -f "$folder/SHA256SUMS" && ! -L "$folder/SHA256SUMS" ]] || return 1
+  for name in VERSION oss-transfer-queue; do
+    [[ -f "$folder/$name" && ! -L "$folder/$name" ]] || return 1
+    digest=$(awk -v name="$name" '$2==name && NF==2 {print $1}' "$folder/SHA256SUMS") || return 1
+    [[ "$digest" =~ ^[a-f0-9]{64}$ && $(sha256 "$folder/$name") == "$digest" ]] || return 1
+  done
+  printf '%s\n' "$digest"
+}
+queue_is_current() {
+  local digest
+  [[ -x "$queue_path" && -f "$metadata" && ! -L "$metadata" ]] && queue_trusted "$queue_path" || return 1
+  digest=$(metadata_field "$metadata" queueSHA256)
+  [[ "$digest" =~ ^[a-f0-9]{64}$ && $(sha256 "$queue_path") == "$digest" ]]
+}
+export_queue() {
+  # Older CLIs discover the Master even for this offline subcommand. Supply
+  # a loopback origin so a missing or stale connection file cannot block it.
+  OSS_TRANSFER_MASTER_SERVER=http://127.0.0.1:1 OSS_TRANSFER_LANG=en "$1" queue export "$2"
+}
+prepare_queue() {
+  local program=$1 cli=$2 bundle revision recorded='' old_cli
+  queue_path=$install_dir/oss-transfer-queue
+  if [[ -L "$queue_path" || -e "$queue_path" && ! -f "$queue_path" ]]; then
+    fail "$(say "Unsafe queue component path: $queue_path" "队列组件路径不是普通文件：$queue_path")"
+  fi
+  queue_stage=$(mktemp -d "$install_dir/.queue.XXXXXXXX")
+  bundle=$queue_stage/export
+  if ! export_queue "$cli" "$bundle" >"$queue_stage/export.log" 2>&1; then
+    if ((install_queue == 0)) && [[ ! -e "$queue_path" ]] && grep -Fq 'This CLI does not include the queue component.' "$queue_stage/export.log"; then
+      say 'This CLI has no external queue component. Skipping it.' '此 CLI 不含外部队列组件，已跳过。' >&2
+      return 0
+    fi
+    fail "$(say 'Cannot export the queue component. Check free space and use the CLI from the same official package as the Master.' '无法导出队列组件。请检查磁盘空间，并使用与 Master 同一正式包中的 CLI。')"
+  fi
+  queue_sha=$(queue_digest "$bundle") || fail "$(say 'Queue component checksum mismatch.' '队列组件校验失败。')"
+  queue_identity=$("$program" --version)
+  "$cli" --version --json > "$queue_stage/cli.json"
+  revision=$(awk '$1=="Commit:" {print $2}' "$bundle/VERSION")
+  [[ -n "$revision" && "$queue_identity" == "oss-transfer-master $version ($revision, built "* &&
+     $(awk '$1=="Version:" {print $2}' "$bundle/VERSION") == "$version" &&
+     $(awk '$1=="Platform:" {print $2}' "$bundle/VERSION") == "$platform/$arch" &&
+     $(config_field "$queue_stage/cli.json" version) == "$version" &&
+     $(config_field "$queue_stage/cli.json" commit) == "$revision" &&
+     $("$bundle/oss-transfer-queue" --version) == "oss-transfer-queue $version ($revision) "* ]] ||
+    fail "$(say 'Master, CLI and queue component builds differ. Use the same platform package.' 'Master、CLI 和队列组件的版本、提交号或平台不符，请使用同一平台包。')"
+  chmod 755 "$bundle/oss-transfer-queue"
+  if [[ -f "$queue_path" ]]; then
+    queue_trusted "$queue_path" || fail "$(say "Unsafe queue component permissions: $queue_path" "队列组件权限不安全：$queue_path")"
+    queue_previous=$(sha256 "$queue_path")
+    if [[ "$queue_previous" == "$queue_sha" && -x "$queue_path" ]]; then return 0; fi
+    if [[ -f "$metadata" && ! -L "$metadata" ]]; then recorded=$(metadata_field "$metadata" queueSHA256); fi
+    if [[ "$queue_previous" != "$recorded" ]]; then
+      # Older scripts did not record the driver. Accept a manual export only
+      # if it is byte-for-byte identical to the old managed CLI's payload.
+      old_cli=${previous_cli:-}
+      [[ "$cli" != "$cli_path" && -z "$recorded" && -n "$old_cli" && "$old_cli" == "$cli_path" ]] &&
+        queue_trusted "$metadata" && queue_trusted "$old_cli" &&
+        export_queue "$old_cli" "$queue_stage/old" >/dev/null 2>&1 &&
+        [[ $(queue_digest "$queue_stage/old") == "$queue_previous" ]] ||
+        fail "$(say "Unrecognized file kept at $queue_path. Check it and move it aside before retrying." "已保留来源不明的文件 $queue_path，请核实并移走后重试。")"
+    fi
+  fi
+}
+publish_queue() {
+  local ready=$queue_stage/export/oss-transfer-queue
+  if [[ -n "$queue_previous" ]]; then
+    [[ -f "$queue_path" && ! -L "$queue_path" && $(sha256 "$queue_path") == "$queue_previous" ]] || return 1
+    if [[ "$queue_previous" == "$queue_sha" && -x "$queue_path" ]]; then return 0; fi
+    mv -f "$ready" "$queue_path" || return 1
+  elif [[ "$platform" == linux ]]; then
+    ln -T "$ready" "$queue_path" || return 1
+  else
+    ln -h "$ready" "$queue_path" && [[ "$ready" -ef "$queue_path" ]] || return 1
+  fi
+  queue_changed=1
+}
+# Repair only the companion of an installed Master, without a release lookup,
+# service-manager calls, a database backup, or rewriting the CLI and config.
+repair_queue() {
+  local original
+  safe_path "$install_dir"
+  metadata=$install_dir/install.tsv
+  binary=$install_dir/oss-transfer-master
+  queue_path=$install_dir/oss-transfer-queue
+  queue_trusted "$metadata" && queue_trusted "$binary" && [[ -x "$binary" && $(metadata_field "$metadata" role) == master ]] ||
+    fail "$(say "No trusted Master installation in $install_dir." "$install_dir 下没有可信的 Master 安装记录或程序。")"
+  original=$(sha256 "$metadata")
+  service_name=${service_name:-$(metadata_field "$metadata" serviceName)}
+  [[ "$service_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ && "$service_name" == "$(metadata_field "$metadata" serviceName)" ]] ||
+    fail "$(say 'Master service name mismatch.' 'Master 服务名不匹配。')"
+  version=$(metadata_field "$metadata" version)
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] && queue_supported ||
+    fail "$(say 'Use a supported Linux or macOS amd64/arm64 Master package with a bundled CLI.' '请使用包含队列组件的 Linux 或 macOS amd64、arm64 正式包。')"
+  cli_path=${cli_path:-$(metadata_field "$metadata" cliPath)}
+  [[ -n "$cli_path" ]] || cli_path=$install_dir/oss-transfer-cli
+  safe_path "$(dirname "$cli_path")"
+  [[ "$cli_path" == */oss-transfer-cli && -x "$cli_path" ]] && queue_trusted "$cli_path" ||
+    fail "$(say 'Missing or unsafe CLI. Pass --cli-path with the matching oss-transfer-cli.' 'CLI 缺失或权限不安全，请用 --cli-path 指定配套的 oss-transfer-cli。')"
+  prepare_queue "$binary" "$cli_path"
+  [[ -n "$queue_sha" ]] || return 0
+  if [[ "$queue_previous" == "$queue_sha" && -x "$queue_path" ]]; then
+    say "Queue component v$version is already installed." "队列组件 v$version 已安装。"
+    report_result unchanged
+    return 0
+  fi
+  awk -F '\t' '$1!="queueSHA256"' "$metadata" > "$queue_stage/install.tsv"
+  printf 'queueSHA256\t%s\n' "$queue_sha" >> "$queue_stage/install.tsv"
+  if [[ -n "$queue_previous" ]]; then ln "$queue_path" "$queue_stage/previous"; fi
+  [[ ! -L "$metadata" && $(sha256 "$metadata") == "$original" && ! -L "$binary" && $("$binary" --version) == "$queue_identity" ]] ||
+    fail "$(say 'Installation changed. Retry after the upgrade.' '安装记录已变化，请在升级完成后重试。')"
+  publish_queue || fail "$(say 'Cannot install the queue component.' '无法安装队列组件。')"
+  if ! mv -f "$queue_stage/install.tsv" "$metadata"; then
+    if [[ -f "$queue_stage/previous" ]]; then mv -f "$queue_stage/previous" "$queue_path"
+    elif [[ "$queue_path" -ef "$queue_stage/export/oss-transfer-queue" ]]; then rm -f -- "$queue_path"; fi
+    fail "$(say 'Could not save the queue installation record.' '无法更新队列安装记录。')"
+  fi
+  say "Queue component v$version installed. No Master restart needed." "队列组件 v$version 已安装，无需重启 Master。"
+  report_result installed
 }
 # BEGIN uninstall
 # BEGIN embedded data cleanup
@@ -1191,6 +1353,15 @@ plan_uninstall() {
   [[ "$item_role" == agent ]] && uninstall_agent=1
   [[ "$item_role" == master ]] && uninstall_master=1
   plan_remove_file "$binary" "$(say Program 程序)"
+  local companion=$directory/oss-transfer-queue digest
+  if [[ "$item_role" == master && ( -e "$companion" || -L "$companion" ) ]]; then
+    digest=$(metadata_field "$metadata" queueSHA256)
+    if [[ "$digest" =~ ^[a-f0-9]{64}$ && -f "$companion" && ! -L "$companion" && $(sha256 "$companion") == "$digest" ]]; then
+      plan_remove_file "$companion" "$(say 'Queue component' 队列组件)"
+    else
+      uninstall_kept+=("$(say 'Unmanaged or modified queue component' '手动部署或已变更的队列组件'): $companion")
+    fi
+  fi
   plan_remove_file "$metadata" "$(say 'Installation record' 安装记录)"
   if [[ -n "$item_cli" ]]; then
     shared=
@@ -1386,7 +1557,7 @@ run_uninstall() {
           # Upgrade backups can contain operator notes or unrelated files.
           # Remove only the files produced by the installer and its helper.
           local saved
-          for saved in database database.key backup.json service.json install.tsv unit binary cli \
+          for saved in database database.key backup.json service.json install.tsv unit binary queue cli \
                        cli.cluster.json cli.local-auth.json data-cli.cluster.json data-cli.local-auth.json; do
             [[ -f "$leftover/$saved" && ! -L "$leftover/$saved" ]] || continue
             rm -f -- "$leftover/$saved"
@@ -1428,6 +1599,24 @@ root_dir=${root_dir:-$(default_root)}
 if ((uninstall)); then
   safe_path "$root_dir"
   run_uninstall
+  exit 0
+fi
+if ((install_queue)); then
+  safe_path "$root_dir"
+  if [[ -z "$install_dir" ]]; then
+    discover_installations master "$service_name"
+    if ((root_explicit)); then
+      want_role=master want_service=$service_name add_candidate "$root_dir/master"
+    fi
+    ((${#candidates[@]})) || fail "$(say 'No managed Master found. Specify --install-dir with the Master program directory.' '未找到已安装的 Master，请用 --install-dir 指定 Master 程序目录。')"
+    if ((${#candidates[@]} != 1)); then
+      printf '  %s\n' "${candidates[@]}" >&2
+      fail "$(say 'Multiple Masters found. Select one with --service-name or --install-dir.' '发现多个 Master，请用 --service-name 或 --install-dir 选择。')"
+    fi
+    install_dir=${candidates[0]}
+  fi
+  trap clean_queue_stage EXIT
+  repair_queue
   exit 0
 fi
 if ((upgrade == 0)); then role=${role:-master}; fi
@@ -1760,6 +1949,7 @@ had_unit=0
 [[ ! -f "$unit" ]] || had_unit=1
 cleanup() {
   local result=$?
+  if [[ -n "${queue_stage:-}" ]]; then clean_queue_stage; fi
   rm -rf -- "$work"
   [[ -z "${local_stage:-}" ]] || rm -rf -- "$local_stage"
   if [[ -n "$backup" && -d "$backup" ]]; then printf 'Backup retained: %s\n' "$backup" >&2; fi
@@ -1855,6 +2045,14 @@ print_current_installation() {
   printf 'Tasks: %q task list\n' "$cli_path"
 }
 if installation_current; then
+  queue_path=$install_dir/oss-transfer-queue
+  if queue_supported && ! queue_is_current; then
+    repair_queue
+    if ((queue_changed)); then
+      print_current_installation
+      exit 0
+    fi
+  fi
   if ((yes == 0)) && { : </dev/tty; } 2>/dev/null; then
     read -r -p "$(say "$service_name v$version is already installed and running. Reinstall it anyway? [y/N] " "$service_name v$version 已安装且正在运行。仍要重新安装吗？[y/N] ")" answer </dev/tty
     if [[ "$answer" != y && "$answer" != Y ]]; then
@@ -2033,12 +2231,12 @@ finish_backup() {
     for path in "$backup"/* "$backup"/.[!.]* "$backup"/..?*; do
       [[ -e "$path" || -L "$path" ]] || continue
       name=${path##*/}
-      if [[ "$name" != database && "$name" != database.key && "$name" != service.json && "$name" != cli && "$name" != cli.cluster.json && "$name" != cli.local-auth.json && "$name" != data-cli.cluster.json && "$name" != data-cli.local-auth.json && "$name" != binary && "$name" != install.tsv && "$name" != unit || ! -f "$path" || -L "$path" ]]; then
+      if [[ "$name" != database && "$name" != database.key && "$name" != service.json && "$name" != cli && "$name" != cli.cluster.json && "$name" != cli.local-auth.json && "$name" != data-cli.cluster.json && "$name" != data-cli.local-auth.json && "$name" != binary && "$name" != queue && "$name" != install.tsv && "$name" != unit || ! -f "$path" || -L "$path" ]]; then
         printf 'Warning: unexpected temporary backup contents; retained %s.\n' "$backup" >&2
         return 0
       fi
     done
-    if ! rm -f -- "$backup/database" "$backup/database.key" "$backup/service.json" "$backup/cli" "$backup/cli.cluster.json" "$backup/cli.local-auth.json" "$backup/data-cli.cluster.json" "$backup/data-cli.local-auth.json" "$backup/binary" "$backup/install.tsv" "$backup/unit" || ! rmdir -- "$backup"; then
+    if ! rm -f -- "$backup/database" "$backup/database.key" "$backup/service.json" "$backup/cli" "$backup/cli.cluster.json" "$backup/cli.local-auth.json" "$backup/data-cli.cluster.json" "$backup/data-cli.local-auth.json" "$backup/binary" "$backup/queue" "$backup/install.tsv" "$backup/unit" || ! rmdir -- "$backup"; then
       printf 'Warning: could not remove temporary backup: %s\n' "$backup" >&2
     fi
   fi
@@ -2054,7 +2252,7 @@ check_backup_space() {
     fail "Cannot write to backup directory: $backup_dir. The service has not been stopped."
   fi
   rm -f -- "$probe" || fail "Cannot remove backup directory probe: $backup_dir. The service has not been stopped."
-  for path in "$database" "$database.key" "$binary" "$cli_path" "$cli_path.cluster.json" "$cli_path.local-auth.json" "$data_dir/cli-cluster.json" "$data_dir/cli-local-auth.json"; do
+  for path in "$database" "$database.key" "$binary" "${queue_path:-}" "$cli_path" "$cli_path.cluster.json" "$cli_path.local-auth.json" "$data_dir/cli-cluster.json" "$data_dir/cli-local-auth.json"; do
     [[ -f "$path" ]] || continue
     size=$(LC_ALL=C ls -ln "$path" | awk '{print $5}')
     [[ "$size" =~ ^[0-9]+$ ]] || fail "Cannot determine backup size: $path"
@@ -2093,7 +2291,16 @@ stop_service() {
   fi
 }
 start_service() {
-  if [[ "$platform" == linux ]]; then systemctl daemon-reload; systemctl start "$service_name"; elif [[ "$platform" == freebsd ]]; then "$unit" onestart; else launchctl bootstrap "$domain" "$unit"; fi
+  # Return failures to the caller's ERR trap. With errexit, a failing
+  # simple command inside this function can otherwise bypass rollback.
+  if [[ "$platform" == linux ]]; then
+    systemctl daemon-reload || return 1
+    systemctl start "$service_name" || return 1
+  elif [[ "$platform" == freebsd ]]; then
+    "$unit" onestart || return 1
+  else
+    launchctl bootstrap "$domain" "$unit" || return 1
+  fi
 }
 service_pid() {
   if [[ "$platform" == linux ]]; then systemd_property "$service_name" MainPID; elif [[ "$platform" == freebsd ]]; then if [[ -f "$child_pidfile" && ! -L "$child_pidfile" ]]; then cat "$child_pidfile"; fi; else launchctl print "$domain/$service_name" 2>/dev/null | awk '$1=="pid" && $2=="=" {print $3;exit}'; fi
@@ -2184,13 +2391,13 @@ check_listener() {
 }
 prepare_start() {
   agent_waiting_for_master=0
-  launch_id=$(nonce)
+  launch_id=$(nonce) || return 1
   startup_log_lines=0
-  [[ ! -f "$log_file" ]] || startup_log_lines=$(wc -l < "$log_file" | tr -d ' ')
+  [[ ! -f "$log_file" ]] || startup_log_lines=$(wc -l < "$log_file" | tr -d ' ') || return 1
   startup_previous_attempt=
   if [[ "$platform" == linux ]]; then startup_previous_attempt=$(systemd_property "$service_name" ExecMainStartTimestampMonotonic 2>/dev/null || true); fi
-  mkdir -p "$data_dir/runtime"; chmod 700 "$data_dir/runtime"
-  printf '%s\n' "$launch_id" > "$ready_file.request"; chmod 600 "$ready_file.request"
+  mkdir -p "$data_dir/runtime" && chmod 700 "$data_dir/runtime" || return 1
+  printf '%s\n' "$launch_id" > "$ready_file.request" && chmod 600 "$ready_file.request" || return 1
 }
 startup_failure() {
   local status attempt code value detail
@@ -2358,6 +2565,15 @@ rollback() {
     printf 'Rollback stopped: the service could not be stopped. Current files retained; backup: %s\n' "$backup" >&2
     exit 1
   fi
+  if ((${queue_changed:-0})); then
+    if [[ -n "$queue_previous" ]]; then
+      if ! cp -p "$backup/queue" "$queue_stage/restore" || ! mv -f "$queue_stage/restore" "$queue_path"; then
+        printf 'Queue rollback failed; backup: %s\n' "$backup" >&2; exit 1
+      fi
+    elif [[ "$queue_path" -ef "$queue_stage/export/oss-transfer-queue" ]]; then
+      rm -f -- "$queue_path"
+    fi
+  fi
   if ((cli_changed)); then
     if ((had_cli)); then
       if ! cp -p "$backup/cli" "$cli_path.restore" || ! mv -f "$cli_path.restore" "$cli_path"; then
@@ -2379,8 +2595,7 @@ rollback() {
     if [[ -f "$backup/unit" ]]; then cp -p "$backup/unit" "$unit"; else rm -f "$unit"; fi
     if [[ "$platform" == linux ]]; then systemctl daemon-reload; fi
     if ((was_active)) && [[ -f "$backup/binary" ]]; then
-      prepare_start
-      if start_service && wait_ready; then finish_agent_maintenance;
+      if prepare_start && start_service && wait_ready; then finish_agent_maintenance;
       else printf 'Rollback files restored, but the original service did not become ready. Check %s\n' "$log_file" >&2; fi
     fi
   else
@@ -2411,6 +2626,11 @@ rollback() {
   exit "$result"
 }
 check_listener
+# Finish the export and verify the driver before stopping an existing service.
+if queue_supported; then
+  mkdir -p "$install_dir"
+  prepare_queue "$work/$filename" "$work/$cli_filename"
+fi
 if ((existed)); then
   maintain_backups prune || true
 fi
@@ -2424,6 +2644,9 @@ if ((existed)); then
   owned_backup=$backup
   printf '%s: %s\n' "$(say 'Backup' '备份')" "$backup"
   if [[ -f "$binary" ]]; then cp -p "$binary" "$backup/binary"; fi
+  if [[ -n "$queue_previous" && ( "$queue_previous" != "$queue_sha" || ! -x "$queue_path" ) ]]; then
+    cp -p "$queue_path" "$backup/queue"
+  fi
   cp -p "$config" "$backup/service.json"
   if [[ -f "$metadata" ]]; then cp -p "$metadata" "$backup/install.tsv"; fi
   if [[ -f "$unit" ]]; then cp -p "$unit" "$backup/unit"; fi
@@ -2474,9 +2697,11 @@ cp "$work/$cli_filename" "$cli_path.new"
 chmod 755 "$cli_path.new"
 mv -f "$cli_path.new" "$cli_path"
 cli_changed=1
+if [[ -n "$queue_sha" ]]; then publish_queue; fi
 if ((existed == 0)); then cp "$work/service.json" "$config"; chmod 600 "$config"; fi
 printf 'role\t%s\nserviceName\t%s\nconfig\t%s\nunit\t%s\nversion\t%s\n' "$role" "$service_name" "$config" "$unit" "$version" > "$metadata"
 printf 'cliPath\t%s\nbackupDir\t%s\ndataDir\t%s\n' "$cli_path" "$backup_dir" "$data_dir" >> "$metadata"
+if [[ -n "${queue_sha:-}" ]]; then printf 'queueSHA256\t%s\n' "$queue_sha" >> "$metadata"; fi
 if [[ "$install_dir" == "$root_dir/$role/bin" && "$config_dir" == "$root_dir/$role/config" && "$data_dir" == "$root_dir/$role/data" ]]; then
   printf 'rootDir\t%s\n' "$root_dir" >> "$metadata"
 fi
@@ -2580,6 +2805,7 @@ printf '\n%s: %s\n%s: %s\n%s: %s\n' "$(say 'Service' '服务')" "$service_name" 
 printf 'Installation: %s\n' "$install_dir"
 printf 'CLI: %s\n' "$cli_path"
 printf 'Tasks: %q task list\n' "$cli_path"
+if [[ -n "$queue_sha" ]]; then printf '%s: %s\n' "$(say 'Queue component' 队列组件)" "$queue_path"; fi
 if ((agent_waiting_for_master)); then
   printf '\n=== %s %s · %s ===\n' "$role" "$version" "$(say 'Upgraded locally, waiting for the Master. The Agent will reconnect automatically.' '本机升级完成，等待连接 Master。Agent 会自动重连。')"
 else
@@ -2671,7 +2897,7 @@ transfer_prune_state() {
 lang='' role='' method='' version=latest source=auto release_url='' package_dir='' yes=0 upgrade=0 user_service=0 answer=''
 install_dir='' data_dir='' cli_path='' service_name='' master_url='' join_url='' files_dir='' image='' port=1685
 listen='' adopt_config='' root_dir='' with_agent='' config_dir=''
-replace_cli=0 token_stdin=0 no_deps=0 uninstall=0 keep_data=0 dry_run=0 force=0
+replace_cli=0 token_stdin=0 no_deps=0 uninstall=0 install_queue=0 keep_data=0 dry_run=0 force=0
 prepared_github=0
 local_package_dir=''
 native_args=()
@@ -2697,6 +2923,9 @@ Usage: bash install.sh [options]
   --files-dir DIR                Agent Docker bind mount (same path inside)
   --image IMAGE                  Docker image override
   --upgrade                     Discover, back up and upgrade installed native services
+  --install-queue               Add the native Master queue component offline
+                                without a restart. Automatic on Linux and macOS
+                                amd64/arm64. Use --cli-path for a matching CLI.
   --cli-path PATH --replace-cli  CLI location and explicit backup/replacement
   --install-dir DIR --config-dir DIR --data-dir DIR --backup-dir DIR
   --service-name NAME --adopt-config FILE --listen HOST:PORT
@@ -2733,6 +2962,7 @@ while (($#)); do
     --token-stdin) token_stdin=1; shift;;
     --no-deps) no_deps=1; shift;;
     --uninstall) uninstall=1; shift;;
+    --install-queue) install_queue=1; shift;;
     --dry-run) dry_run=1; shift;;
     --keep-data) keep_data=1; shift;;
     --force) force=1; shift;;
@@ -2861,9 +3091,33 @@ uninstall_compose() {
     say 'Docker Compose installation removed. The Docker image is kept; remove it with docker image rm if it is no longer needed.' 'Docker Compose 安装已卸载。Docker 镜像已保留，如不再需要可用 docker image rm 删除。'
   fi
 }
+# Both maintenance operations work with a piped copy of this script alone.
+run_embedded_native() {
+  local field value
+  local -a args=("$@" --lang "$lang")
+  for field in role root_dir install_dir service_name cli_path; do
+    value=${!field}
+    [[ -z "$value" ]] || args+=("--${field//_/-}" "$value")
+  done
+  ((keep_data == 0)) || args+=(--keep-data)
+  ((dry_run == 0)) || args+=(--dry-run)
+  ((yes == 0)) || args+=(--yes)
+  ((user_service == 0)) || args+=(--user)
+  maintenance_stage=$(mktemp -d "${TMPDIR:-/tmp}/oss-transfer-maintenance.XXXXXX")
+  trap 'rm -rf -- "$maintenance_stage"' EXIT
+  transfer_embedded_native_installer > "$maintenance_stage/native-install.sh"
+  bash "$maintenance_stage/native-install.sh" "${args[@]}"
+}
+run_install_queue() {
+  [[ "${role:-master}" == master && "${method:-native}" == native && "$version" == latest && "$source" == auto && "$port" == 1685 &&
+     -z "$package_dir$release_url$join_url$master_url$files_dir$image$listen$adopt_config$config_dir$data_dir$with_agent" ]] &&
+    ((uninstall == 0 && upgrade == 0 && force == 0 && no_deps == 0 && replace_cli == 0 && token_stdin == 0 && ${#native_args[@]} == 0)) ||
+    fail "$(say 'Use --install-queue separately on a native Master.' '请在原生 Master 上单独使用 --install-queue。')"
+  run_embedded_native --install-queue
+  exit 0
+}
 run_uninstall() {
-  local field value selected
-  local -a uninstall_args
+  local selected
   [[ -z "$role" || "$role" == master || "$role" == agent ]] || fail 'Role must be master or agent'
   [[ -z "$package_dir$release_url$join_url$master_url$files_dir$image$cli_path$listen$adopt_config$config_dir$with_agent" &&
      "$version" == latest && "$source" == auto && "$port" == 1685 ]] &&
@@ -2878,19 +3132,7 @@ run_uninstall() {
   # Nothing is downloaded: the native uninstaller is embedded in this file.
   if [[ "$method" == compose ]]; then uninstall_compose; exit 0; fi
   [[ -z "$method" || "$method" == native ]] || fail 'Invalid deployment method'
-  uninstall_args=(--uninstall --lang "$lang")
-  for field in role root_dir install_dir service_name; do
-    value=${!field}
-    [[ -z "$value" ]] || uninstall_args+=("--${field//_/-}" "$value")
-  done
-  ((keep_data == 0)) || uninstall_args+=(--keep-data)
-  ((dry_run == 0)) || uninstall_args+=(--dry-run)
-  ((yes == 0)) || uninstall_args+=(--yes)
-  ((user_service == 0)) || uninstall_args+=(--user)
-  uninstall_stage=$(mktemp -d "${TMPDIR:-/tmp}/oss-transfer-uninstall.XXXXXX")
-  trap 'rm -rf -- "$uninstall_stage"' EXIT
-  transfer_embedded_native_installer > "$uninstall_stage/native-install.sh"
-  bash "$uninstall_stage/native-install.sh" "${uninstall_args[@]}"
+  run_embedded_native --uninstall
   for selected in master agent; do
     if [[ -f "/opt/oss-transfer-compose/$selected/docker-compose.yml" ]]; then
       say "A Docker Compose $selected installation also exists; remove it with --uninstall --method compose." "此主机还有 Docker Compose 方式安装的 ${selected}，可使用 --uninstall --method compose 卸载。"
@@ -2909,6 +3151,7 @@ uninstall_menu() {
   case "$answer" in 1) keep_data=1;; 2) keep_data=0;; *) fail 'Choose 1 or 2';; esac
   run_uninstall
 }
+if ((install_queue)); then run_install_queue; fi
 if ((uninstall)); then run_uninstall; fi
 # A copied offline bundle beside this installer (or in the current directory)
 # is installed directly; nothing is downloaded. --source forces a download.
@@ -2982,8 +3225,18 @@ if ((interactive && upgrade == 0)) && [[ -z "$role$method$package_dir$release_ur
     [[ -z $(existing_install_dir "$candidate") ]] || installed+=" $candidate"
   done
   if [[ -n "$installed" ]]; then
-    prompt answer "$(say "Installed:$installed. 1 Upgrade / 2 Install another role / 3 Uninstall" "已安装：${installed}。1 升级 / 2 安装其他角色 / 3 卸载")" 1
-    case "$answer" in 1) upgrade=1;; 2) :;; 3) uninstall_menu;; *) fail 'Choose 1, 2 or 3';; esac
+    choices=$(say "Installed:$installed. 1 Upgrade / 2 Install another role / 3 Uninstall" "已安装：${installed}。1 升级 / 2 安装其他角色 / 3 卸载")
+    if [[ "$installed" == *master* && "$platform" != freebsd && ( "$arch" == amd64 || "$arch" == arm64 ) ]]; then
+      choices+=$(say ' / 4 Install queue component' ' / 4 补装队列组件')
+    fi
+    prompt answer "$choices" 1
+    case "$answer" in
+      1) upgrade=1;;
+      2) :;;
+      3) uninstall_menu;;
+      4) run_install_queue;;
+      *) fail "$(say 'Invalid selection.' '选项无效。')";;
+    esac
     if [[ "$upgrade" == 1 && "$installed" == *master* && "$installed" != *agent* && -z "$with_agent" ]]; then
       prompt answer "$(say 'Also install a local Agent? y / n' '同时补装本机 Agent？y / n')" y
       case "$answer" in y|Y) with_agent=1; role=master;; n|N) with_agent=0;; *) fail 'Choose y or n';; esac
@@ -3339,6 +3592,15 @@ if [[ "$method" == native ]]; then
   [[ "$checksum" =~ ^[a-f0-9]{64}$ && "$size" =~ ^[0-9]+$ && "$asset" != *$'\n'* ]] || fail 'Native installer missing from manifest'
   fetch native-install.sh
   [[ $(sha256 "$stage/native-install.sh") == "$checksum" && $(wc -c < "$stage/native-install.sh" | tr -d ' ') == "$size" ]] || fail 'Native installer checksum mismatch'
+  native_runner=$stage/native-install.sh
+  # These releases already shipped the driver inside the CLI, but their
+  # installer left it there. Keep the pinned release and its verified files
+  # intact. Use this script's native logic for the Master transaction.
+  if [[ "$role" != agent && "$version" =~ ^4\.1\.5[1-6]$ && "$platform" != freebsd && ( "$arch" == amd64 || "$arch" == arm64 ) ]] &&
+     ! grep -Fq -- '--install-queue' "$native_runner"; then
+    native_runner=$stage/embedded-native-install.sh
+    transfer_embedded_native_installer > "$native_runner"
+  fi
   [[ -z "$root_dir" ]] || native_args+=(--root-dir "$root_dir")
   [[ -z "$config_dir" ]] || native_args+=(--config-dir "$config_dir")
   # Refuse to put an older release over data a newer one last used, unless
@@ -3375,7 +3637,7 @@ if [[ "$method" == native ]]; then
     done
     ((user_service == 0)) || native_args+=(--user)
     ((yes == 0)) || native_args+=(--yes)
-    bash "$stage/native-install.sh" "${native_args[@]}" | tee "$stage/native-install.log" | native_output
+    bash "$native_runner" "${native_args[@]}" | tee "$stage/native-install.log" | native_output
     if ((with_agent)); then install_local_agent
     elif nothing_changed; then print_nothing_changed; fi
     exit 0
@@ -3427,7 +3689,7 @@ if [[ "$method" == native ]]; then
   enrollment_input
   [[ -z "$master_url" ]] || native_args+=(--master-url "$master_url")
   ((token_stdin == 0)) || native_args+=(--token-stdin)
-  bash "$stage/native-install.sh" "${native_args[@]}" | tee "$stage/native-install.log" | native_output
+  bash "$native_runner" "${native_args[@]}" | tee "$stage/native-install.log" | native_output
   if ((with_agent)); then install_local_agent
   elif nothing_changed; then print_nothing_changed; fi
   exit 0

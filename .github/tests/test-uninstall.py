@@ -4,6 +4,7 @@
 Uninstall functions run against fixture installations in a temporary
 directory with a recording systemctl; no service on the test host is touched.
 """
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -31,7 +32,7 @@ def function_source(source, name):
 
 def uninstall_functions():
     source = NATIVE.read_text()
-    names = ('say', 'safe_path', 'metadata_field', 'config_field', 'default_root', 'add_candidate', 'discover_installations')
+    names = ('say', 'safe_path', 'sha256', 'metadata_field', 'config_field', 'default_root', 'add_candidate', 'discover_installations')
     block = source[source.index('# BEGIN uninstall\n'):source.index('# END uninstall\n')]
     return ''.join(function_source(source, name) for name in names) + block
 
@@ -108,6 +109,27 @@ run_uninstall
 class UninstallTests(unittest.TestCase):
     def setUp(self):
         self.fixture = Fixture(self)
+
+    def test_only_remove_an_unchanged_registered_queue_component(self):
+        for state in ('owned', 'manual', 'changed', 'symlink'):
+            with self.subTest(state=state):
+                f = Fixture(self)
+                master = f.install('master')
+                driver = master['install'] / 'oss-transfer-queue'
+                driver.write_bytes(b'original')
+                if state != 'manual':
+                    with (master['install'] / 'install.tsv').open('a') as record:
+                        record.write('queueSHA256\t' + hashlib.sha256(driver.read_bytes()).hexdigest() + '\n')
+                if state == 'changed':
+                    driver.write_bytes(b'replaced')
+                if state == 'symlink':
+                    driver.rename(f.base / 'outside')
+                    driver.symlink_to(f.base / 'outside')
+                result = f.uninstall(role='master', keep_data=1)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(driver.exists(), state != 'owned')
+                if state == 'symlink':
+                    self.assertEqual((f.base / 'outside').read_bytes(), b'original')
 
     def test_agent_uninstall_lists_and_removes_only_that_installation(self):
         f = self.fixture

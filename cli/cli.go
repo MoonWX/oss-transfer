@@ -97,7 +97,9 @@ func parseGlobals(args []string) (globalOptions, error) {
 			o.args = append(o.args, arg)
 		}
 	}
-	if len(o.args) > 0 && o.args[0] == "config" {
+	// Offline commands must work before a Master has published its local
+	// connection, including while repairing a partial installation.
+	if len(o.args) > 0 && (o.args[0] == "config" || o.args[0] == "queue") {
 		return o, nil
 	}
 	if o.version || o.help || len(o.args) == 0 || o.args[0] == "help" {

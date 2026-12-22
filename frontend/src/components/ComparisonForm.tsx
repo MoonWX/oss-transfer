@@ -38,6 +38,7 @@ import { HelpDetails } from "./Common";
 import SelectField from "./SelectField";
 import {
   ComparisonTargets,
+  modeWarning,
   boundOptions,
   preferredNode,
   type ComparisonGroupPlan,
@@ -325,17 +326,6 @@ function SideFields({
       </Stack>
     </Box>
   );
-}
-
-function modeWarning(mode: string) {
-  switch (mode) {
-    case "size-only":
-      return t("大小相同的文件，内容也可能不同。");
-    case "content":
-      return t("SHA-256 会读取两端内容，可能产生流量费用。");
-    default:
-      return t("元数据一致不代表内容一致。");
-  }
 }
 
 function methodDetail(mode: string) {

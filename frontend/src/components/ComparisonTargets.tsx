@@ -49,7 +49,7 @@ export function preferredNode(
   return shared ? (options.find((o) => !o.offline)?.value ?? "") : "";
 }
 
-type Target = {
+export type Target = {
   taskId: number;
   bucket?: string;
   expected: number;
@@ -58,7 +58,8 @@ type Target = {
   sharedUnchecked?: boolean;
 };
 export type ComparisonGroupPlan = { token: string; targets: Target[] };
-type Part = {
+export type Part = {
+  destination?: string;
   taskId: number;
   node?: string;
   id?: string;
@@ -78,8 +79,23 @@ type Run = {
   parts: Part[];
 };
 
-function reason(code?: string) {
+export function modeWarning(mode: string) {
+  switch (mode) {
+    case "size-only":
+      return t("大小相同的文件，内容也可能不同。");
+    case "content":
+      return t("SHA-256 会读取两端内容，可能产生流量费用。");
+    default:
+      return t("元数据一致不代表内容一致。");
+  }
+}
+
+export function comparisonReason(code?: string) {
   switch (code) {
+    case "CANCELED":
+      return t("已取消");
+    case "NO_MATCH":
+      return t("没有符合任务筛选条件的对象。");
     case "OFFLINE":
       return t("节点离线，无法确认比对结果。");
     case "UPGRADE":
@@ -101,7 +117,7 @@ function reason(code?: string) {
   }
 }
 
-function status(part: Part, mode: string, expected: number) {
+export function comparisonStatus(part: Part, mode: string, expected?: number) {
   if (part.status === "PENDING")
     return (
       <Typography variant="body2" color="text.secondary">
@@ -117,7 +133,7 @@ function status(part: Part, mode: string, expected: number) {
   if (part.status === "EMPTY") return null;
   if (
     part.status !== "COMPLETED" ||
-    part.compared !== expected ||
+    (expected !== undefined && part.compared !== expected) ||
     (part.unverified && part.compared === part.matched)
   )
     return (
@@ -148,6 +164,35 @@ function status(part: Part, mode: string, expected: number) {
               : t("内容一致")
       }
     />
+  );
+}
+
+export function ComparisonMethod({
+  mode,
+  onChange,
+  disabled,
+  metadata,
+}: {
+  mode: string;
+  onChange: (value: string) => void;
+  disabled: boolean;
+  metadata: boolean;
+}) {
+  return (
+    <SelectField
+      size="small"
+      label={t("比对方式")}
+      sx={{ width: { xs: "100%", sm: 220 }, flexShrink: 0 }}
+      value={mode}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <MenuItem value="size-only">{t("仅比较大小")}</MenuItem>
+      {metadata && (
+        <MenuItem value="metadata">{t("元数据（不读取内容）")}</MenuItem>
+      )}
+      <MenuItem value="content">{t("内容 SHA-256（流式）")}</MenuItem>
+    </SelectField>
   );
 }
 
@@ -298,20 +343,12 @@ export function ComparisonTargets({
               {children}
             </Stack>
           </Stack>
-          <SelectField
-            size="small"
-            label={t("比对方式")}
-            sx={{ width: { xs: "100%", sm: 220 }, flexShrink: 0 }}
-            value={mode}
+          <ComparisonMethod
+            mode={mode}
+            onChange={setChoice}
             disabled={busy}
-            onChange={(e) => setChoice(e.target.value)}
-          >
-            <MenuItem value="size-only">{t("仅比较大小")}</MenuItem>
-            {plan.targets.every((row) => row.bucket || !row.expected) && (
-              <MenuItem value="metadata">{t("元数据（不读取内容）")}</MenuItem>
-            )}
-            <MenuItem value="content">{t("内容 SHA-256（流式）")}</MenuItem>
-          </SelectField>
+            metadata={plan.targets.every((row) => row.bucket || !row.expected)}
+          />
         </Stack>
         {busy && <LinearProgress />}
         <Stack
@@ -357,9 +394,9 @@ export function ComparisonTargets({
                   part.status === "UNVERIFIED" ||
                   part.unverified);
               const reasonText = current?.reason
-                ? reason(current.reason)
+                ? comparisonReason(current.reason)
                 : offline && !current && r.expected > 0
-                  ? reason("OFFLINE")
+                  ? comparisonReason("OFFLINE")
                   : "";
               return (
                 <Box
@@ -461,7 +498,7 @@ export function ComparisonTargets({
                         },
                       }}
                     >
-                      {current && status(current, mode, r.expected)}
+                      {current && comparisonStatus(current, mode, r.expected)}
                       {(offline || (needsNode && part?.probe)) && (
                         <Button size="small" onClick={refreshScope}>
                           {t("刷新节点")}

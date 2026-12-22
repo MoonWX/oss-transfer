@@ -1,4 +1,47 @@
 export const comparisonMessages: Record<string, { en: string; ja: string }> = {
+  批量比对: { en: "Batch comparison", ja: "一括比較" },
+  "{tasks} 个任务 · {targets} 个目标": {
+    en: "Tasks ({tasks}) · Destinations ({targets})",
+    ja: "タスク {tasks} 件 · 転送先 {targets} 件",
+  },
+  "跳过 {ids} · {reason}": {
+    en: "Skipped {ids} · {reason}",
+    ja: "{ids} をスキップ · {reason}",
+  },
+  无在线执行节点: {
+    en: "No online nodes",
+    ja: "オンラインの実行ノードがありません",
+  },
+  任务未完成: { en: "Task incomplete", ja: "タスク未完了" },
+  补传清单不完整或仍在变更: {
+    en: "Recovery assignments are incomplete or changing",
+    ja: "再転送先の割り当てが不完全か、変更中です",
+  },
+  暂不支持比对: { en: "Comparison unavailable", ja: "比較対象外" },
+  节点离线: { en: "Node offline", ja: "ノードがオフラインです" },
+  "{n} 个目标": { en: "Destinations ({n})", ja: "転送先 {n} 件" },
+  "请在比对历史中核对提交结果。": {
+    en: "Check comparison history to see if the batch started.",
+    ja: "一括比較の開始状況を比較履歴で確認してください。",
+  },
+  更多设置: { en: "More options", ja: "詳細設定" },
+  默认: { en: "Default", ja: "既定値" },
+  批量记录: { en: "Batches", ja: "一括比較の履歴" },
+  "已结束 {done} / {total}": {
+    en: "Finished {done} / {total}",
+    ja: "終了 {done} / {total}",
+  },
+  取消排队: { en: "Cancel queued checks", ja: "待機中の比較をキャンセル" },
+  显示全部: { en: "Show all", ja: "すべて表示" },
+  "仅看差异和未核对项（{count}）": {
+    en: "Differences and unverified ({count})",
+    ja: "差異・未確認のみ（{count}）",
+  },
+  "尚未开始的比对将取消，已开始的比对会继续。": {
+    en: "Pending comparisons will be canceled. Running comparisons will continue.",
+    ja: "待機中の比較をキャンセルします。実行中の比較は続行されます。",
+  },
+  返回: { en: "Back", ja: "戻る" },
   "任务 #{id} · 原目标": {
     en: "Task #{id} · Original destination",
     ja: "タスク #{id} · 元の転送先",

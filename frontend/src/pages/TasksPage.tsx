@@ -7,6 +7,7 @@ import {
   type NodeLabels,
 } from "../lib/nodeRegistry";
 import type { NodeRegistry } from "../lib/nodeRegistry";
+import BatchComparisonDialog from "../components/BatchComparisonDialog";
 import RecoveryOutcome from "../components/RecoveryOutcome";
 import {
   parentTaskFilterStates,
@@ -68,6 +69,7 @@ import {
   CloseRounded,
   CloudSyncRounded,
   CompareArrowsRounded,
+  ChecklistRounded,
   DeleteOutlineRounded,
   DownloadRounded,
   EastRounded,
@@ -2432,6 +2434,7 @@ export default function TasksPage({
     : filtered.slice(page * pageSize, (page + 1) * pageSize);
   const chosen = tasks.filter((t) => selectedSet.has(t.taskIndex));
   const [redirectBatch, setRedirectBatch] = useState<Task[]>();
+  const [compareBatch, setCompareBatch] = useState<number[]>();
   const batchRedirect =
     chosen.length > 0 &&
     chosen.length <= 128 &&
@@ -3272,6 +3275,14 @@ export default function TasksPage({
                     </span>
                   </Tooltip>
                 ))}
+                <Button
+                  size="small"
+                  startIcon={<ChecklistRounded />}
+                  disabled={busy || selected.length !== chosen.length}
+                  onClick={() => setCompareBatch([...selected])}
+                >
+                  {tr("批量比对")}
+                </Button>
                 {batchRedirect && (
                   <>
                     <Button
@@ -3666,6 +3677,12 @@ export default function TasksPage({
           · {refreshDescription(refreshSeconds)}
         </Typography>
       </Stack>
+      {compareBatch && (
+        <BatchComparisonDialog
+          ids={compareBatch}
+          onClose={() => setCompareBatch(undefined)}
+        />
+      )}
       {redirectBatch && (
         <RecoveryDialog
           tasks={redirectBatch}

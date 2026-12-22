@@ -63,6 +63,7 @@ type comparisonAPI struct {
 	protocols comparisonProtocols
 	tickets   comparisonTickets
 	groupWake chan struct{}
+	slots     comparisonSlots
 }
 
 func newComparisonAPI(s *Server) *comparisonAPI {
@@ -243,7 +244,13 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type comparisonPreparation struct {
+	batchID string
+	sync    func(cluster.Member) error
+}
+
 type comparisonAdmission struct {
+	stopped   bool
 	progress  *comparison.Progress
 	uncertain error
 	refused   *comparisonRefusals
@@ -251,7 +258,7 @@ type comparisonAdmission struct {
 
 // The assignment is committed before the RPC. Only an explicit refusal
 // allows the same request to be offered to another Agent.
-func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, nodes []cluster.Member, snapshot storageconfig.Snapshot, prepare func(cluster.Member) error) comparisonAdmission {
+func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, nodes []cluster.Member, snapshot storageconfig.Snapshot, queued *comparisonPreparation) comparisonAdmission {
 	s, id := c.server, request.ID
 	var err error
 	displays := s.nodeDisplaySnapshot()
@@ -269,19 +276,39 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 				continue
 			}
 		}
+		if queued != nil && !c.slots.claim(node.ID, id, false) {
+			refusals.busy = append(refusals.busy, label)
+			continue
+		}
 		if request.NeedsStorage() {
 			if err = s.syncStorage(ctx, node, snapshot); err != nil {
+				if queued != nil {
+					c.slots.release(id)
+				}
 				refusals.unsynced(label, redactStorageError(err, snapshot.Connections))
 				continue
 			}
 		}
-		if prepare != nil {
-			if err = prepare(node); err != nil {
+		if queued != nil {
+			if err = queued.sync(node); err != nil {
 				return comparisonAdmission{}
 			}
 		}
 		assignment := comparisonAssignment{Request: request.Summary(), NodeID: node.ID, EnrollmentID: node.EnrollmentID, CreatedAt: c.now().UTC()}
-		if err = s.store.Update(func(tx *state.Tx) error { return tx.Put(comparisonAssignmentsBucket, id, assignment) }); err != nil {
+		var stopped bool
+		err = s.store.Update(func(tx *state.Tx) error {
+			// Commit admission and test cancellation in the same transaction.
+			if queued != nil && queued.batchID != "" {
+				if _, e := tx.Get(comparisonBatches, "stop/"+queued.batchID, &stopped); e != nil || stopped {
+					return e
+				}
+			}
+			return tx.Put(comparisonAssignmentsBucket, id, assignment)
+		})
+		if stopped {
+			return comparisonAdmission{stopped: true}
+		}
+		if err != nil {
 			return comparisonAdmission{}
 		}
 		var progress comparison.Progress
@@ -291,6 +318,13 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 			// to work which was never started, even if every Agent is busy.
 			if err := c.forget(id); err != nil {
 				return comparisonAdmission{}
+			}
+			if queued != nil {
+				if agentStatus(err, 429) {
+					c.slots.busy(node.ID, id)
+				} else {
+					c.slots.release(id)
+				}
 			}
 			refusals.refused(label, err)
 			continue
@@ -1078,7 +1112,20 @@ func (c *comparisonAPI) list(w http.ResponseWriter, r *http.Request) {
 		}
 		return unavailable[i].NodeID < unavailable[j].NodeID
 	})
-	writeJSON(w, 200, map[string]any{"items": items, "complete": len(unavailable) == 0, "unavailableNodes": unavailable})
+	var batches []comparisonBatch
+	if err := s.store.View(func(tx *state.Tx) error {
+		var e error
+		batches, e = batchIndex(tx)
+		return e
+	}); err != nil {
+		fail(w, 500, "Cannot read comparisons")
+		return
+	}
+	result := map[string]any{"items": items, "complete": len(unavailable) == 0, "unavailableNodes": unavailable}
+	if len(batches) > 0 {
+		result["batches"] = batches
+	}
+	writeJSON(w, 200, result)
 }
 
 // adopt records an assignment for a comparison that member listed without

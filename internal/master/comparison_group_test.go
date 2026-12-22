@@ -198,6 +198,25 @@ func checkRecoveryComparison(t *testing.T, f *agentHTTPFixture, orig task.Parent
 	if rechecked.Parts[1].ID == prior.ID || rechecked.Parts[1].Matched != 2 || rechecked.Parts[0] != restored.Parts[0] || rechecked.Parts[2] != restored.Parts[2] || lists.Load() != before+1 {
 		t.Fatal(rechecked)
 	}
+	// Select the original and both children, including one duplicate.
+	// The batch must use the same partitions, not execute three full scans.
+	before = lists.Load()
+	batch := batchPreview(t, f, rechecked.Parts[2].TaskID, second, orig.ID, second)
+	batch.Mode = "content"
+	started := batchCall(t, f, "POST", "", batch, 202)
+	if started["tasks"] != float64(1) || started["targets"] != float64(3) {
+		t.Fatal(started)
+	}
+	check := drive()
+	if len(check.Parts) != 3 || check.BatchID != started["id"] || lists.Load() != before+1 {
+		t.Fatal(check, lists.Load()-before)
+	}
+	for i, part := range check.Parts {
+		if part.Status != "COMPLETED" || part.Compared != []int64{1, 2, 1}[i] || part.Matched != part.Compared {
+			t.Fatal(check)
+		}
+	}
+	t.Log("batch selected the original and recovery children, one LIST for three correct partitions")
 	if p, e := f.master.tasks.repo.Get(orig.ID); e != nil || !reflect.DeepEqual(orig, p) {
 		t.Fatal("original task changed", e)
 	}
@@ -258,7 +277,20 @@ func TestComparisonSharedDownloadOnce(t *testing.T) {
 	if err != nil || assignment.NodeID != b.node.ID || assignment.Request.Destination.Root != root {
 		t.Fatal(err, assignment)
 	}
-	t.Log("two Agents, one verified directory, one LIST and two matches")
+	before = lists.Load()
+	in := batchPreview(t, f, p.ID)
+	in.Nodes = map[int64]string{p.ID: b.node.ID}
+	batchCall(t, f, "POST", "", in, 202)
+	part := batchStep(t, f.master.comparisons, p.ID)
+	if part.Status == "RUNNING" {
+		waitComparison(t, f, part.ID, comparison.StateRunning)
+		part = batchStep(t, f.master.comparisons, p.ID)
+	}
+	allocation, _, err := f.master.comparisons.comparisonNode(part.ID)
+	if err != nil || allocation.NodeID != b.node.ID || lists.Load() != before+1 || part.Status != "COMPLETED" || part.Matched != 2 {
+		t.Fatal(err, part, lists.Load()-before)
+	}
+	t.Log("two Agents, one verified directory, one LIST and two matches for each of single and batch comparison")
 }
 
 func TestComparisonGroupRejectsPartialOrInconsistentCounts(t *testing.T) {

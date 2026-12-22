@@ -56,16 +56,26 @@ func (c *comparisonAPI) planGroup(ctx context.Context, tree []task.Parent) (comp
 	if len(tree) < 2 {
 		return plan, task.ErrConflict
 	}
+	return c.planComparison(ctx, tree)
+}
+
+func (c *comparisonAPI) planComparison(ctx context.Context, tree []task.Parent) (comparisonPlan, error) {
+	snapshot, err := storageconfig.NewMaster(c.server.store).Snapshot()
+	if err != nil {
+		return comparisonPlan{}, err
+	}
+	return c.planWithSnapshot(ctx, tree, snapshot)
+}
+
+// A batch uses one storage revision for all roots. A single destination
+// keeps its ordinary task selection, including local sources and URL lists.
+func (c *comparisonAPI) planWithSnapshot(ctx context.Context, tree []task.Parent, snapshot storageconfig.Snapshot) (comparisonPlan, error) {
 	root := tree[0]
-	var err error
-	plan.base, err = comparisonDefinition(root)
+	base, err := comparisonDefinition(root)
 	if err != nil {
-		return plan, err
+		return comparisonPlan{}, err
 	}
-	plan.snapshot, err = storageconfig.NewMaster(c.server.store).Snapshot()
-	if err != nil {
-		return plan, err
-	}
+	plan := comparisonPlan{base: base, snapshot: snapshot}
 	stamps := []any{plan.snapshot.Revision}
 	indexes := make(map[int64]int, len(tree))
 	plan.Targets = make([]comparisonTarget, len(tree))
@@ -108,18 +118,21 @@ func (c *comparisonAPI) planGroup(ctx context.Context, tree []task.Parent) (comp
 	return plan, nil
 }
 
-func (p comparisonPlan) request(dst task.Parent, target comparisonTarget, part comparisonPart, mode string, checkers int) (comparison.Request, error) {
+func (p comparisonPlan) request(dst task.Parent, target comparisonTarget, part comparisonPart, group *comparisonGroup) (comparison.Request, error) {
 	r := p.base
 	// Recovery tasks intentionally only carry the naming rule. Reuse the
 	// original selection even when a child no longer has a source prefix.
 	selection := *r.Selection
-	selection.Partition = &target.partition
+	if len(p.Targets) > 1 {
+		selection.Partition = &target.partition
+	}
 	selection.SharedUnchecked = dst.Spec.SharedCheckSkipped
 	r.Selection = &selection
 	r.ID, r.Destination, r.StorageRevision = part.ID, dst.Spec.Destination, p.snapshot.Revision
 	// Compare allocated files only. Other files at a shared destination
 	// can belong to unrelated migrations.
-	r.Mode, r.Checkers, r.OneWay = mode, checkers, target.partition.Include == nil && r.Scope == comparison.TaskPrefix
+	r.Mode, r.Checkers = group.Mode, group.Checkers
+	r.OneWay = r.Scope == comparison.TaskPrefix && target.partition.Include == nil && (len(p.Targets) > 1 || group.OneWay)
 	r.ProtectScope()
 	for _, bucket := range []string{comparisonBucket(r.Source), target.Bucket} {
 		if bucket != "" {

@@ -23,24 +23,30 @@ import (
 const comparisonGroups = "comparison-groups"
 
 type comparisonGroup struct {
-	ID       string           `json:"id"`
-	TaskID   int64            `json:"taskId"`
-	Token    string           `json:"token"`
-	Mode     string           `json:"mode"`
-	Checkers int              `json:"checkers,omitempty"`
-	Active   bool             `json:"active"`
-	Parts    []comparisonPart `json:"parts"`
+	CreatedAt time.Time        `json:"createdAt,omitzero"`
+	BatchID   string           `json:"batchId,omitempty"`
+	OneWay    bool             `json:"oneWay,omitempty"`
+	ID        string           `json:"id"`
+	TaskID    int64            `json:"taskId"`
+	Token     string           `json:"token"`
+	Mode      string           `json:"mode"`
+	Checkers  int              `json:"checkers,omitempty"`
+	Active    bool             `json:"active"`
+	Parts     []comparisonPart `json:"parts"`
 }
 
 type comparisonPart struct {
-	TaskID     int64  `json:"taskId"`
-	Node       string `json:"node,omitempty"`
-	ID         string `json:"id,omitempty"`
-	Status     string `json:"status"`
-	Reason     string `json:"reason,omitempty"`
-	Compared   int64  `json:"compared"`
-	Matched    int64  `json:"matched"`
-	Unverified bool   `json:"unverified,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	Standalone  bool   `json:"standalone,omitempty"`
+	Expected    int64  `json:"expected,omitempty"`
+	TaskID      int64  `json:"taskId"`
+	Node        string `json:"node,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
+	Compared    int64  `json:"compared"`
+	Matched     int64  `json:"matched"`
+	Unverified  bool   `json:"unverified,omitempty"`
 	// When delivery was uncertain a retry may only query the existing ID.
 	Probe bool `json:"probe,omitempty"`
 }
@@ -60,6 +66,13 @@ func saveGroup(tx *state.Tx, g comparisonGroup) error {
 	k := groupKey(g.TaskID)
 	if err := tx.Put(comparisonGroups, k, g); err != nil {
 		return err
+	}
+	if g.BatchID != "" {
+		// Keep the last observation of this run even if a later comparison
+		// replaces the task's latest group. The Agent still owns the rows.
+		if err := tx.Put(comparisonBatches, batchPartKey(g.BatchID, g.TaskID), g); err != nil {
+			return err
+		}
 	}
 	if !g.Active {
 		return tx.Delete(comparisonGroups, "active/"+k)
@@ -93,21 +106,7 @@ func (c *comparisonAPI) readGroup(w http.ResponseWriter, r *http.Request) {
 		if _, e := tx.Get(comparisonGroups, groupKey(id), &g); e != nil {
 			return e
 		}
-		for i := range g.Parts {
-			part := &g.Parts[i]
-			if part.ID == "" || part.Status == "PENDING" || part.Status == "RUNNING" {
-				continue
-			}
-			ok, e := tx.Get(comparisonAssignmentsBucket, part.ID, &struct{}{})
-			if e != nil {
-				return e
-			}
-			if !ok {
-				part.Probe = false
-				part.unavailable("UNAVAILABLE")
-			}
-		}
-		return nil
+		return projectGroup(tx, &g, nil)
 	})
 	if err != nil {
 		fail(w, 500, "Cannot read task")
@@ -118,6 +117,35 @@ func (c *comparisonAPI) readGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "data": g})
+}
+
+func projectGroup(tx *state.Tx, g *comparisonGroup, online map[string]string) error {
+	for i := range g.Parts {
+		part := &g.Parts[i]
+		if part.ID == "" || part.Status == "PENDING" || part.Status == "RUNNING" {
+			continue
+		}
+		var a struct {
+			NodeID       string `json:"nodeId"`
+			EnrollmentID string `json:"enrollmentId"`
+		}
+		ok, e := tx.Get(comparisonAssignmentsBucket, part.ID, &a)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			part.Probe = false
+			part.unavailable("UNAVAILABLE")
+		} else if online != nil && (online[a.NodeID] == "" || online[a.NodeID] != a.EnrollmentID) {
+			part.Probe = true
+			part.unavailable("OFFLINE")
+		}
+	}
+	return nil
+}
+
+func validComparisonSettings(mode string, checkers int) bool {
+	return checkers >= 0 && checkers <= comparison.MaxCheckers && (mode == comparison.SizeOnly || mode == "content" || mode == "metadata")
 }
 
 func (c *comparisonAPI) startGroup(w http.ResponseWriter, r *http.Request) {
@@ -135,10 +163,10 @@ func (c *comparisonAPI) startGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	plan, err := c.planGroup(r.Context(), tree)
 	if err != nil || in.Token != plan.Token || tree[0].ID != id {
-		fail(w, 409, "The comparison plan changed. Refresh and try again")
+		fail(w, 409, comparisonPlanChanged)
 		return
 	}
-	if in.Checkers < 0 || in.Checkers > comparison.MaxCheckers || in.Mode != comparison.SizeOnly && in.Mode != "content" && in.Mode != "metadata" {
+	if !validComparisonSettings(in.Mode, in.Checkers) {
 		fail(w, 400, "invalid comparison request")
 		return
 	}
@@ -148,15 +176,37 @@ func (c *comparisonAPI) startGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if prev.Active || in.Previous != prev.ID || in.Retry != 0 && (prev.ID == "" || prev.Token != plan.Token || prev.Mode != in.Mode || prev.Checkers != in.Checkers || len(plan.Targets) != len(prev.Parts)) {
-		fail(w, 409, "The comparison plan changed. Refresh and try again")
+		fail(w, 409, comparisonPlanChanged)
 		return
 	}
+	g, ok := c.prepareGroup(w, plan, prev, in)
+	if !ok {
+		return
+	}
+	err = c.server.store.Update(func(tx *state.Tx) error {
+		return insertGroup(tx, g, prev.ID)
+	})
+	if errors.Is(err, task.ErrConflict) {
+		fail(w, 409, comparisonPlanChanged)
+		return
+	}
+	if err != nil {
+		fail(w, 500, "Cannot save comparison")
+		return
+	}
+	c.wakeGroups()
+	writeJSON(w, 202, map[string]any{"success": true, "data": g})
+}
+
+// Share the same node and manifest validation for a single recovery and a
+// batch. Nothing is enqueued until every proposed group has been checked.
+func (c *comparisonAPI) prepareGroup(w http.ResponseWriter, plan comparisonPlan, prev comparisonGroup, in groupInput) (g comparisonGroup, valid bool) {
 	runID, err := comparisonID()
 	if err != nil {
 		fail(w, 500, "Cannot create comparison")
 		return
 	}
-	g := comparisonGroup{ID: runID, TaskID: id, Token: plan.Token, Mode: in.Mode, Checkers: in.Checkers}
+	g = comparisonGroup{CreatedAt: c.now().UTC(), ID: runID, TaskID: plan.Targets[0].TaskID, Token: plan.Token, Mode: in.Mode, Checkers: in.Checkers}
 	foundRetry := false
 	for i, t := range plan.Targets {
 		if in.Retry != 0 && in.Retry != t.TaskID {
@@ -168,16 +218,18 @@ func (c *comparisonAPI) startGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		part := comparisonPart{TaskID: t.TaskID, Status: "PENDING", Node: in.Nodes[t.TaskID]}
 		delete(in.Nodes, t.TaskID)
-		if t.Expected == 0 {
+		if len(plan.Targets) == 1 {
+			part.Standalone, part.Expected = true, t.Expected
+		} else if t.Expected == 0 {
 			part.Status = "EMPTY"
 			g.Parts = append(g.Parts, part)
 			continue
 		}
-		if t.Bucket == "" {
-			if in.Mode == "metadata" {
-				fail(w, 400, "Metadata comparison requires two storage buckets")
-				return
-			}
+		if in.Mode == "metadata" && (plan.base.Source.Kind != "S3" || t.Bucket == "") {
+			fail(w, 400, "Metadata comparison requires two storage buckets")
+			return
+		}
+		if t.Bucket == "" || plan.base.Source.Kind == "LOCAL" {
 			if part.Node == "" && len(t.Nodes) == 1 && !t.Unchecked && !t.Nodes[0].Unverified {
 				part.Node = t.Nodes[0].ID
 			}
@@ -222,26 +274,18 @@ func (c *comparisonAPI) startGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid comparison request")
 		return
 	}
-	err = c.server.store.Update(func(tx *state.Tx) error {
-		var current comparisonGroup
-		if _, e := tx.Get(comparisonGroups, groupKey(id), &current); e != nil {
-			return e
-		}
-		if current.ID != prev.ID || current.Active {
-			return task.ErrConflict
-		}
-		return saveGroup(tx, g)
-	})
-	if errors.Is(err, task.ErrConflict) {
-		fail(w, 409, "The comparison plan changed. Refresh and try again")
-		return
+	return g, true
+}
+
+func insertGroup(tx *state.Tx, g comparisonGroup, previous string) error {
+	var current comparisonGroup
+	if _, err := tx.Get(comparisonGroups, groupKey(g.TaskID), &current); err != nil {
+		return err
 	}
-	if err != nil {
-		fail(w, 500, "Cannot save comparison")
-		return
+	if current.ID != previous || current.Active {
+		return task.ErrConflict
 	}
-	c.wakeGroups()
-	writeJSON(w, 202, map[string]any{"success": true, "data": g})
+	return saveGroup(tx, g)
 }
 
 func (c *comparisonAPI) wakeGroups() {
@@ -249,6 +293,66 @@ func (c *comparisonAPI) wakeGroups() {
 	case c.groupWake <- struct{}{}:
 	default:
 	}
+}
+
+// Hand out a node to at most one queued comparison at a time. This cache
+// avoids repeating RPCs, storage syncs and assignment writes for every
+// waiting task. The durable assignment and the Agent remain authoritative
+// after a restart and when a manual comparison races a queued one.
+type comparisonSlots struct {
+	mu     sync.Mutex
+	owners map[string]string // empty owner: Agent refused work until our next poll
+}
+
+// Avoid rebuilding the full recovery plan and opening manifests for every
+// queued task while its eligible nodes are occupied. Admission rechecks.
+func (s *comparisonSlots) available(online []cluster.Member, selected, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range online {
+		if selected == "" || m.ID == selected {
+			if owner, ok := s.owners[m.ID]; !ok || owner == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *comparisonSlots) claim(node, id string, running bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owners == nil {
+		s.owners = map[string]string{}
+	}
+	if current, ok := s.owners[node]; ok && current != id && !(running && current == "") {
+		return false
+	}
+	s.owners[node] = id
+	return true
+}
+
+// A direct comparison may already occupy the Agent after a restart.
+// One explicit 429 is enough for this entire queue on this poll.
+func (s *comparisonSlots) busy(node, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owners[node] == id {
+		s.owners[node] = ""
+	}
+}
+
+func (s *comparisonSlots) release(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	released := false
+	for key, owner := range s.owners {
+		if owner == id {
+			delete(s.owners, key)
+			released = true
+		}
+	}
+	return released
 }
 
 // One target at a time per group. This also works when several destinations
@@ -309,6 +413,7 @@ func (c *comparisonAPI) groupLoop(ctx context.Context) {
 		case <-c.groupWake:
 			scan = true
 		case <-poll:
+			c.slots.release("") // retry nodes that returned 429
 			scan, poll = true, nil
 		case r := <-done:
 			if r.advance {
@@ -334,10 +439,11 @@ func (c *comparisonAPI) stepGroup(ctx context.Context, id int64) (bool, error) {
 	part := &g.Parts[i]
 	old := *part
 	if part.Status == "RUNNING" {
-		c.pollPart(ctx, part)
+		c.pollPart(ctx, g.CreatedAt, part)
 	} else {
 		c.launchPart(ctx, &g, i)
 	}
+	freed := part.Status != "RUNNING" && part.Status != "PENDING" && old.ID != "" && c.slots.release(old.ID)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -349,6 +455,10 @@ func (c *comparisonAPI) stepGroup(ctx context.Context, id int64) (bool, error) {
 	// one worker for this root. Do not write on every progress poll.
 	if err = c.server.store.Update(func(tx *state.Tx) error { return saveGroup(tx, g) }); err != nil {
 		return false, err
+	}
+	if freed {
+		// A different group waiting on this node can start immediately.
+		c.wakeGroups()
 	}
 	return g.Active, nil
 }
@@ -362,7 +472,10 @@ func (p *comparisonPart) unavailable(reason string) {
 }
 
 func (p *comparisonPart) observe(progress comparison.Progress) {
-	if progress.ID != p.ID || progress.Selection == nil || progress.Selection.Partition == nil || progress.Selection.Partition.TargetTaskID != p.TaskID {
+	sel := progress.Selection
+	if progress.ID != p.ID || sel == nil ||
+		p.Standalone && (sel.TaskID != p.TaskID || sel.Partition != nil) ||
+		!p.Standalone && (sel.Partition == nil || sel.Partition.TargetTaskID != p.TaskID) {
 		p.unavailable("UNKNOWN")
 		return
 	}
@@ -373,9 +486,18 @@ func (p *comparisonPart) observe(progress comparison.Progress) {
 		p.Status, p.Reason = "COMPLETED", ""
 		p.Compared, p.Matched = progress.Compared, progress.Matched
 		differences := progress.Different + progress.Missing + progress.Extra + progress.BothMissing + progress.ETagMismatch
-		if progress.Errors != 0 || progress.Changed != 0 || progress.Compared != progress.Selection.Partition.Expected ||
+		// A normal bidirectional comparison can also count target-only keys.
+		// A missing source listing must not turn an empty result green.
+		expected := p.Expected + progress.Extra
+		if !p.Standalone {
+			expected = sel.Partition.Expected
+		}
+		if progress.Errors != 0 || progress.Changed != 0 || progress.Compared != expected ||
 			progress.Matched < 0 || progress.Matched > progress.Compared || progress.Compared-progress.Matched != differences {
 			p.Status, p.Reason = "UNVERIFIED", "INCOMPLETE"
+		}
+		if progress.Compared == 0 && expected == 0 {
+			p.Status, p.Reason = "UNVERIFIED", "NO_MATCH"
 		}
 		p.Probe = false
 	case comparison.StateFailed, comparison.StateCanceled, comparison.StateInterrupted:
@@ -385,7 +507,15 @@ func (p *comparisonPart) observe(progress comparison.Progress) {
 	}
 }
 
-func (c *comparisonAPI) pollPart(ctx context.Context, part *comparisonPart) {
+// Online status belongs to this Master process. A restored queue can run
+// before the first Agent long poll. Give existing work one heartbeat window
+// to reconnect, without hiding offline nodes from new submissions.
+func (c *comparisonAPI) awaitingAgents(created time.Time) bool {
+	start := c.server.agents.startedAt
+	return created.Before(start) && c.now().Before(start.Add(agentOnlineWindow))
+}
+
+func (c *comparisonAPI) pollPart(ctx context.Context, created time.Time, part *comparisonPart) {
 	_, node, err := c.comparisonNode(part.ID)
 	if errors.Is(err, comparison.ErrNotFound) || errors.Is(err, errComparisonNodeRemoved) {
 		part.Probe = false
@@ -396,10 +526,14 @@ func (c *comparisonAPI) pollPart(ctx context.Context, part *comparisonPart) {
 	if err == nil {
 		online, err = c.comparisonOnline(node)
 	}
+	if err == nil && !online && c.awaitingAgents(created) {
+		return
+	}
 	if err != nil || !online {
 		part.unavailable("OFFLINE")
 		return
 	}
+	c.slots.claim(node.ID, part.ID, true)
 	protocol := comparison.PartitionProtocol
 	page, err := c.fetchComparisonRows(ctx, node.Session(), &protocol, comparison.RowsQuery{ID: part.ID, Limit: 1}, comparisonCallTimeout)
 	if err != nil {
@@ -416,11 +550,13 @@ func (c *comparisonAPI) pollPart(ctx context.Context, part *comparisonPart) {
 
 func (c *comparisonAPI) launchPart(ctx context.Context, g *comparisonGroup, i int) {
 	p := &g.Parts[i]
-	var assigned bool
+	var assigned, stopped bool
 	err := c.server.store.View(func(tx *state.Tx) error {
-		var a comparisonAssignment
 		var e error
-		assigned, e = tx.Get(comparisonAssignmentsBucket, p.ID, &a)
+		assigned, e = tx.Get(comparisonAssignmentsBucket, p.ID, &struct{}{})
+		if e == nil && !assigned && g.BatchID != "" {
+			_, e = tx.Get(comparisonBatches, "stop/"+g.BatchID, &stopped)
+		}
 		return e
 	})
 	if err != nil {
@@ -431,7 +567,25 @@ func (c *comparisonAPI) launchPart(ctx context.Context, g *comparisonGroup, i in
 	// admitted request just because the response did not reach the Master.
 	if assigned {
 		p.Probe = true
-		c.pollPart(ctx, p)
+		c.pollPart(ctx, g.CreatedAt, p)
+		return
+	}
+	if stopped {
+		p.unavailable("CANCELED")
+		return
+	}
+	online, err := c.server.onlineAgents()
+	if err != nil {
+		p.unavailable("UNKNOWN")
+		return
+	}
+	if len(online) == 0 || p.Node != "" && !slices.ContainsFunc(online, func(m cluster.Member) bool { return m.ID == p.Node }) {
+		if !c.awaitingAgents(g.CreatedAt) {
+			p.unavailable("OFFLINE")
+		}
+		return
+	}
+	if !c.slots.available(online, p.Node, p.ID) {
 		return
 	}
 	tree, err := c.server.tasks.repo.ComparisonTree(g.TaskID)
@@ -439,19 +593,18 @@ func (c *comparisonAPI) launchPart(ctx context.Context, g *comparisonGroup, i in
 		p.unavailable("STALE")
 		return
 	}
-	plan, err := c.planGroup(ctx, tree)
+	plan, err := c.planComparison(ctx, tree)
 	if err != nil || plan.Token != g.Token || i >= len(tree) || tree[i].ID != p.TaskID {
 		p.unavailable("STALE")
 		return
 	}
 	target := plan.Targets[i]
-	request, err := plan.request(tree[i], target, *p, g.Mode, g.Checkers)
+	request, err := plan.request(tree[i], target, *p, g)
 	if err != nil {
 		p.unavailable("STORAGE")
 		return
 	}
-	online, err := c.server.onlineAgents()
-	if err != nil || target.Bucket == "" && p.Node == "" {
+	if (target.Bucket == "" || request.Source.Kind == "LOCAL") && p.Node == "" {
 		p.unavailable("OFFLINE")
 		return
 	}
@@ -467,7 +620,7 @@ func (c *comparisonAPI) launchPart(ctx context.Context, g *comparisonGroup, i in
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	out := c.admit(callCtx, request, candidates, plan.snapshot, func(node cluster.Member) error {
+	prepare := func(node cluster.Member) error {
 		sync := func(m comparison.Manifest) error {
 			for callCtx.Err() == nil {
 				done, err := c.server.tasks.syncInventoryTo(callCtx, m.ID, m.TaskID, node.Session())
@@ -488,17 +641,22 @@ func (c *comparisonAPI) launchPart(ctx context.Context, g *comparisonGroup, i in
 			}
 		}
 		return nil
-	})
+	}
+	out := c.admit(callCtx, request, candidates, plan.snapshot, &comparisonPreparation{batchID: g.BatchID, sync: prepare})
 	switch {
+	case out.stopped:
+		p.unavailable("CANCELED")
 	case out.progress != nil:
 		p.Probe = true
 		p.observe(*out.progress)
 	case out.uncertain != nil:
 		p.Probe, p.Status = true, "RUNNING"
+	case out.refused != nil && len(out.refused.busy) > 0:
+		// No Agent accepted the ID. Leave it pending without another
+		// database write, even if another candidate also needed an upgrade.
+		return
 	case out.refused != nil && len(out.refused.outdated) > 0:
 		p.unavailable("UPGRADE")
-	case out.refused != nil && len(out.refused.busy) > 0:
-		p.unavailable("BUSY")
 	case out.refused != nil && len(out.refused.failed) > 0:
 		p.unavailable("STORAGE")
 	default:

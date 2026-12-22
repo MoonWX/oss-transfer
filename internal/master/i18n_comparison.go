@@ -2,8 +2,9 @@ package master
 
 func init() {
 	for en, text := range map[string][2]string{
+		errComparisonBatchLimit.Error():                         {"单次最多比对 1,024 个任务或目标，请分批选择。", "1 回に選択できるタスクまたは転送先は 1,024 件までです。分けて選択してください。"},
 		"Recovery assignments are incomplete or still changing": {"补传尚未结束或清单不完整，无法核对全部目标。", "再転送が進行中か、マニフェストが不完全です。すべての転送先を比較できません。"},
-		"The comparison plan changed. Refresh and try again":    {"比对范围或进度已变化，请刷新后重试。", "比較範囲または進捗が変わりました。更新してから再試行してください。"},
+		comparisonPlanChanged:                                   {"比对范围或进度已变化，请刷新后重试。", "比較範囲または進捗が変わりました。更新してから再試行してください。"},
 		"Use the recovery comparison plan for this task":        {"此任务有补传记录，请从原任务比对各目标。", "再転送の記録があります。元のタスクから各転送先を比較してください。"},
 		"Comparison manifests are missing or inconsistent":      {"补传清单缺失或不一致，未执行比对。", "再転送のマニフェストが見つからないか、一致しないため、比較を中止しました。"},
 		"Metadata comparison requires two storage buckets":      {"元数据比对需要两个存储桶。请选择仅比较大小或 SHA-256。", "メタデータ比較には 2 つのバケットが必要です。サイズのみ、または SHA-256 を選択してください。"},

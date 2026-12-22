@@ -45,6 +45,11 @@ import {
   RefreshRounded,
   StopCircleOutlined,
 } from "@mui/icons-material";
+import {
+  BatchHistory,
+  ComparisonBatch,
+  type BatchSummary,
+} from "./ComparisonBatch";
 import { api, ApiError, useNotify } from "../lib/api";
 import RuntimeMessageLine from "./RuntimeMessageLine";
 import { ticketDownload } from "../lib/download";
@@ -132,6 +137,7 @@ type Progress = {
 type Page = Progress & { items?: Row[]; nextAfter?: number };
 type HistoryItem = Progress & { nodeId?: string; nodeName?: string };
 type History = {
+  batches?: BatchSummary[];
   items?: HistoryItem[];
   complete?: boolean;
   unavailableNodes?: { nodeId: string; nodeName?: string; count?: number }[];
@@ -601,6 +607,7 @@ export default function ObjectComparison() {
   useI18n();
   const [params, setParams] = useSearchParams();
   const id = params.get("comparison") || "";
+  const batch = params.get("comparisonBatch");
   const [historyToken, setHistoryToken] = useState(0);
   const [resultToken, setResultToken] = useState(0);
   const [groupToken, setGroupToken] = useState(0);
@@ -651,27 +658,39 @@ export default function ObjectComparison() {
   const listed = history.data?.items?.find((item) => item.id === id);
   return (
     <Stack spacing={2.5}>
-      <ComparisonForm
-        reloadToken={groupToken}
-        onChanged={refreshHistory}
-        key={params.get("comparisonTask") ?? "manual"}
-        onStarted={(next) => {
-          select(next);
-          refreshHistory();
-        }}
-      />
-      <ComparisonHistory
-        history={history.data}
-        error={history.error}
-        loading={history.loading}
-        selectedId={id}
-        onSelect={select}
-        onRefresh={() => {
-          refreshHistory();
-          setGroupToken((value) => value + 1);
-          setResultToken((value) => value + 1);
-        }}
-      />
+      {batch !== null ? (
+        <ComparisonBatch
+          key={batch}
+          id={batch}
+          reloadToken={groupToken}
+          onSelect={select}
+          onChanged={refreshHistory}
+        />
+      ) : (
+        <>
+          <ComparisonForm
+            reloadToken={groupToken}
+            onChanged={refreshHistory}
+            key={params.get("comparisonTask") ?? "manual"}
+            onStarted={(next) => {
+              select(next);
+              refreshHistory();
+            }}
+          />
+          <ComparisonHistory
+            history={history.data}
+            error={history.error}
+            loading={history.loading}
+            selectedId={id}
+            onSelect={select}
+            onRefresh={() => {
+              refreshHistory();
+              setGroupToken((value) => value + 1);
+              setResultToken((value) => value + 1);
+            }}
+          />
+        </>
+      )}
       {id && (
         <ComparisonResult
           key={id}
@@ -729,6 +748,7 @@ function ComparisonHistory({
           direction="row"
           alignItems="center"
           justifyContent="space-between"
+          flexWrap="wrap"
           gap={1}
           sx={{ px: { xs: 2, md: 3 }, py: 2 }}
         >
@@ -758,21 +778,24 @@ function ComparisonHistory({
               />
             )}
           </Stack>
-          <Button
-            size="small"
-            sx={{ flexShrink: 0 }}
-            startIcon={
-              loading ? (
-                <CircularProgress size={16} color="inherit" />
-              ) : (
-                <RefreshRounded />
-              )
-            }
-            disabled={loading}
-            onClick={onRefresh}
-          >
-            {t("刷新")}
-          </Button>
+          <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+            <BatchHistory batches={history?.batches} />
+            <Button
+              size="small"
+              sx={{ flexShrink: 0 }}
+              startIcon={
+                loading ? (
+                  <CircularProgress size={16} color="inherit" />
+                ) : (
+                  <RefreshRounded />
+                )
+              }
+              disabled={loading}
+              onClick={onRefresh}
+            >
+              {t("刷新")}
+            </Button>
+          </Stack>
         </Stack>
         {(error || history?.complete === false) && (
           <Stack spacing={1.5} sx={{ px: { xs: 2, md: 3 }, pb: 2 }}>

@@ -158,6 +158,25 @@ func TestCompressedFrameRejectsCorruptionAndExpansion(t *testing.T) {
 	}
 }
 
+func TestDecodeLengthBoundary(t *testing.T) {
+	for _, size := range []int{minimumCompressionSize, maxPreallocatedDecode, maxPreallocatedDecode + 1} {
+		raw := bytes.Repeat([]byte("a"), size)
+		frame, err := encodeValue(raw)
+		if err != nil || !bytes.HasPrefix(frame, compressedMagic) {
+			t.Fatal("fixture did not compress", size, err)
+		}
+		if decoded, err := decodeValue(frame); err != nil || !bytes.Equal(decoded, raw) {
+			t.Fatal("incorrect decode", size, err)
+		}
+		for _, declared := range []int{size - 1, size + 1, maximumDecodedSize} {
+			binary.BigEndian.PutUint64(frame[8:16], uint64(declared))
+			if _, err := decodeValue(frame); !errors.Is(err, ErrCorruptValue) {
+				t.Fatalf("accepted length %d for %d bytes: %v", declared, size, err)
+			}
+		}
+	}
+}
+
 func TestCorruptCompressedRecordFailsEveryReadPath(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

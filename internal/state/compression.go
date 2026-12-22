@@ -17,6 +17,7 @@ var compressedMagic = []byte{0xff, 'O', 'S', 'T', 'D', 'B', 1, 0}
 
 const compressedHeaderSize = 20
 const minimumCompressionSize = 512
+const maxPreallocatedDecode = 128 << 10
 
 // Larger legacy values remain plain JSON. Never allocate from an unchecked
 // on-disk length, including when a corrupt file claims an enormous record.
@@ -98,7 +99,19 @@ func decodeValue(stored []byte) ([]byte, error) {
 		_ = reader.Close()
 		return nil, ErrCorruptValue
 	}
-	decoded, err := io.ReadAll(io.LimitReader(reader, int64(size)+1))
+	// Most child records fit in this bound. Reserve space once for those
+	// records, including ReadFrom's scratch room for the final EOF read.
+	// A damaged header alone must never allocate hundreds of megabytes.
+	limited := io.LimitReader(reader, int64(size)+1)
+	var decoded []byte
+	var err error
+	if size <= maxPreallocatedDecode {
+		buf := bytes.NewBuffer(make([]byte, 0, int(size)+bytes.MinRead))
+		_, err = buf.ReadFrom(limited)
+		decoded = buf.Bytes()
+	} else {
+		decoded, err = io.ReadAll(limited)
+	}
 	closeErr := reader.Close()
 	// Do not retain a reference to a transaction's mmap or a large input value.
 	if resetErr := reader.Reset(bytes.NewReader(nil), nil); resetErr == nil {

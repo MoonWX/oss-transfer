@@ -3,8 +3,11 @@ package task
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
+	"slices"
 
+	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -42,43 +45,68 @@ func (c Child) MarshalStateJSON() ([]byte, error) {
 	}{fields(c), state.ForStorage(c.Job), record, referenced, recordRanged})
 }
 
+// A stored reference needs a second independently mutable job after reading.
+// Keep this list in step with Job and Item when they gain reference fields.
+func copyAssignment(job execution.Job) execution.Job {
+	job.RequestLimits = copyField(job.RequestLimits)
+	job.Items = slices.Clone(job.Items)
+	for i := range job.Items {
+		item := &job.Items[i]
+		item.Source.Metadata = maps.Clone(item.Source.Metadata)
+		item.Source.PendingURL = copyField(item.Source.PendingURL)
+		item.Legacy = copyField(item.Legacy)
+		item.PreviousCopy = copyField(item.PreviousCopy)
+	}
+	return job
+}
+
+func copyField[T any](src *T) *T {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	return &dst
+}
+
 func (c *Child) UnmarshalJSON(data []byte) error {
 	type fields Child
+	// Shadow the record's job field so an explicit null, an empty object
+	// and any case variant recognized by encoding/json are all detected in
+	// this same pass. Only older or distinct assignments include a second job.
+	type record struct {
+		execution.Record
+		Job json.RawMessage `json:"job"`
+	}
 	var stored struct {
 		fields
+		Record               *record `json:"record"`
 		RecordJobRef         bool    `json:"recordJobRef,omitempty"`
 		RecordRangedDownload *string `json:"recordRangedDownload,omitempty"`
 	}
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return err
 	}
+	if stored.Record != nil {
+		stored.fields.Record = &stored.Record.Record
+	}
 	if stored.RecordJobRef {
-		if stored.Record == nil || stored.Job.ChildID == "" || stored.Record.Job.ChildID != "" {
+		if stored.Record == nil || stored.Job.ChildID == "" {
 			return errors.New("invalid stored child assignment reference")
 		}
-		var shape struct {
-			Record map[string]json.RawMessage `json:"record"`
-		}
-		if err := json.Unmarshal(data, &shape); err != nil {
-			return err
-		}
-		if _, containsJob := shape.Record["job"]; containsJob {
+		if stored.Record.Job != nil {
 			return errors.New("stored child assignment reference also contains a job")
 		}
-		// Decode a separate copy so callers can still modify the two snapshots
-		// independently, as they could before this storage optimization.
-		raw, err := json.Marshal(stored.Job)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, &stored.Record.Job); err != nil {
-			return err
-		}
+		stored.fields.Record.Job = copyAssignment(stored.Job)
 		if stored.RecordRangedDownload != nil {
-			stored.Record.Job.RangedDownload = *stored.RecordRangedDownload
+			stored.fields.Record.Job.RangedDownload = *stored.RecordRangedDownload
 		}
 	} else if stored.RecordRangedDownload != nil {
 		return errors.New("ranged-download value without a stored child assignment reference")
+	} else if stored.Record != nil && stored.Record.Job != nil {
+		if err := json.Unmarshal(stored.Record.Job, &stored.fields.Record.Job); err != nil {
+			return err
+		}
+		stored.Record.Job = nil
 	}
 	*c = Child(stored.fields)
 	return nil

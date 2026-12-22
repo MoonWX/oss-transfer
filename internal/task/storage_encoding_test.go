@@ -86,6 +86,10 @@ func TestChildAssignmentReferencePreservesOldAPIAndFingerprint(t *testing.T) {
 
 func TestChildAssignmentReferenceRestoresIndependentMutableSnapshots(t *testing.T) {
 	c := childStorageFixture(t)
+	for _, job := range []*execution.Job{&c.Job, &c.Record.Job} {
+		job.Items[0].Source.PendingURL = &transferstore.URLCheck{From: time.Unix(123, 0).UTC()}
+		job.Items[0].PreviousCopy = &execution.SyncCopy{Source: "previous", Target: "copied"}
+	}
 	var decoded Child
 	if err := json.Unmarshal(encodeChild(t, c, true), &decoded); err != nil {
 		t.Fatal(err)
@@ -94,6 +98,8 @@ func TestChildAssignmentReferenceRestoresIndependentMutableSnapshots(t *testing.
 	decoded.Record.Job.Items[0].DestinationKey = "changed"
 	decoded.Record.Job.Items[0].Source.Metadata["retained"] = "changed"
 	decoded.Record.Job.Items[0].Legacy.SourceChanged = false
+	decoded.Record.Job.Items[0].Source.PendingURL.From = time.Time{}
+	decoded.Record.Job.Items[0].PreviousCopy.Source = "changed"
 	decoded.Record.Job.RequestLimits.HeadQPS = 1
 	after, _ := json.Marshal(decoded.Job)
 	if !bytes.Equal(before, after) {
@@ -132,14 +138,16 @@ func TestChildAssignmentReferenceNeverMergesDifferentOwnershipOrLimits(t *testin
 
 func TestChildAssignmentReferenceRejectsAmbiguousOrIncompleteMarker(t *testing.T) {
 	for name, raw := range map[string]string{
-		"missing record":       `{"job":{"childId":"1-1"},"recordJobRef":true}`,
-		"null record":          `{"job":{"childId":"1-1"},"record":null,"recordJobRef":true}`,
-		"missing assignment":   `{"record":{},"recordJobRef":true}`,
-		"two assignments":      `{"job":{"childId":"1-1"},"record":{"job":{"childId":"2-1"}},"recordJobRef":true}`,
-		"partial embedded job": `{"job":{"childId":"1-1"},"record":{"job":{"generation":99}},"recordJobRef":true}`,
-		"empty embedded job":   `{"job":{"childId":"1-1"},"record":{"job":{}},"recordJobRef":true}`,
-		"null embedded job":    `{"job":{"childId":"1-1"},"record":{"job":null},"recordJobRef":true}`,
-		"wrong marker type":    `{"job":{"childId":"1-1"},"record":{},"recordJobRef":"yes"}`,
+		"missing record":          `{"job":{"childId":"1-1"},"recordJobRef":true}`,
+		"null record":             `{"job":{"childId":"1-1"},"record":null,"recordJobRef":true}`,
+		"missing assignment":      `{"record":{},"recordJobRef":true}`,
+		"two assignments":         `{"job":{"childId":"1-1"},"record":{"job":{"childId":"2-1"}},"recordJobRef":true}`,
+		"partial embedded job":    `{"job":{"childId":"1-1"},"record":{"job":{"generation":99}},"recordJobRef":true}`,
+		"empty embedded job":      `{"job":{"childId":"1-1"},"record":{"job":{}},"recordJobRef":true}`,
+		"null embedded job":       `{"job":{"childId":"1-1"},"record":{"job":null},"recordJobRef":true}`,
+		"mixed case embedded job": `{"job":{"childId":"1-1"},"record":{"Job":{"assignment":99}},"recordJobRef":true}`,
+		"mixed case null job":     `{"job":{"childId":"1-1"},"record":{"jOb":null},"recordJobRef":true}`,
+		"wrong marker type":       `{"job":{"childId":"1-1"},"record":{},"recordJobRef":"yes"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := childStorageFixture(t)

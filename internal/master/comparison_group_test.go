@@ -113,6 +113,14 @@ func checkRecoveryComparison(t *testing.T, f *agentHTTPFixture, orig task.Parent
 	if len(g.Parts) != 3 || g.ID != start["id"] {
 		t.Fatal(g)
 	}
+	for _, id := range []int64{orig.ID, second} {
+		summary := detailComparison(t, f, id)
+		if summary["state"] != "DIFFERENT" || summary["differences"] != float64(1) ||
+			summary["objects"] != float64(4) || summary["targets"] != float64(3) ||
+			summary["rootTaskId"] != float64(orig.ID) || summary["comparisonId"] != nil {
+			t.Fatalf("task %d should show the full family result: %v", id, summary)
+		}
+	}
 	for i, part := range g.Parts {
 		if part.Status != "COMPLETED" || part.Compared != []int64{1, 2, 1}[i] || part.Matched != 1 {
 			t.Fatalf("part %d: %+v", i, g)
@@ -140,6 +148,9 @@ func checkRecoveryComparison(t *testing.T, f *agentHTTPFixture, orig task.Parent
 	in.Nodes = map[int64]string{second: node.ID}
 	call("POST", "group", in, 202)
 	fixed := drive()
+	if summary := detailComparison(t, f, orig.ID); summary["state"] != "MATCHED" || summary["mode"] != "content" {
+		t.Fatal("missing complete result after targeted retry", summary)
+	}
 	if fixed.Parts[0] != g.Parts[0] || fixed.Parts[2] != g.Parts[2] || fixed.Parts[1].Matched != 2 || fixed.Parts[1].ID == g.Parts[1].ID || lists.Load() != before+1 {
 		t.Fatal(fixed)
 	}
@@ -272,6 +283,10 @@ func TestComparisonSharedDownloadOnce(t *testing.T) {
 	done := waitComparison(t, f, id, "RUNNING")
 	if done["status"] != "COMPLETED" || done["matched"] != float64(2) || done["compared"] != float64(2) || lists.Load() != before+1 {
 		t.Fatal(done, lists.Load()-before)
+	}
+	if summary := detailComparison(t, f, p.ID); summary["state"] != "MATCHED" || summary["targets"] != float64(1) ||
+		summary["comparisonId"] != id || summary["objects"] != float64(2) || lists.Load() != before+1 {
+		t.Fatal("one verified shared directory must count once without another LIST", summary)
 	}
 	assignment, _, err := f.master.comparisons.comparisonNode(id)
 	if err != nil || assignment.NodeID != b.node.ID || assignment.Request.Destination.Root != root {

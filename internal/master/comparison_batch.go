@@ -340,15 +340,12 @@ func (c *comparisonAPI) readBatch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var batch comparisonBatch
 	var groups []comparisonGroup
-	online, err := c.server.onlineAgents()
+	members, err := c.resultOwners()
 	if err != nil {
 		fail(w, 500, "Cannot read Agent state")
 		return
 	}
-	members := make(map[string]string, len(online))
-	for _, member := range online {
-		members[member.ID] = member.EnrollmentID
-	}
+	now := c.now()
 	err = c.server.store.View(func(tx *state.Tx) error {
 		all, err := batchIndex(tx)
 		if err != nil {
@@ -368,7 +365,7 @@ func (c *comparisonAPI) readBatch(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(raw, &g); err != nil {
 				return err
 			}
-			if err := projectGroup(tx, &g, members); err != nil {
+			if err := projectGroup(tx, &g, members, now); err != nil {
 				return err
 			}
 			groups = append(groups, g)

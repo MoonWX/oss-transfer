@@ -64,6 +64,7 @@ type comparisonAPI struct {
 	tickets   comparisonTickets
 	groupWake chan struct{}
 	slots     comparisonSlots
+	starting  sync.Map // comparison IDs currently in a direct admission RPC
 }
 
 func newComparisonAPI(s *Server) *comparisonAPI {
@@ -73,16 +74,30 @@ func newComparisonAPI(s *Server) *comparisonAPI {
 // A task comparison is resolved afresh at submission. The browser names
 // the task only. Never widen a deleted, unreadable or unsupported selection
 // into an ordinary bucket comparison.
-func (c *comparisonAPI) taskScope(w http.ResponseWriter, id int64) (comparison.Request, []comparisonBinding, bool) {
+type taskComparisonScope struct {
+	comparison.Request
+	parent   *task.Parent
+	previous comparisonGroup
+}
+
+func (c *comparisonAPI) taskScope(w http.ResponseWriter, id int64) (taskComparisonScope, []comparisonBinding, bool) {
+	// Read the previous run before resolving the scope. A newer admission
+	// must invalidate this one even if it finishes before our RPC starts.
+	previous, err := c.group(id)
+	if err != nil {
+		fail(w, 500, "Cannot read task")
+		return taskComparisonScope{}, nil, false
+	}
 	tree, ok := c.scopeTree(w, id)
 	if !ok {
-		return comparison.Request{}, nil, false
+		return taskComparisonScope{}, nil, false
 	}
 	if len(tree) != 1 {
 		fail(w, 409, "Use the recovery comparison plan for this task")
-		return comparison.Request{}, nil, false
+		return taskComparisonScope{}, nil, false
 	}
-	return taskComparisonRequest(w, tree[0])
+	request, bindings, ok := taskComparisonRequest(w, tree[0])
+	return taskComparisonScope{request, &tree[0], previous}, bindings, ok
 }
 
 func (c *comparisonAPI) scopeTree(w http.ResponseWriter, id int64) ([]task.Parent, bool) {
@@ -162,7 +177,7 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	if !readLimitedJSON(w, r, &input, 1<<20) {
 		return
 	}
-	var request comparison.Request
+	var scope taskComparisonScope
 	var bindings []comparisonBinding
 	if input.TaskID != nil {
 		if *input.TaskID <= 0 || input.overridesTask() {
@@ -170,11 +185,12 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var ok bool
-		request, bindings, ok = c.taskScope(w, *input.TaskID)
+		scope, bindings, ok = c.taskScope(w, *input.TaskID)
 		if !ok {
 			return
 		}
 	}
+	request := scope.Request
 	snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
 	if err != nil {
 		fail(w, 500, "Cannot read storage connections")
@@ -229,9 +245,27 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	out := c.admit(ctx, request, nodes, snapshot, nil)
+	direct, err := c.trackDirect(ctx, scope, request, snapshot)
+	if errors.Is(err, task.ErrConflict) {
+		fail(w, 409, comparisonPlanChanged)
+		return
+	}
+	if err != nil {
+		fail(w, 500, "Cannot save comparison")
+		return
+	}
+	if direct != nil {
+		c.starting.Store(id, true)
+		defer func() { c.starting.Delete(id); c.wakeGroups() }()
+	}
+	out := c.admit(ctx, request, nodes, snapshot, comparisonPreparation{direct: direct})
 	switch {
+	case out.conflict:
+		fail(w, 409, comparisonPlanChanged)
 	case out.progress != nil:
+		if direct != nil {
+			c.observeDirect(id, *out.progress)
+		}
 		comparisonProgressReply(w, out.progress)
 		writeJSON(w, 202, out.progress)
 	case out.uncertain != nil:
@@ -245,11 +279,13 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 }
 
 type comparisonPreparation struct {
+	direct  *directComparisonTracking
 	batchID string
 	sync    func(cluster.Member) error
 }
 
 type comparisonAdmission struct {
+	conflict  bool
 	stopped   bool
 	progress  *comparison.Progress
 	uncertain error
@@ -258,7 +294,8 @@ type comparisonAdmission struct {
 
 // The assignment is committed before the RPC. Only an explicit refusal
 // allows the same request to be offered to another Agent.
-func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, nodes []cluster.Member, snapshot storageconfig.Snapshot, queued *comparisonPreparation) comparisonAdmission {
+func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, nodes []cluster.Member, snapshot storageconfig.Snapshot, prep comparisonPreparation) comparisonAdmission {
+	queued := prep.sync != nil
 	s, id := c.server, request.ID
 	var err error
 	displays := s.nodeDisplaySnapshot()
@@ -276,21 +313,21 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 				continue
 			}
 		}
-		if queued != nil && !c.slots.claim(node.ID, id, false) {
+		if queued && !c.slots.claim(node.ID, id, false) {
 			refusals.busy = append(refusals.busy, label)
 			continue
 		}
 		if request.NeedsStorage() {
 			if err = s.syncStorage(ctx, node, snapshot); err != nil {
-				if queued != nil {
+				if queued {
 					c.slots.release(id)
 				}
 				refusals.unsynced(label, redactStorageError(err, snapshot.Connections))
 				continue
 			}
 		}
-		if queued != nil {
-			if err = queued.sync(node); err != nil {
+		if queued {
+			if err = prep.sync(node); err != nil {
 				return comparisonAdmission{}
 			}
 		}
@@ -298,8 +335,13 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 		var stopped bool
 		err = s.store.Update(func(tx *state.Tx) error {
 			// Commit admission and test cancellation in the same transaction.
-			if queued != nil && queued.batchID != "" {
-				if _, e := tx.Get(comparisonBatches, "stop/"+queued.batchID, &stopped); e != nil || stopped {
+			if queued && prep.batchID != "" {
+				if _, e := tx.Get(comparisonBatches, "stop/"+prep.batchID, &stopped); e != nil || stopped {
+					return e
+				}
+			}
+			if prep.direct != nil {
+				if e := prep.direct.reserve(tx, assignment); e != nil {
 					return e
 				}
 			}
@@ -309,17 +351,17 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 			return comparisonAdmission{stopped: true}
 		}
 		if err != nil {
-			return comparisonAdmission{}
+			return comparisonAdmission{conflict: errors.Is(err, task.ErrConflict)}
 		}
 		var progress comparison.Progress
 		err = s.agentCall(ctx, node.Session(), "comparison_start", true, request, &progress)
 		if agentStatus(err, 429) || comparisonUnsupported(err) || agentUpdating(err) {
 			// These replies explicitly reject admission. Do not leave a mapping
 			// to work which was never started, even if every Agent is busy.
-			if err := c.forget(id); err != nil {
+			if err := c.refuseAdmission(id, prep.direct); err != nil {
 				return comparisonAdmission{}
 			}
-			if queued != nil {
+			if queued {
 				if agentStatus(err, 429) {
 					c.slots.busy(node.ID, id)
 				} else {
@@ -752,6 +794,7 @@ func (c *comparisonAPI) page(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
+	c.observeDirect(id, page.Progress)
 	comparisonPageReply(w, &page)
 	writeJSON(w, 200, page)
 }
@@ -812,6 +855,7 @@ func (c *comparisonAPI) cancel(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
+	c.observeDirect(id, progress)
 	comparisonProgressReply(w, &progress)
 	writeJSON(w, 200, progress)
 }
@@ -908,6 +952,7 @@ func (c *comparisonAPI) resume(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
+	c.observeDirect(id, progress)
 	comparisonProgressReply(w, &progress)
 	writeJSON(w, 202, progress)
 }

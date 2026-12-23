@@ -49,7 +49,14 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		}
 		return redis.NewClient(opts)
 	}
+	var report gapReporter
+	var probe redisGapProbe
+	// The relay runs one consumer at a time. XAUTOCLAIM already removed
+	// its deleted IDs from Redis's PEL. Keep one unreported batch across relay
+	// reconnects. A process loss in this window still needs periodic repair.
+	var unreported []string
 	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true,
+		watchGaps: func(fn gapReporter) { report = fn },
 		observe: func(ctx context.Context, grants []q.Grant, dlq string) map[string]q.QueueSample {
 			c := client()
 			defer c.Close()
@@ -111,10 +118,51 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			}}, nil
 		},
 		consume: func(ctx context.Context, accept deliver) error {
+			var last q.QueueGap
+			reportDeleted := func(ids ...string) error {
+				if report == nil || len(ids) == 0 {
+					return nil
+				}
+				unreported = ids
+				gap, err := redisDeletedPosition(ids)
+				if err != nil {
+					return err
+				}
+				// The first reclaim sweep can return the same tombstones
+				// as the pending replay, in smaller batches.
+				if redisLater(gap, last) {
+					if err := report(ctx, gap); err != nil {
+						return err
+					}
+					last = gap
+				}
+				unreported = nil
+				return nil
+			}
+			if err := reportDeleted(unreported...); err != nil {
+				return err
+			}
 			c := client()
 			defer c.Close()
-			if err := c.XGroupCreateMkStream(ctx, o.Stream, o.Group, "0").Err(); err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP ") {
+			err := c.XGroupCreateMkStream(ctx, o.Stream, o.Group, "0").Err()
+			if err != nil && !strings.HasPrefix(err.Error(), "BUSYGROUP ") {
 				return err
+			}
+			if err == nil {
+				probe = redisGapProbe{lastRead: time.Now()}
+			} else {
+				probe.lastRead = time.Time{}
+			}
+			checkUnread := func() error {
+				if lost := probe.unreadGap(ctx, c, o.Stream, o.Group, o.Consumer); lost != "" {
+					return reportDeleted(lost)
+				}
+				return nil
+			}
+			if report != nil && probe.due(time.Now()) {
+				if err := checkUnread(); err != nil {
+					return err
+				}
 			}
 			handle := func(m redis.XMessage) error {
 				payload, ok := m.Values[o.Field].(string)
@@ -149,17 +197,28 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			// reconnect. Periodically reclaim abandoned entries of other workers.
 			pending := true
 			after := "0"
+			flushPending := func() error {
+				if len(unreported) == 0 {
+					return nil
+				}
+				slog.Error("pending stream entry has no payload; reconcile source", "missing", len(unreported))
+				return reportDeleted(unreported...)
+			}
 			var nextSweep time.Time
 			for ctx.Err() == nil {
-				if !pending && !time.Now().Before(nextSweep) {
+				now := time.Now()
+				if !pending && !now.Before(nextSweep) {
 					cursor := "0-0"
 					for {
-						msgs, next, lost, err := c.XAutoClaimWithDeleted(ctx, &redis.XAutoClaimArgs{Stream: o.Stream, Group: o.Group, Consumer: o.Consumer, Start: cursor, MinIdle: time.Minute, Count: 4}).Result()
+						msgs, next, lost, err := c.XAutoClaimWithDeleted(ctx, &redis.XAutoClaimArgs{Stream: o.Stream, Group: o.Group, Consumer: o.Consumer, Start: cursor, MinIdle: time.Minute, Count: redisClaimBatch}).Result()
 						if err != nil {
 							return err
 						}
 						if len(lost) > 0 {
 							slog.Error("stream trimmed before delivery; reconcile source", "missing", len(lost))
+							if err := reportDeleted(lost...); err != nil {
+								return err
+							}
 						}
 						for _, m := range msgs {
 							if err := handle(m); err != nil {
@@ -171,17 +230,27 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 						}
 						cursor = next
 					}
-					nextSweep = time.Now().Add(15 * time.Second)
+					now = time.Now()
+					nextSweep = now.Add(redisSweepInterval)
 				}
 				id, block := ">", 2*time.Second
 				if pending {
 					id, block = after, -1
+				} else if report != nil && probe.due(now) {
+					// Pending replay, reclamation, or a slow delivery may
+					// have blocked us. Reading > can erase the evidence.
+					if err := checkUnread(); err != nil {
+						return err
+					}
 				}
 				streams, err := c.XReadGroup(ctx, &redis.XReadGroupArgs{Group: o.Group, Consumer: o.Consumer, Streams: []string{o.Stream, id}, Count: 1, Block: block}).Result()
 				if err != nil && err != redis.Nil {
 					return err
 				}
 				if len(streams) == 0 || len(streams[0].Messages) == 0 {
+					if err := flushPending(); err != nil {
+						return err
+					}
 					pending = false
 					continue
 				}
@@ -190,9 +259,21 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					// XREADGROUP returns the ID but no fields after XDEL or
 					// trimming. Do not ACK or report a delivery. Advance only
 					// this replay cursor and let XAUTOCLAIM remove tombstones.
-					slog.Error("pending stream entry has no payload; reconcile source")
+					if report == nil {
+						slog.Error("pending stream entry has no payload; reconcile source")
+					} else {
+						unreported = append(unreported, m.ID)
+						if len(unreported) == 64 {
+							if err := flushPending(); err != nil {
+								return err
+							}
+						}
+					}
 					after = m.ID
 					continue
+				}
+				if err := flushPending(); err != nil {
+					return err
 				}
 				if err := handle(m); err != nil {
 					return err

@@ -306,6 +306,24 @@ func TestComparisonSharedDownloadOnce(t *testing.T) {
 		t.Fatal(err, part, lists.Load()-before)
 	}
 	t.Log("two Agents, one verified directory, one LIST and two matches for each of single and batch comparison")
+	// A new Agent with an empty database claims the same node name. Listing
+	// history rebinds routes, but must not resurrect the old Agent's matches.
+	listedComparisons(t, f)
+	if got := detailComparison(t, f, p.ID); got["state"] != "MATCHED" {
+		t.Fatal("history lost a valid comparison", got)
+	}
+	b.cancel()
+	if _, err := f.master.agents.registry.Revoke(b.node.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement := takeoverTestAgent(t, f, "shared-b")
+	if replacement.node.ID != b.node.ID || replacement.node.EnrollmentID == b.node.EnrollmentID {
+		t.Fatal("expected a different enrollment of the same node")
+	}
+	history, _ := listedComparisons(t, f)
+	if history[part.ID] != nil || detailComparison(t, f, p.ID) != nil {
+		t.Fatal("empty replacement Agent certified an old result")
+	}
 }
 
 func TestComparisonGroupRejectsPartialOrInconsistentCounts(t *testing.T) {

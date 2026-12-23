@@ -63,10 +63,12 @@ func TestComparisonTrackingDirectAndRestart(t *testing.T) {
 	// This earlier observation must not replace the newer active run.
 	g.Parts[0] = part
 	g.Active = false
-	if err := f.db.Update(func(tx *state.Tx) error { return saveDirectObservation(tx, g, r.Request) }); err != nil {
+	if err := f.db.Update(func(tx *state.Tx) error {
+		return saveDirectObservation(tx, g, comparisonObservation{nodeSession(n), r})
+	}); err != nil {
 		t.Fatal(err)
 	}
-	c.observeDirect(id, r)
+	c.observeDirect(id, r, nodeSession(n))
 	if got := batchGroup(t, c, p.ID); got.ID != next || !got.Active {
 		t.Fatal(got)
 	}
@@ -220,8 +222,10 @@ func TestComparisonTrackingResumeKeepsAttempt(t *testing.T) {
 	}
 	// A late reply from before resume must not win a race with the new
 	// attempt, even when both observations name the very same result ID.
-	c.observeDirect(id, old)
-	if err := f.db.Update(func(tx *state.Tx) error { return saveDirectObservation(tx, canceled, old.Request) }); err != nil {
+	c.observeDirect(id, old, nodeSession(node))
+	if err := f.db.Update(func(tx *state.Tx) error {
+		return saveDirectObservation(tx, canceled, comparisonObservation{nodeSession(node), old})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	resumed := batchGroup(t, c, p.ID)

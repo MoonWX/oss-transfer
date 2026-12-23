@@ -17,6 +17,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/agenttransport"
 	"github.com/MoonWX/oss-transfer/internal/cluster"
 	"github.com/MoonWX/oss-transfer/internal/comparison"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
@@ -28,6 +29,9 @@ type comparisonAssignment struct {
 	Request      comparison.Request `json:"request"`
 	NodeID       string             `json:"nodeId"`
 	EnrollmentID string             `json:"enrollmentId"`
+	// Routing can follow a re-enrolled Agent. A completed result must be
+	// confirmed by the new enrollment before a task can use it again.
+	Result comparisonResult `json:"result,omitzero"`
 	// CreatedAt is zero for assignments recorded by an older Master.
 	CreatedAt time.Time `json:"createdAt,omitzero"`
 }
@@ -264,7 +268,7 @@ func (c *comparisonAPI) start(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, comparisonPlanChanged)
 	case out.progress != nil:
 		if direct != nil {
-			c.observeDirect(id, *out.progress)
+			c.observeDirect(id, *out.progress, out.session)
 		}
 		comparisonProgressReply(w, out.progress)
 		writeJSON(w, 202, out.progress)
@@ -288,6 +292,7 @@ type comparisonAdmission struct {
 	conflict  bool
 	stopped   bool
 	progress  *comparison.Progress
+	session   agenttransport.Session
 	uncertain error
 	refused   *comparisonRefusals
 }
@@ -376,7 +381,7 @@ func (c *comparisonAPI) admit(ctx context.Context, request comparison.Request, n
 			// response; never start the same comparison on another node.
 			return comparisonAdmission{uncertain: redactStorageError(err, snapshot.Connections)}
 		}
-		return comparisonAdmission{progress: &progress}
+		return comparisonAdmission{progress: &progress, session: node.Session()}
 	}
 	return comparisonAdmission{refused: &refusals}
 }
@@ -570,12 +575,17 @@ func (c *comparisonAPI) rebind(a comparisonAssignment, member cluster.Member) (c
 // deleted when deleting is true. An offline Agent is reported at once instead
 // of after a timeout.
 func (c *comparisonAPI) comparisonMember(w http.ResponseWriter, id string, deleting bool) (cluster.Member, bool) {
-	_, member, err := c.comparisonNode(id)
+	_, member, ok := c.comparisonRoute(w, id, deleting)
+	return member, ok
+}
+
+func (c *comparisonAPI) comparisonRoute(w http.ResponseWriter, id string, deleting bool) (comparisonAssignment, cluster.Member, bool) {
+	a, member, err := c.comparisonNode(id)
 	switch {
 	case err == nil:
 	case errors.Is(err, comparison.ErrNotFound):
 		fail(w, 404, "Comparison not found")
-		return member, false
+		return a, member, false
 	case errors.Is(err, errComparisonNodeRemoved):
 		if err := c.forget(id); err != nil {
 			fail(w, 500, "Cannot save comparison")
@@ -584,21 +594,21 @@ func (c *comparisonAPI) comparisonMember(w http.ResponseWriter, id string, delet
 		} else {
 			fail(w, 404, "Comparison not found")
 		}
-		return member, false
+		return a, member, false
 	default:
 		fail(w, 500, "Cannot read comparison")
-		return member, false
+		return a, member, false
 	}
 	online, err := c.comparisonOnline(member)
 	if err != nil {
 		fail(w, 500, "Cannot read Agent state")
-		return member, false
+		return a, member, false
 	}
 	if !online {
 		fail(w, 503, "Agent is offline")
-		return member, false
+		return a, member, false
 	}
-	return member, true
+	return a, member, true
 }
 
 // comparisonOnline reports whether member has polled recently enough to
@@ -667,6 +677,7 @@ func agentSilent(err error) bool {
 // comparison.Protocol name the row limit that truncated them.
 func comparisonProgressReply(w http.ResponseWriter, p *comparison.Progress) {
 	p.Request = p.Request.Summary()
+	p.SourceKeys = objectfilter.Coverage{}
 	p.Scope = p.PublicScope()
 	p.Error = localize(w, p.Error)
 	comparisonTruncation(p)
@@ -785,7 +796,7 @@ func (c *comparisonAPI) page(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	member, ok := c.comparisonMember(w, id, false)
+	a, member, ok := c.comparisonRoute(w, id, false)
 	if !ok {
 		return
 	}
@@ -794,7 +805,11 @@ func (c *comparisonAPI) page(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
-	c.observeDirect(id, page.Progress)
+	c.observeDirect(id, page.Progress, member.Session())
+	if err := c.refreshComparisonResult(a, page.Progress); err != nil {
+		fail(w, 500, "Cannot save comparison")
+		return
+	}
 	comparisonPageReply(w, &page)
 	writeJSON(w, 200, page)
 }
@@ -855,7 +870,7 @@ func (c *comparisonAPI) cancel(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
-	c.observeDirect(id, progress)
+	c.observeDirect(id, progress, member.Session())
 	comparisonProgressReply(w, &progress)
 	writeJSON(w, 200, progress)
 }
@@ -952,7 +967,7 @@ func (c *comparisonAPI) resume(w http.ResponseWriter, r *http.Request) {
 		c.agentFailed(w, id, err)
 		return
 	}
-	c.observeDirect(id, progress)
+	c.observeDirect(id, progress, session)
 	comparisonProgressReply(w, &progress)
 	writeJSON(w, 202, progress)
 }
@@ -984,6 +999,7 @@ type comparisonNodeListing struct {
 	items       []comparison.Progress
 	unavailable []comparisonAssignment
 	forget      []string
+	updates     []comparisonResultUpdate
 	// adopt are listed comparisons that have no assignment, for instance
 	// after the Master database was restored from an older backup.
 	adopt []comparison.Progress
@@ -1100,6 +1116,7 @@ func (c *comparisonAPI) list(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	running.Wait()
+	var updates []comparisonResultUpdate
 	displays := s.nodeDisplaySnapshot()
 	items := []comparisonListItem{}
 	unavailable := []comparisonUnavailableNode{}
@@ -1129,6 +1146,9 @@ func (c *comparisonAPI) list(w http.ResponseWriter, r *http.Request) {
 			items = append(items, comparisonListItem{Progress: progress, StartedAt: progress.StartedAt, UpdatedAt: progress.UpdatedAt, NodeID: member.ID, NodeName: name})
 		}
 		for _, a := range listing.unavailable {
+			if online[member.Session()] {
+				listing.checkResult(a, comparison.Progress{}, false)
+			}
 			progress := comparison.Progress{Request: a.Request, Status: comparisonUnavailable, StartedAt: a.CreatedAt}
 			progress.Selection = nil
 			comparisonProgressReply(w, &progress)
@@ -1138,6 +1158,11 @@ func (c *comparisonAPI) list(w http.ResponseWriter, r *http.Request) {
 			unavailable = append(unavailable, comparisonUnavailableNode{NodeID: member.ID, NodeName: name, Count: len(listing.unavailable)})
 		}
 		forget = append(forget, listing.forget...)
+		updates = append(updates, listing.updates...)
+	}
+	if err := c.saveResultUpdates(updates); err != nil {
+		fail(w, 500, "Cannot save comparison")
+		return
 	}
 	if len(forget) > 0 {
 		if err := c.forget(forget...); err != nil {
@@ -1224,9 +1249,12 @@ func (c *comparisonAPI) listNode(parent context.Context, member cluster.Member, 
 			}
 			for _, a := range assignments {
 				if progress, ok := listed[a.Request.ID]; ok {
+					result.checkResult(a, progress, true)
 					result.items = append(result.items, progress)
 				} else if forgettable(a) {
 					result.forget = append(result.forget, a.Request.ID)
+				} else {
+					result.checkResult(a, comparison.Progress{}, false)
 				}
 			}
 			return result
@@ -1264,10 +1292,13 @@ func (c *comparisonAPI) listNode(parent context.Context, member cluster.Member, 
 	for i, o := range outcomes {
 		switch {
 		case o.err == nil:
+			result.checkResult(assignments[i], o.progress, false)
 			result.items = append(result.items, o.progress)
 		case comparisonGone(o.err):
 			if forgettable(assignments[i]) {
 				result.forget = append(result.forget, assignments[i].Request.ID)
+			} else {
+				result.checkResult(assignments[i], comparison.Progress{}, false)
 			}
 		default:
 			result.unavailable = append(result.unavailable, assignments[i])

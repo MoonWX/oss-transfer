@@ -72,7 +72,8 @@ func batchTask(t *testing.T, id int64, node task.Node) task.Parent {
 	spec.Prefix = fmt.Sprintf("原图/%d/", id)
 	spec.MappingMode, spec.ReplaceSourcePrefix, spec.TargetPrefix = "REPLACE_PREFIX", spec.Prefix, fmt.Sprintf("照片/%d/", id)
 	spec.Filters = []objectfilter.Rule{{Action: "INCLUDE", Type: "REGEX", Pattern: "中文[.]png$"}}
-	return task.Parent{ID: id, Spec: spec, Generation: 1, Status: "COMPLETED", DispatchedObjects: 2, ScanComplete: true}
+	keys := comparisonKeySample(spec.Prefix+"a中文.png", spec.Prefix+"b中文.png")
+	return task.Parent{ID: id, Spec: spec, Generation: 1, Status: "COMPLETED", DispatchedObjects: 2, ScanComplete: true, SourceKeys: keys}
 }
 func batchAgent(t *testing.T, f *agentHTTPFixture, name string) (*fakeComparisonAgent, task.Node) {
 	t.Helper()
@@ -87,6 +88,7 @@ func finishBatchTask(t *testing.T, a *fakeComparisonAgent, id string) {
 		t.Fatal("no work", id)
 	}
 	p.Status, p.Compared, p.Matched = comparison.StateCompleted, 2, 2
+	p.SourceKeys = comparisonKeySample(p.SourcePrefix+"a中文.png", p.SourcePrefix+"b中文.png")
 	a.put(p, nil)
 }
 

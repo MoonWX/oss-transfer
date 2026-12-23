@@ -79,37 +79,38 @@ type Parent struct {
 	ActiveTime     *execution.ActiveTime         `json:"activeTime,omitempty"`
 	ResumeTiming   *ResumeTiming                 `json:"resumeTiming,omitempty"`
 	// ResumeAfter is a durable cursor while old child assignments are prepared.
-	ResumeAfter       *int               `json:"resumeAfter,omitempty"`
-	ID                int64              `json:"id"`
-	Spec              Spec               `json:"spec"`
-	Generation        uint64             `json:"generation"`
-	BudgetRevision    uint64             `json:"budgetRevision"`
-	Status            string             `json:"status"`
-	CreatedAt         time.Time          `json:"createdAt"`
-	StartedAt         *time.Time         `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time         `json:"finishedAt,omitempty"`
-	ScannedObjects    int64              `json:"scannedObjects"`
-	ScannedBytes      int64              `json:"scannedBytes"`
-	ScanComplete      bool               `json:"scanComplete"`
-	ScannedBatches    int                `json:"scannedBatches"`
-	DispatchedThrough int                `json:"dispatchedThrough"`
-	DispatchedObjects int64              `json:"dispatchedObjects"`
-	DispatchedBytes   int64              `json:"dispatchedBytes"`
-	ChildCount        int                `json:"childCount"`
-	FinishedChildren  int                `json:"finishedChildren"`
-	FailedChildren    int                `json:"failedChildren"`
-	Counters          execution.Counters `json:"counters"`
-	Error             string             `json:"error,omitempty"`
-	RuntimeError      string             `json:"runtimeError,omitempty"`
-	Deleted           bool               `json:"deleted"`
-	Purged            bool               `json:"purged"`
-	Cleanup           *CleanupProgress   `json:"cleanup,omitempty"`
-	Fingerprint       string             `json:"fingerprint"`
-	Legacy            *LegacyProvenance  `json:"legacy,omitempty"`
-	Scheduling        *SchedulingState   `json:"scheduling,omitempty"`
-	ChildOrder        *ChildOrderState   `json:"childOrder,omitempty"`
-	Failover          *FailoverState     `json:"failover,omitempty"`
-	Membership        *MembershipState   `json:"membership,omitempty"`
+	ResumeAfter       *int                  `json:"resumeAfter,omitempty"`
+	ID                int64                 `json:"id"`
+	Spec              Spec                  `json:"spec"`
+	Generation        uint64                `json:"generation"`
+	BudgetRevision    uint64                `json:"budgetRevision"`
+	Status            string                `json:"status"`
+	CreatedAt         time.Time             `json:"createdAt"`
+	StartedAt         *time.Time            `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time            `json:"finishedAt,omitempty"`
+	ScannedObjects    int64                 `json:"scannedObjects"`
+	ScannedBytes      int64                 `json:"scannedBytes"`
+	ScanComplete      bool                  `json:"scanComplete"`
+	ScannedBatches    int                   `json:"scannedBatches"`
+	DispatchedThrough int                   `json:"dispatchedThrough"`
+	DispatchedObjects int64                 `json:"dispatchedObjects"`
+	SourceKeys        objectfilter.Coverage `json:"sourceKeys,omitzero"`
+	DispatchedBytes   int64                 `json:"dispatchedBytes"`
+	ChildCount        int                   `json:"childCount"`
+	FinishedChildren  int                   `json:"finishedChildren"`
+	FailedChildren    int                   `json:"failedChildren"`
+	Counters          execution.Counters    `json:"counters"`
+	Error             string                `json:"error,omitempty"`
+	RuntimeError      string                `json:"runtimeError,omitempty"`
+	Deleted           bool                  `json:"deleted"`
+	Purged            bool                  `json:"purged"`
+	Cleanup           *CleanupProgress      `json:"cleanup,omitempty"`
+	Fingerprint       string                `json:"fingerprint"`
+	Legacy            *LegacyProvenance     `json:"legacy,omitempty"`
+	Scheduling        *SchedulingState      `json:"scheduling,omitempty"`
+	ChildOrder        *ChildOrderState      `json:"childOrder,omitempty"`
+	Failover          *FailoverState        `json:"failover,omitempty"`
+	Membership        *MembershipState      `json:"membership,omitempty"`
 	// Shares divides the task limits among active nodes by demand. Tasks
 	// created before dynamic shares have none until every member has applied
 	// their equal split; see ShareState.

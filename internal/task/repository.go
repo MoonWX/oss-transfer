@@ -600,6 +600,9 @@ func assignChild(tx *state.Tx, p *Parent, number int, objects []transferstore.Ob
 			}
 		}
 		job.Items = append(job.Items, item)
+		if p.Spec.Sync == nil && p.Legacy == nil && p.Spec.RecoveryOf == 0 {
+			p.SourceKeys.Add(object.Key)
+		}
 		bytes += object.Size
 	}
 	child = Child{Job: job, Node: node}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/comparison"
 	"github.com/MoonWX/oss-transfer/internal/inventory"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
@@ -45,10 +46,12 @@ type comparisonTarget struct {
 	partition comparison.Partition
 }
 type comparisonPlan struct {
-	Token    string             `json:"token"`
-	Targets  []comparisonTarget `json:"targets"`
-	snapshot storageconfig.Snapshot
-	base     comparison.Request
+	sourceKeys objectfilter.Coverage
+	backfill   bool
+	Token      string             `json:"token"`
+	Targets    []comparisonTarget `json:"targets"`
+	snapshot   storageconfig.Snapshot
+	base       comparison.Request
 }
 
 func (c *comparisonAPI) planGroup(ctx context.Context, tree []task.Parent) (comparisonPlan, error) {
@@ -75,7 +78,8 @@ func (c *comparisonAPI) planWithSnapshot(ctx context.Context, tree []task.Parent
 	if err != nil {
 		return comparisonPlan{}, err
 	}
-	plan := comparisonPlan{base: base, snapshot: snapshot}
+	plan := comparisonPlan{base: base, snapshot: snapshot, sourceKeys: root.SourceKeys,
+		backfill: root.ChildCount > 0 && root.SourceKeys.Count != root.DispatchedObjects}
 	stamps := []any{plan.snapshot.Revision}
 	indexes := make(map[int64]int, len(tree))
 	plan.Targets = make([]comparisonTarget, len(tree))

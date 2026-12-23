@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/task"
 )
@@ -80,9 +81,13 @@ func comparisonConclusion(g comparisonGroup, plan comparisonPlan, now time.Time)
 		RootTaskID: g.TaskID, CreatedAt: g.CreatedAt, Mode: g.Mode,
 		OneWay: !standalone || g.OneWay && plan.base.PublicScope() == "prefix",
 	}
+	var seen objectfilter.Coverage
 	for i, target := range plan.Targets {
 		part := g.Parts[i]
 		if part.TaskID != target.TaskID || part.Standalone != standalone || target.Expected < 0 {
+			return nil
+		}
+		if !g.Active && (!g.coversTarget(i) || part.SourceKeys.Count != target.Expected) {
 			return nil
 		}
 		if target.Expected == 0 {
@@ -103,7 +108,13 @@ func comparisonConclusion(g comparisonGroup, plan comparisonPlan, now time.Time)
 			out.OneWay && part.Extra != 0 || standalone && part.Expected != target.Expected {
 			return nil
 		}
+		seen.Merge(part.SourceKeys)
 		out.Differences += part.Compared - part.Matched
+	}
+	if !g.Active && (g.NextChild != 0 || seen != g.SourceKeys || !plan.backfill && seen != plan.sourceKeys) {
+		// Counts alone can match after a deletion and an unrelated creation.
+		// Missing coverage (including older Agents) cannot certify this task.
+		return nil
 	}
 	if out.Objects <= 0 {
 		return nil

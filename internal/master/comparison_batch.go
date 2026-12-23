@@ -368,6 +368,7 @@ func (c *comparisonAPI) readBatch(w http.ResponseWriter, r *http.Request) {
 			if err := projectGroup(tx, &g, members, now); err != nil {
 				return err
 			}
+			g.prepareReply()
 			groups = append(groups, g)
 			return nil
 		})

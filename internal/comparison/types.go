@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 )
 
 // Protocol is advertised by Agents as the "comparisonProtocol" capability.
@@ -146,16 +147,17 @@ type Row struct {
 
 type Progress struct {
 	Request
-	Status       string `json:"status"`
-	Compared     int64  `json:"compared"`
-	Matched      int64  `json:"matched"`
-	Different    int64  `json:"different"`
-	Missing      int64  `json:"missing"`
-	Extra        int64  `json:"extra"`
-	Errors       int64  `json:"errors"`
-	Changed      int64  `json:"changed"`
-	BothMissing  int64  `json:"bothMissing"`
-	ETagMismatch int64  `json:"etagMismatch"`
+	SourceKeys   objectfilter.Coverage `json:"sourceKeys,omitzero"`
+	Status       string                `json:"status"`
+	Compared     int64                 `json:"compared"`
+	Matched      int64                 `json:"matched"`
+	Different    int64                 `json:"different"`
+	Missing      int64                 `json:"missing"`
+	Extra        int64                 `json:"extra"`
+	Errors       int64                 `json:"errors"`
+	Changed      int64                 `json:"changed"`
+	BothMissing  int64                 `json:"bothMissing"`
+	ETagMismatch int64                 `json:"etagMismatch"`
 	// Rows is the number of stored difference rows, numbered 1..Rows.
 	Rows          int64 `json:"rows"`
 	RowsTruncated bool  `json:"rowsTruncated"`

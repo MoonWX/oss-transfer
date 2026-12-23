@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/agenttransport"
 	"github.com/MoonWX/oss-transfer/internal/comparison"
 	"github.com/MoonWX/oss-transfer/internal/state"
 	"github.com/MoonWX/oss-transfer/internal/storageconfig"
@@ -34,6 +35,7 @@ func (c *comparisonAPI) trackDirect(ctx context.Context, scope taskComparisonSco
 	// never PENDING: after an ambiguous reply or crash, query it, never resend.
 	part := comparisonPart{ID: r.ID, TaskID: p.ID, Standalone: true, Expected: plan.Targets[0].Expected, Unverified: r.Selection.SharedUnchecked, Status: "RUNNING", Probe: true}
 	group := comparisonGroup{ID: r.ID, TaskID: p.ID, Token: plan.Token, Mode: r.Mode, Checkers: r.Checkers, OneWay: r.OneWay, Active: true, Parts: []comparisonPart{part}}
+	group.initCoverage(plan)
 	return &directComparisonTracking{group: group, previous: scope.previous}, nil
 }
 
@@ -86,14 +88,14 @@ func (g comparisonGroup) acceptsDirect(id string, resumes int) bool {
 // A terminal page may arrive before the next background poll. Record it
 // immediately so a new run can start as soon as the operator sees completion.
 // Ordinary history reads must not open a write transaction.
-func (c *comparisonAPI) observeDirect(id string, progress comparison.Progress) {
+func (c *comparisonAPI) observeDirect(id string, progress comparison.Progress, session agenttransport.Session) {
 	sel := progress.Selection
 	running := progress.Status == comparison.StateRunning || progress.Status == comparison.StateCanceling
 	if sel == nil || sel.TaskID < 1 || sel.Partition != nil || progress.ID != id || running && progress.Resumes == 0 {
 		return
 	}
 	g, err := c.group(sel.TaskID)
-	if err != nil || !g.acceptsDirect(id, progress.Resumes) || running && g.Parts[0].Resumes == progress.Resumes {
+	if err != nil || g.NextChild != 0 || !g.acceptsDirect(id, progress.Resumes) || running && g.Parts[0].Resumes == progress.Resumes {
 		return
 	}
 	g.Parts[0].observe(progress)
@@ -105,7 +107,7 @@ func (c *comparisonAPI) observeDirect(id string, progress comparison.Progress) {
 		g.FinishedAt = c.now().UTC()
 	}
 	if err := c.server.store.Update(func(tx *state.Tx) error {
-		return saveDirectObservation(tx, g, progress.Request)
+		return saveDirectObservation(tx, g, comparisonObservation{session, progress})
 	}); err != nil {
 		log.Printf("observe task comparison %d: %v", g.TaskID, err)
 	} else if running {
@@ -115,7 +117,7 @@ func (c *comparisonAPI) observeDirect(id string, progress comparison.Progress) {
 
 // The Agent RPC ran outside the transaction. Do not replace a newer run or
 // restore a result that was deleted while the request was in flight.
-func saveDirectObservation(tx *state.Tx, g comparisonGroup, r comparison.Request) error {
+func saveDirectObservation(tx *state.Tx, g comparisonGroup, observed comparisonObservation) error {
 	var current comparisonGroup
 	if _, err := tx.Get(comparisonGroups, groupKey(g.TaskID), &current); err != nil {
 		return err
@@ -123,18 +125,5 @@ func saveDirectObservation(tx *state.Tx, g comparisonGroup, r comparison.Request
 	if !current.acceptsDirect(g.ID, g.Parts[0].Resumes) {
 		return nil
 	}
-	if g.Parts[0].Status == "COMPLETED" || g.Active {
-		var a comparisonAssignment
-		ok, err := tx.Get(comparisonAssignmentsBucket, g.ID, &a)
-		if err != nil {
-			return err
-		}
-		if !ok || inventoryDigest(a.Request) != inventoryDigest(r.Summary()) {
-			if g.Active {
-				return nil
-			}
-			g.Parts[0].unavailable("UNKNOWN")
-		}
-	}
-	return saveGroup(tx, g)
+	return saveObservedGroup(tx, g, 0, observed)
 }

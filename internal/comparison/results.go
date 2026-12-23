@@ -379,6 +379,11 @@ func (w *resultWriter) emit(row Row) error {
 		}
 	}
 	w.skipRepeat = false
+	// Store with the counters and checkpoint. A resumed listing may repeat
+	// its boundary, which the equality check above has already consumed.
+	if w.live.Selection != nil && row.Status != StatusExtraTarget && row.SourceKey != "" {
+		w.live.SourceKeys.Add(row.SourceKey)
+	}
 	countRow(&w.live.Progress, row.Status)
 	w.live.setCheckpoint(row.Key)
 	if row.Status != StatusMatch && !w.live.RowsTruncated {

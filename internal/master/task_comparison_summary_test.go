@@ -6,8 +6,16 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/comparison"
+	"github.com/MoonWX/oss-transfer/internal/objectfilter"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
+
+func comparisonKeySample(keys ...string) (coverage objectfilter.Coverage) {
+	for _, key := range keys {
+		coverage.Add(key)
+	}
+	return
+}
 
 func detailComparison(t *testing.T, f *agentHTTPFixture, id int64) map[string]any {
 	t.Helper()
@@ -30,6 +38,7 @@ func TestTaskComparisonSummaryFollowsBatchAndInvalidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ID = created.ID
+	p.SourceKeys = comparisonKeySample("a", "b")
 	putBatchTask(t, f, p)
 	if v := detailComparison(t, f, p.ID); v != nil {
 		t.Fatal(v)
@@ -45,6 +54,9 @@ func TestTaskComparisonSummaryFollowsBatchAndInvalidates(t *testing.T) {
 		t.Fatal("missing running result", v)
 	}
 	finishBatchTask(t, a, part.ID)
+	progress, _ := a.progress(part.ID)
+	progress.SourceKeys = p.SourceKeys
+	a.put(progress, nil)
 	if done := batchStep(t, c, p.ID); done.Status != "COMPLETED" {
 		t.Fatal(done)
 	}
@@ -112,11 +124,18 @@ func TestTaskComparisonSummaryRequiresAllDestinations(t *testing.T) {
 	group := comparisonGroup{ID: "group", TaskID: 1, CreatedAt: now, Mode: "content", Parts: []comparisonPart{
 		{TaskID: 1, Status: "EMPTY"}, {TaskID: 2, Status: "COMPLETED", ID: "a", Compared: 2, Matched: 2}, {TaskID: 3, Status: "COMPLETED", ID: "b", Compared: 1, Matched: 1},
 	}}
+	group.SourceKeys = comparisonKeySample("a", "b", "c")
+	group.Parts[1].SourceKeys = comparisonKeySample("b", "a")
+	group.Parts[2].SourceKeys = comparisonKeySample("c")
+	group.TargetKeys = []objectfilter.Coverage{{}, group.Parts[1].SourceKeys, group.Parts[2].SourceKeys}
+	plan.sourceKeys = group.SourceKeys
 	if got := comparisonConclusion(group, plan, now); got == nil || got.State != "MATCHED" || got.Targets != 2 || got.Objects != 3 || got.ComparisonID != "" || !got.OneWay || !got.FinishedAt.IsZero() {
 		t.Fatal(got)
 	}
 	for name, edit := range map[string]func(*comparisonPart){
 		"unverified share":   func(p *comparisonPart) { p.Unverified = true },
+		"older agent":        func(p *comparisonPart) { p.SourceKeys = objectfilter.Coverage{} },
+		"same count new key": func(p *comparisonPart) { p.SourceKeys = comparisonKeySample("d") },
 		"pending probe":      func(p *comparisonPart) { p.Probe = true },
 		"unknown outcome":    func(p *comparisonPart) { p.Reason = "UNKNOWN" },
 		"missing assignment": func(p *comparisonPart) { p.ID = "" },
@@ -137,6 +156,13 @@ func TestTaskComparisonSummaryRequiresAllDestinations(t *testing.T) {
 			}
 		})
 	}
+	swapped := group
+	swapped.Parts = append([]comparisonPart(nil), group.Parts...)
+	swapped.Parts[1].SourceKeys = comparisonKeySample("a", "c")
+	swapped.Parts[2].SourceKeys = comparisonKeySample("b")
+	if got := comparisonConclusion(swapped, plan, now); got != nil {
+		t.Fatal("the union is right, but two destinations exchanged keys", got)
+	}
 	group.Parts = group.Parts[:2]
 	if got := comparisonConclusion(group, plan, now); got != nil {
 		t.Fatal("missing destination", got)
@@ -149,6 +175,8 @@ func TestTaskComparisonSummaryTreatsExtrasAsDifferences(t *testing.T) {
 	g := comparisonGroup{ID: "group", TaskID: 7, CreatedAt: now, Mode: "metadata", Parts: []comparisonPart{
 		{TaskID: 7, Status: "COMPLETED", Standalone: true, ID: "single", Expected: 2, Compared: 3, Matched: 2, Extra: 1},
 	}}
+	g.SourceKeys = comparisonKeySample("x", "y")
+	plan.sourceKeys, g.Parts[0].SourceKeys = g.SourceKeys, g.SourceKeys
 	if got := comparisonConclusion(g, plan, now); got == nil || got.State != "DIFFERENT" || got.Differences != 1 || got.OneWay || got.Objects != 2 {
 		t.Fatal(got)
 	}

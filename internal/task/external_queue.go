@@ -110,7 +110,7 @@ func routeChanged(tx *state.Tx, p Parent, deleted bool) error {
 		return nil
 	}
 	if deleted {
-		return queueconfig.Remove(tx, p.ID)
+		return queueconfig.Recycle(tx, p.queueRoute())
 	}
 	if !queueconfig.ValidID(p.Sync.QueueID) {
 		return errors.New("missing queue identity")

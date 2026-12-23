@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
@@ -223,6 +224,11 @@ func (r *Repository) PurgePage(ctx context.Context, id int64) (p Parent, done bo
 			}
 			if err := cleanupSummary(c); err != nil {
 				return err
+			}
+			if p.external() {
+				if err := queueconfig.Remove(tx, p.ID); err != nil {
+					return err
+				}
 			}
 			p.Purged, done, c.Status = true, true, "DONE"
 			if err := tx.Delete(cleanupQueueBucket, key(id)); err != nil {

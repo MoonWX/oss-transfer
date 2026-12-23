@@ -220,7 +220,7 @@ func checkReceiverRegistration(tx *state.Tx, g ReceiverGroup, c Connection, b Bi
 	if count >= maxProfiles {
 		return ErrFull
 	}
-	return routes(tx, func(r Route) error { return checkReceiverChannel(tx, c, b, r.Binding) })
+	return ownedRoutes(tx, func(r Route) error { return checkReceiverChannel(tx, c, b, r.Binding) })
 }
 
 func ReceiverRoutes(tx *state.Tx, id string, fn func(Route) error) error {
@@ -235,7 +235,7 @@ func DeleteReceiver(tx *state.Tx, id string) error {
 	if _, err := FindReceiver(tx, id); err != nil {
 		return err
 	}
-	if err := routes(tx, func(r Route) error {
+	if err := ownedRoutes(tx, func(r Route) error {
 		if r.Binding.ReceiverID == id {
 			return ErrInUse
 		}

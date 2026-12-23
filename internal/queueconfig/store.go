@@ -1,8 +1,12 @@
 package queueconfig
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -18,6 +22,7 @@ const (
 	credentials      = "storage-configuration"
 	connPrefix       = "queue/"
 	subscriptions    = "master-queue-subscriptions"
+	recycledRoutes   = "master-queue-recycled"
 	maxProfiles      = 256
 	maxSubscriptions = 64 // Each route owns a bounded independent SDK process.
 )
@@ -111,8 +116,8 @@ func Save(db *state.Store, c Connection) (Profile, error) {
 	return saved, err
 }
 
-func routes(tx *state.Tx, fn func(Route) error) error {
-	return tx.Scan(subscriptions, "", "", maxSubscriptions+1, func(key string, raw json.RawMessage) error {
+func scanRoutes(tx *state.Tx, bucket string, limit int, fn func(Route) error) error {
+	return tx.Scan(bucket, "", "", limit, func(key string, raw json.RawMessage) error {
 		var r Route
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
@@ -124,6 +129,19 @@ func routes(tx *state.Tx, fn func(Route) error) error {
 	})
 }
 func routeKey(task int64) string { return strconv.FormatInt(task, 10) }
+
+func routes(tx *state.Tx, fn func(Route) error) error {
+	return scanRoutes(tx, subscriptions, maxSubscriptions+1, fn)
+}
+
+// Only configuration changes consult the recycle bin. Workers, grants and
+// health checks enumerate the bounded set of live subscriptions as before.
+func ownedRoutes(tx *state.Tx, fn func(Route) error) error {
+	if err := routes(tx, fn); err != nil {
+		return err
+	}
+	return scanRoutes(tx, recycledRoutes, math.MaxInt, fn)
+}
 
 func Routes(db *state.Store) ([]Route, error) {
 	var out []Route
@@ -139,15 +157,49 @@ func Lookup(db *state.Store, id string) (c Connection, err error) {
 	err = db.View(func(tx *state.Tx) error { var e error; c, e = Find(tx, id); return e })
 	return
 }
+
+// Use the same implicit ports as the broker clients. Two profiles with
+// different credentials or explicit versus implicit ports can share a cursor.
+func brokerPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
+	}
+	switch u.Scheme {
+	case "amqp":
+		return "5672"
+	case "amqps":
+		return "5671"
+	case "nats", "tls":
+		return "4222"
+	}
+	return ""
+}
+
+func sameHost(a, b string) bool {
+	a, b = strings.TrimSuffix(a, "."), strings.TrimSuffix(b, ".")
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	ip := net.ParseIP(a)
+	return ip != nil && ip.Equal(net.ParseIP(b))
+}
+
+func sameHostPort(a, b string) bool {
+	ha, pa, ea := net.SplitHostPort(a)
+	hb, pb, eb := net.SplitHostPort(b)
+	return ea == nil && eb == nil && strings.TrimLeft(pa, "0") == strings.TrimLeft(pb, "0") && sameHost(ha, hb)
+}
+
 func (c Connection) sameBroker(other Connection) bool {
 	if c.Type != other.Type {
 		return false
 	}
 	switch c.Type {
 	case "kafka":
+		brokers := other.BrokerList()
 		for _, a := range c.BrokerList() {
-			for _, b := range other.BrokerList() {
-				if strings.EqualFold(a, b) {
+			for _, b := range brokers {
+				if sameHostPort(a, b) {
 					return true
 				}
 			}
@@ -156,16 +208,17 @@ func (c Connection) sameBroker(other Connection) bool {
 	case "servicebus":
 		a, _, _ := c.ServiceBus()
 		b, _, _ := other.ServiceBus()
-		return a == b
+		return sameHost(a, b)
 	case "sqs":
 		return true // Queue URL includes region and account.
 	case "rocketmq":
-		return strings.EqualFold(c.Address, other.Address) && c.Namespace == other.Namespace
+		return sameHostPort(c.Address, other.Address) && c.Namespace == other.Namespace
 	default:
 		a, _ := url.Parse(c.Address)
 		b, _ := url.Parse(other.Address)
 		if a != nil && b != nil && a.Host != "" && b.Host != "" {
-			return strings.EqualFold(a.Host, b.Host) && strings.TrimSuffix(a.Path, "/") == strings.TrimSuffix(b.Path, "/")
+			return sameHost(a.Hostname(), b.Hostname()) &&
+				brokerPort(a) == brokerPort(b) && strings.TrimSuffix(a.Path, "/") == strings.TrimSuffix(b.Path, "/")
 		}
 		return c.Address == other.Address
 	}
@@ -191,8 +244,9 @@ func conflict(kind string, a, b Binding) bool {
 	if !eq(x, y) {
 		return false
 	}
-	// Raw and scoped callback messages must not mix.
-	if a.Mode != b.Mode {
+	// A Redis consumer group reads every stream entry. Even independent
+	// groups need the same payload field or they block on each other's data.
+	if a.Mode != b.Mode || kind == "redis" && cmp.Or(a.Field, "body") != cmp.Or(b.Field, "body") {
 		return true
 	}
 	return a.Group == b.Group
@@ -218,19 +272,20 @@ func Check(tx *state.Tx, r Route) (Route, error) {
 	if err = receiverRecords(tx, func(g receiverRecord) error { return checkReceiverChannel(tx, c, r.Binding, g.Queue) }); err != nil {
 		return Route{}, err
 	}
-	count := 0
-	err = routes(tx, func(old Route) error {
+	check := func(old Route) error {
 		if old.TaskID == r.TaskID && r.TaskID > 0 {
 			if old != r {
 				return ErrInUse
 			}
 			return nil
 		}
-		count++
 		if old.ID == r.ID {
 			return ErrInUse
 		}
 		if conflict(c.Type, r.Binding, old.Binding) {
+			if old.Binding.ConnectionID == r.Binding.ConnectionID {
+				return ErrInUse
+			}
 			other, err := Find(tx, old.Binding.ConnectionID)
 			if err != nil {
 				return err
@@ -240,12 +295,22 @@ func Check(tx *state.Tx, r Route) (Route, error) {
 			}
 		}
 		return nil
+	}
+	count := 0
+	err = routes(tx, func(old Route) error {
+		if old.TaskID != r.TaskID {
+			count++
+		}
+		return check(old)
 	})
 	if err != nil {
 		return Route{}, err
 	}
 	if count >= maxSubscriptions {
 		return Route{}, ErrFull
+	}
+	if err := scanRoutes(tx, recycledRoutes, math.MaxInt, check); err != nil {
+		return Route{}, err
 	}
 	return r, nil
 }
@@ -261,9 +326,54 @@ func Register(tx *state.Tx, r Route) error {
 	if err := state.RequireSchema(tx, "master", state.SchemaExternalQueue); err != nil {
 		return err
 	}
+	if err := tx.Delete(recycledRoutes, routeKey(r.TaskID)); err != nil {
+		return err
+	}
 	return tx.Put(subscriptions, routeKey(r.TaskID), eff)
 }
-func Remove(tx *state.Tx, taskID int64) error { return tx.Delete(subscriptions, routeKey(taskID)) }
+
+// Recycle stops the worker but keeps its cursor exclusive until the task
+// is restored or permanently purged. Reconstruct the effective binding
+// from the parent so this also works on pre-index recycle-bin entries.
+func Recycle(tx *state.Tx, r Route) error {
+	if r.TaskID <= 0 || r.Bucket == "" {
+		return ErrBinding
+	}
+	c, err := Find(tx, r.Binding.ConnectionID)
+	if err != nil {
+		return err
+	}
+	r.Binding, err = r.Binding.Resolve(c, r.ID)
+	if err != nil {
+		return err
+	}
+	k := routeKey(r.TaskID)
+	if err := tx.Put(recycledRoutes, k, r); err != nil {
+		return err
+	}
+	return tx.Delete(subscriptions, k)
+}
+
+func Remove(tx *state.Tx, taskID int64) error {
+	k := routeKey(taskID)
+	if err := tx.Delete(recycledRoutes, k); err != nil {
+		return err
+	}
+	return tx.Delete(subscriptions, k)
+}
+
+// ResetRecycledForMigration clears reservations left by an older Master
+// after a rollback. The caller must rebuild them in the same transaction.
+func ResetRecycledForMigration(tx *state.Tx) error {
+	after := ""
+	for {
+		page, err := tx.DeletePrefixPage(context.Background(), recycledRoutes, "", after, state.DefaultCleanupBudget())
+		if err != nil || page.Done {
+			return err
+		}
+		after = page.After
+	}
+}
 
 func Delete(db *state.Store, id string) error {
 	return db.Update(func(tx *state.Tx) error {
@@ -278,7 +388,7 @@ func Delete(db *state.Store, id string) error {
 		}); err != nil {
 			return err
 		}
-		if err := routes(tx, func(r Route) error {
+		if err := ownedRoutes(tx, func(r Route) error {
 			if r.Binding.ConnectionID == id {
 				return ErrInUse
 			}

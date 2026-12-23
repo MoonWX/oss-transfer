@@ -75,7 +75,11 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	base = base[:len(base):len(base)]
 	brokers := slices.Clone(o.Brokers)
 	slices.Sort(brokers)
+	var gaps *kafkaGapWatch
 	return driver{identity: strings.Join(brokers, ",") + "/" + o.Topic,
+		watchGaps: func(report gapReporter) {
+			gaps = newKafkaGapWatch(o.Topic, o.Group, report)
+		},
 		observe: kafkaObserver(base, o.Topic),
 		ready: func(ctx context.Context) error {
 			// v4 is the first Metadata request with the auto-create switch.
@@ -118,22 +122,66 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			}}, nil
 		},
 		consume: func(ctx context.Context, accept deliver) error {
-			c, err := kgo.NewClient(append(base, kgo.ConsumerGroup(o.Group), kgo.ConsumeTopics(o.Topic),
+			opts := append(base, kgo.ConsumerGroup(o.Group), kgo.ConsumeTopics(o.Topic),
 				kgo.SessionTimeout(time.Duration(o.SessionSeconds)*time.Second),
 				kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(),
-				kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))...)
+				kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+			poll := ctx
+			if gaps != nil {
+				// A failed hand-off survives the consumer reconnect, even if
+				// the partition is empty or another member now owns it.
+				if err := gaps.flush(ctx); err != nil {
+					return err
+				}
+				poll = gaps.arm(ctx)
+				defer gaps.stop()
+				opts = append(opts, kgo.OnOffsetsFetched(func(ctx context.Context, c *kgo.Client, r *kmsg.OffsetFetchResponse) error {
+					gaps.assigned(ctx, c, r)
+					return nil
+				}))
+			}
+			c, err := kgo.NewClient(opts...)
 			if err != nil {
 				return err
 			}
 			defer c.CloseAllowingRebalance()
 			for ctx.Err() == nil {
-				fetch := c.PollRecords(ctx, 1)
+				fetch := c.PollRecords(poll, 1)
+				if gaps != nil {
+					gaps.inspect(fetch, c.CommittedOffsets)
+					if wake := poll.Err(); wake != nil {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						gaps.recheck(ctx, c, c.CommittedOffsets)
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						poll = gaps.arm(ctx)
+						// A wake-up can race a real record. Only a synthetic
+						// empty poll may release ownership before the receipt.
+						emptyWake := fetch.Err0() == wake && fetch.Empty() && fetch[0].Topics[0].Topic == ""
+						if emptyWake {
+							c.AllowRebalance()
+						}
+						if err := gaps.flush(ctx); err != nil {
+							return err
+						}
+						if emptyWake {
+							continue
+						}
+					}
+				}
 				if failures := fetch.Errors(); len(failures) != 0 {
 					return failures[0].Err
 				}
 				for _, r := range fetch.Records() {
 					if r.Topic != o.Topic {
 						return errMalformed
+					}
+					var started time.Time
+					if gaps != nil {
+						started = time.Now()
 					}
 					if err := accept(ctx, r.Value); err != nil {
 						return err
@@ -143,6 +191,11 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					done()
 					if err != nil {
 						return err
+					}
+					// A stalled delivery can outlive every later record in the
+					// log. Let buffered records settle before checking again.
+					if gaps != nil && time.Since(started) >= 5*time.Second {
+						gaps.schedule(0, true)
 					}
 				}
 				c.AllowRebalance()

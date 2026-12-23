@@ -55,6 +55,12 @@ type receiverConsole struct {
 	mu         sync.RWMutex
 	current    q.ReceiverSnapshot
 	savedUntil int64
+	// The offline lease lets a known grant keep working. Only a recent
+	// successful heartbeat is evidence that an unknown grant is invalid.
+	controlUntil    time.Time
+	revoked         bool
+	savedRevocation bool
+	retired         []string // bounded hashes of credentials removed by Master
 	// Only the control loop reads this. An interrupted heartbeat forces
 	// one complete window on reconnect, even if no new sample is available.
 	incremental bool
@@ -121,26 +127,53 @@ func newReceiverConsole(c config) (*receiverConsole, error) {
 func (c *receiverConsole) valid(now time.Time) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.current.Until > now.UnixMilli()
+	return !c.revoked && c.current.Until > now.UnixMilli()
 }
 
 func (c *receiverConsole) lookup(token string, now time.Time) *q.Grant {
+	grant, _ := c.authorize(callbackHash(token), now)
+	return grant
+}
+
+func callbackHash(token string) string {
 	if !tokenPattern.MatchString(token) {
-		return nil
+		return ""
 	}
 	digest := sha256.Sum256([]byte(token))
-	hash := hex.EncodeToString(digest[:])
+	return hex.EncodeToString(digest[:])
+}
+
+// A retry never grants access. Another replica may already know a newly
+// issued token, or a draft may have become a task during a disconnection.
+func (c *receiverConsole) authorize(hash string, now time.Time) (grant *q.Grant, retry bool) {
+	if hash == "" {
+		return nil, false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if now.UnixMilli() >= c.current.Until {
-		return nil
+	if c.revoked {
+		return nil, false
 	}
-	for _, a := range c.current.Grants {
-		if !a.MonitorOnly && hmac.Equal([]byte(hash), []byte(a.Hash)) && (a.Expires == 0 || a.Expires > now.UnixMilli()) {
-			return &a
+	expired := now.UnixMilli() >= c.current.Until
+	for i := range c.current.Grants {
+		a := &c.current.Grants[i]
+		if !a.MonitorOnly && hmac.Equal([]byte(hash), []byte(a.Hash)) {
+			if expired || a.Expires != 0 && a.Expires <= now.UnixMilli() {
+				return nil, true
+			}
+			known := *a
+			return &known, false
 		}
 	}
-	return nil
+	if !expired && now.Before(c.controlUntil) {
+		return nil, false
+	}
+	for _, old := range c.retired {
+		if hmac.Equal([]byte(hash), []byte(old)) {
+			return nil, false
+		}
+	}
+	return nil, true
 }
 func (c *receiverConsole) confirm(id string) {
 	c.mu.Lock()
@@ -233,13 +266,21 @@ func (c *receiverConsole) load(now time.Time) bool {
 		return false
 	}
 	var snapshot q.ReceiverSnapshot
-	if !strict(raw[sha256.Size:], &snapshot) || !c.acceptable(snapshot, now) {
+	if !strict(raw[sha256.Size:], &snapshot) {
+		return false
+	}
+	// An authenticated empty snapshot records an explicit rejection by
+	// Master. Restarting offline must not turn that into a transient error.
+	revoked := snapshot.ReceiverID == "" && snapshot.Until == 0 && snapshot.Grants == nil
+	if !revoked && !c.acceptable(snapshot, now) {
 		return false
 	}
 	c.mu.Lock()
 	c.current, c.savedUntil = snapshot, snapshot.Until
+	c.controlUntil, c.revoked = time.Time{}, revoked
+	c.savedRevocation = revoked
 	c.mu.Unlock()
-	return true
+	return !revoked
 }
 func (c *receiverConsole) persist(s q.ReceiverSnapshot) error {
 	raw, err := json.Marshal(s)
@@ -270,10 +311,13 @@ func (c *receiverConsole) persist(s q.ReceiverSnapshot) error {
 func (c *receiverConsole) update(next q.ReceiverSnapshot) error {
 	// The control loop is the sole writer. Keep filesystem operations out
 	// of the read path for incoming events.
-	c.mu.RLock()
+	c.mu.Lock()
 	changed := c.current.ReceiverID != next.ReceiverID || c.current.Quarantine != next.Quarantine || !slices.Equal(c.current.Grants, next.Grants)
-	save := changed || next.Until-c.savedUntil >= time.Hour.Milliseconds()
-	c.mu.RUnlock()
+	save := changed || next.Until-c.savedUntil >= time.Hour.Milliseconds() || next.ReceiverID == "" && !c.savedRevocation
+	if next.ReceiverID == "" {
+		c.revoked = true
+	}
+	c.mu.Unlock()
 	var err error
 	if save {
 		err = c.persist(next)
@@ -283,12 +327,24 @@ func (c *receiverConsole) update(next q.ReceiverSnapshot) error {
 	if err != nil {
 		c.current = q.ReceiverSnapshot{}
 		c.savedUntil = 0
+		c.savedRevocation = false
 		return err
 	}
 	if save {
 		c.savedUntil = next.Until
+		c.savedRevocation = next.ReceiverID == ""
 	}
 	if changed && next.ReceiverID != "" {
+		// During a subsequent outage keep explicitly withdrawn credentials
+		// distinct from new credentials this replica has not yet seen.
+		for _, old := range c.current.Grants {
+			if !old.MonitorOnly && !slices.ContainsFunc(next.Grants, func(a q.Grant) bool { return a.ID == old.ID }) {
+				c.retired = append(c.retired, old.Hash)
+			}
+		}
+		if n := len(c.retired) - q.MaxGrants; n > 0 {
+			c.retired = c.retired[n:]
+		}
 		// Tell Master immediately which credentials are safe to display.
 		select {
 		case c.wake <- struct{}{}:
@@ -296,6 +352,7 @@ func (c *receiverConsole) update(next q.ReceiverSnapshot) error {
 		}
 	}
 	c.current = next
+	c.revoked = next.ReceiverID == ""
 	for id := range c.verified {
 		if !slices.ContainsFunc(next.Grants, func(a q.Grant) bool { return a.ID == id && !a.Confirmed }) {
 			delete(c.verified, id)
@@ -308,7 +365,16 @@ func (c *receiverConsole) update(next q.ReceiverSnapshot) error {
 	}
 	return nil
 }
-func (c *receiverConsole) heartbeat(ctx context.Context, ready bool) error {
+func (c *receiverConsole) heartbeat(ctx context.Context, ready bool) (err error) {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err != nil {
+			c.controlUntil = time.Time{}
+		} else {
+			c.controlUntil = time.Now().Add(q.ReceiverFresh)
+		}
+	}()
 	r := c.report
 	r.Ready = ready && c.valid(time.Now())
 	c.mu.RLock()

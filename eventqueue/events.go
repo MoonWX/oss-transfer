@@ -116,46 +116,20 @@ func (i *ingressConfig) credential(r *http.Request) string {
 	}
 	return token
 }
-func (s *service) receive(w http.ResponseWriter, r *http.Request) {
-	defer r.Body.Close()
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	i := s.cfg.Ingress
-	if s.receiver != nil && s.receiver.handle(w, r) {
-		return
-	}
-	token := i.credential(r)
-	var grant *q.Grant
-	if s.console != nil {
-		grant = s.console.lookup(token, time.Now())
-	}
-	if token == "" || s.console != nil && grant == nil || s.console == nil && subtle.ConstantTimeCompare([]byte(token), []byte(i.token)) != 1 {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
-		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusTooManyRequests)
-		return
-	}
+
+func (i *ingressConfig) readNotice(w http.ResponseWriter, r *http.Request) ([]byte, bool, int) {
 	signed := i.Provider == objectevent.JDCloud
 	challenge := false
 	if signed {
 		if len(r.Header.Values("X-Jdcloud-Message-Type")) != 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			return
+			return nil, false, http.StatusBadRequest
 		}
 		switch strings.ToLower(r.Header.Get("X-Jdcloud-Message-Type")) {
 		case "subscriptionconfirmation", "subscriptionconfiguration":
 			challenge = true
 		case "notification":
 		default:
-			w.WriteHeader(http.StatusBadRequest)
-			return
+			return nil, false, http.StatusBadRequest
 		}
 	} else if i.Provider == objectevent.Azure && strings.EqualFold(r.Header.Get("Aeg-Event-Type"), "SubscriptionValidation") {
 		challenge = true
@@ -168,18 +142,87 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		} else {
-			w.WriteHeader(http.StatusBadRequest)
+			return nil, false, http.StatusRequestEntityTooLarge
 		}
-		return
+		return nil, false, http.StatusBadRequest
 	}
 	if signed && !i.verifier.Verify(r, raw, time.Now()) {
-		w.WriteHeader(http.StatusForbidden)
+		return nil, false, http.StatusForbidden
+	}
+	return raw, challenge, 0
+}
+
+// During a control outage only a well-formed notification can request a
+// retry. Decode locally within the normal request limits. Never consult
+// Master on a credential miss or return a subscription challenge response.
+func validRetryNotice(provider string, raw []byte, challenge bool) bool {
+	if provider == objectevent.JDCloud {
+		if challenge {
+			return len(raw) != 0 // signature already checked
+		}
+		_, _, err := jdnotify.Decode(raw)
+		return err == nil
+	}
+	if challenge {
+		_, err := objectevent.AzureValidation(raw)
+		return err == nil
+	}
+	_, err := objectevent.Decode(provider, raw)
+	return err == nil
+}
+
+func (s *service) receive(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	i := s.cfg.Ingress
+	if s.receiver != nil && s.receiver.handle(w, r) {
+		return
+	}
+	token := i.credential(r)
+	var hash string
+	if s.console != nil {
+		hash = callbackHash(token)
+		if grant, retry := s.console.authorize(hash, time.Now()); grant == nil && !retry {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	} else if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(i.token)) != 1 {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	raw, challenge, status := i.readNotice(w, r)
+	var grant *q.Grant
+	if s.console != nil {
+		// A slow request body can outlive a lease or a revocation. Only a
+		// currently verified grant can confirm a challenge or enqueue keys.
+		var retry bool
+		grant, retry = s.console.authorize(hash, time.Now())
+		if grant == nil {
+			if retry && status == 0 && validRetryNotice(i.Provider, raw, challenge) {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+	}
+	if status != 0 {
+		w.WriteHeader(status)
 		return
 	}
 	if challenge {
-		if signed {
+		if i.Provider == objectevent.JDCloud {
 			if grant != nil {
 				s.console.confirm(grant.ID)
 			}
@@ -199,6 +242,7 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body []byte
+	var err error
 	if grant != nil {
 		body, err = normalizeRoute(i.Provider, grant.Rule, s.cfg.Bucket, i.Prefix, raw, grant)
 	} else {

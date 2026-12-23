@@ -126,12 +126,21 @@ async function selectExternal(page: Page) {
 test("queue fields fit beside the sidebar and rule errors wait for input", async ({
   page,
 }) => {
+  const layoutWarnings: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().includes('pseudo class ":nth-child"'))
+      layoutWarnings.push(message.text());
+  });
   await page.setViewportSize({ width: 900, height: 1050 });
   await setup(page, true, [{ ...profile, name: "Kafka · 北京测试" }]);
+  const panel = page.getByTestId("create-callback");
+  const panelWidth = await panel.evaluate((el) => el.clientWidth);
+  await expect
+    .poll(() => btn(page, "生成回调地址").evaluate((el) => el.offsetWidth))
+    .toBe(panelWidth);
   await selectExternal(page);
   await choose(page, "接入方式", "队列直读");
   await choose(page, "消息格式", "京东云 OSS");
-  const panel = page.getByTestId("create-callback");
   const rule = panel.getByLabel("通知规则 ID");
   await expect(rule).toHaveAttribute("required", "");
   await expect(rule).toHaveAttribute("aria-invalid", "false");
@@ -147,9 +156,15 @@ test("queue fields fit beside the sidebar and rule errors wait for input", async
     ).toBe(true);
   }
   const channel = panel.getByLabel("主题", { exact: true });
+  expect(
+    await channel.evaluate(
+      (el) => el.closest<HTMLElement>(".MuiTextField-root")!.offsetWidth,
+    ),
+  ).toBe(panelWidth);
   expect(await channel.evaluate((el) => el.clientWidth)).toBeGreaterThan(
     await rule.evaluate((el) => el.clientWidth),
   );
+  expect(layoutWarnings).toEqual([]);
   await rule.focus();
   await rule.blur();
   await expect(rule).toHaveAttribute("aria-invalid", "true");

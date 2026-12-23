@@ -1,0 +1,31 @@
+.fields {
+  display: grid;
+  min-width: 0;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.fields > * {
+  min-width: 0;
+}
+
+@container transfer (520px <= width < 780px) {
+  .fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .fields[data-connection] {
+    grid-template-columns: minmax(196px, 1fr) minmax(0, 1.58fr);
+  }
+
+  /* Buttons and fields share a row regardless of their element type. */
+  .fields > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@container transfer (min-width: 780px) {
+  .fields {
+    grid-template-columns: var(--queue-columns);
+  }
+}

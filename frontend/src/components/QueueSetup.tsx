@@ -38,6 +38,7 @@ import { QueueConnectionDialog, testQueue } from "./QueueConnectionDialog";
 import { HelpDetails } from "./Common";
 import SelectField from "./SelectField";
 import { ReceiverPicker, ReceiverOptions } from "./ReceiverSetup";
+import styles from "./QueueSetup.module.css";
 
 type Props = {
   form: TransferForm;
@@ -73,22 +74,11 @@ function Columns({
 }) {
   return (
     <Box
+      className={styles.fields}
+      data-connection={connection || undefined}
       sx={{
-        display: "grid",
-        minWidth: 0,
+        "--queue-columns": template,
         gap: 1.5,
-        alignItems: "start",
-        gridTemplateColumns: "minmax(0,1fr)",
-        "@container transfer (520px <= width < 780px)": {
-          gridTemplateColumns: connection
-            ? "minmax(196px,1fr) minmax(0,1.58fr)"
-            : "repeat(2,minmax(0,1fr))",
-          "& > :last-child:nth-child(odd)": { gridColumn: "1 / -1" },
-        },
-        "@container transfer (min-width: 780px)": {
-          gridTemplateColumns: template,
-        },
-        "& > *": { minWidth: 0 },
         "& > .MuiButton-root": { whiteSpace: "nowrap" },
       }}
     >

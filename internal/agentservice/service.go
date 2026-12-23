@@ -18,6 +18,7 @@ import (
 	"github.com/MoonWX/oss-transfer/internal/discovery"
 	"github.com/MoonWX/oss-transfer/internal/execution"
 	"github.com/MoonWX/oss-transfer/internal/inventory"
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 	"github.com/MoonWX/oss-transfer/internal/nodecontrol"
 	"github.com/MoonWX/oss-transfer/internal/ratelimit"
 	"github.com/MoonWX/oss-transfer/internal/softwareupdate"
@@ -785,8 +786,11 @@ func (s *Service) Execute(ctx context.Context, c agenttransport.Command) (agentt
 		if !filepath.IsAbs(request.Path) {
 			return badRequest(errors.New("path must be absolute on this Agent"))
 		}
+		if err := mountguard.CheckPath(request.Path); err != nil {
+			return response(nil, err)
+		}
 		if c.Operation == "local_prepare" {
-			if err := os.MkdirAll(request.Path, 0750); err != nil {
+			if err := mountguard.MkdirAll(request.Path, 0750); err != nil {
 				return response(nil, err)
 			}
 		}

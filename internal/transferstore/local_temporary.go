@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 var ErrTempIdentity = errors.New("tracked temporary file identity does not match; file retained")
@@ -65,7 +67,7 @@ func removeLocalTemp(ctx context.Context, record LocalTempRecord, emptyOnly bool
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return false, err // A missing mount may return; retain its durable record.
 	}

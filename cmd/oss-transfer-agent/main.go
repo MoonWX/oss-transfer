@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoonWX/oss-transfer/internal/agent"
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 	"github.com/MoonWX/oss-transfer/internal/servicehost"
 	"github.com/MoonWX/oss-transfer/internal/softwareupdate"
 	"github.com/MoonWX/oss-transfer/internal/state"
@@ -201,6 +202,9 @@ func serve(ctx context.Context, config servicehost.Config, options agent.Options
 			servicehost.Logf("Close state database: %v", err)
 		}
 	}()
+	if err := mountguard.Configure(db); err != nil {
+		return err
+	}
 	// Storage retries, transfers and the Master connection are written to
 	// the service log.
 	transferstore.SetRetryLogger(func(line string) { servicehost.Logf("%s", line) })

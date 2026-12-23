@@ -13,6 +13,8 @@ import (
 	"path"
 	"strings"
 	"sync"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 const sharedProbePrefix = ".oss-transfer-shared-probe-"
@@ -63,7 +65,7 @@ func OpenSharedProbeRoot(directory string) (*SharedProbeRoot, error) {
 }
 
 func OpenSharedProbeRootContext(ctx context.Context, directory string) (*SharedProbeRoot, error) {
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ func EnsureSharedProbe(ctx context.Context, directory string, probe SharedProbe)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -264,7 +266,7 @@ func VerifySharedProbe(ctx context.Context, directory string, probe SharedProbe)
 	if _, err := probeContents(probe); err != nil {
 		return err
 	}
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}
@@ -282,7 +284,7 @@ func CleanupSharedProbe(ctx context.Context, directory string, probe SharedProbe
 	}
 	sharedProbeMutation.Lock()
 	defer sharedProbeMutation.Unlock()
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}

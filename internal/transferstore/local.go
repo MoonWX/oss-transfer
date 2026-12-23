@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 type Local struct {
@@ -31,7 +33,7 @@ type Local struct {
 // os.Root confines filesystem operations even if a path component is replaced
 // with a symlink concurrently. Directory bind mounts remain an operator concern.
 func NewLocal(root string) (*Local, error) {
-	r, err := os.OpenRoot(root)
+	r, err := mountguard.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}

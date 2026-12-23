@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 // Write probe outcomes in WriteProbe.ErrorCode.
@@ -50,6 +52,10 @@ func probeLocalWrite(ctx context.Context, path string) (WriteProbe, error) {
 	if uid := os.Geteuid(); uid >= 0 {
 		probe.EffectiveUID = &uid
 	}
+	if err := mountguard.CheckPath(path); err != nil {
+		probe.ErrorCode, probe.Error = WriteProbeFailed, err.Error()
+		return probe, nil
+	}
 	directory := filepath.Clean(path)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -81,15 +87,21 @@ func probeLocalWrite(ctx context.Context, path string) (WriteProbe, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return probe, err
 	}
-	name := filepath.Join(directory, writeProbePrefix+hex.EncodeToString(nonce[:]))
-	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	root, err := mountguard.OpenRoot(directory)
+	if err != nil {
+		probe.ErrorCode, probe.Error = writeProbeCode(err), err.Error()
+		return probe, nil
+	}
+	defer root.Close()
+	name := writeProbePrefix + hex.EncodeToString(nonce[:])
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		probe.ErrorCode, probe.Error = writeProbeCode(err), err.Error()
 		return probe, nil
 	}
 	_, writeErr := io.WriteString(file, "oss-transfer write probe\n")
 	closeErr := file.Close()
-	removeErr := os.Remove(name)
+	removeErr := root.Remove(name)
 	if err := errors.Join(writeErr, closeErr, removeErr); err != nil {
 		probe.ErrorCode, probe.Error = writeProbeCode(err), err.Error()
 		return probe, nil

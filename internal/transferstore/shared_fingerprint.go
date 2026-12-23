@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 // Content fingerprints check a shared upload source that no Agent can write
@@ -399,7 +401,7 @@ func SampleSharedFingerprints(ctx context.Context, directory string, limit int, 
 	if limit < 1 || limit > SharedFingerprintMaxFiles {
 		limit = SharedFingerprintMaxFiles
 	}
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +475,7 @@ func verifySharedFingerprints(ctx context.Context, directory string, expected []
 	if err := ValidateSharedFingerprints(expected); err != nil {
 		return err
 	}
-	root, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(directory) })
+	root, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(directory) })
 	if err != nil {
 		return err
 	}

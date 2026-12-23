@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/MoonWX/oss-transfer/internal/mountguard"
 )
 
 const namespacePrefix = ".oss-transfer-staging-"
@@ -252,7 +254,7 @@ func localTempNamespaceName(name string) (owner, id string, ok bool) {
 // It removes only empty, regular, owner-matching files that have no durable file
 // record. Registered/replaced files and nonempty or foreign files are retained.
 func RemoveUnregisteredNamespaceTemps(ctx context.Context, record LocalTempNamespace, registered map[string]bool) (int, error) {
-	parent, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
+	parent, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return 0, err
 	}
@@ -334,7 +336,7 @@ func RemoveEmptyLocalTempNamespace(ctx context.Context, record LocalTempNamespac
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	parent, err := fileValue(ctx, func() (*os.Root, error) { return os.OpenRoot(record.ParentPath) })
+	parent, err := fileValue(ctx, func() (*os.Root, error) { return mountguard.OpenRoot(record.ParentPath) })
 	if err != nil {
 		return false, err // A missing mount may return; keep the record.
 	}

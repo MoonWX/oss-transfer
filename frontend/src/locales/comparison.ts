@@ -68,7 +68,7 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
   },
   "节点离线，无法确认比对结果。": {
     en: "Node offline. Results unverified.",
-    ja: "ノードがオフラインのため未確認です。",
+    ja: "ノードがオフラインで未確認です。",
   },
   "请升级执行节点后重试。": {
     en: "Upgrade the node and retry.",
@@ -149,7 +149,7 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
     ja: "転送元にあるオブジェクトだけを比較し、転送先にのみあるオブジェクトは報告しません。",
   },
   "大小相同的文件，内容也可能不同。": {
-    en: "Equal sizes can hide content changes.",
+    en: "Equal sizes can hide changes.",
     ja: "同じサイズでも内容は異なり得ます。",
   },
   "并发 {count}": { en: "Concurrency {count}", ja: "並列数 {count}" },

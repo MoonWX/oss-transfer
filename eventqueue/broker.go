@@ -190,14 +190,18 @@ func (s *service) forward(ctx context.Context, b []byte) error {
 	return nil
 }
 
-// Retry the current record without fetching another one while Master is
-// offline. This keeps a long outage from spending a broker's delivery
-// budget on every subsequent message. A lost lease may cause a duplicate,
+// Retry the current record while the Master or its quarantine destination
+// is offline. Returning the latter failure to the broker on every retry
+// could exhaust the original record's delivery limit before it is copied.
+// A lost lease may cause a duplicate,
 // which the Master's current-key probe handles like any repeated event.
 func (s *service) handoff(ctx context.Context, b []byte) error {
-	return retryDelivery(ctx, func() error { return s.forward(ctx, b) }, func(ctx context.Context, delay time.Duration) error {
+	return retryDelivery(ctx, func() error { return s.forward(ctx, b) }, func(ctx context.Context, reason error, delay time.Duration) error {
 		s.stats.retries.Add(1)
-		slog.Warn("Master unavailable or rejecting delivery; holding current message", "retry", delay.Round(time.Millisecond))
+		if s.managed != nil && errors.Is(reason, errQuarantine) {
+			s.managed.problem(failure(reason))
+		}
+		slog.Warn("holding current message for retry", "reason", failure(reason), "retry", delay.Round(time.Millisecond))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -207,14 +211,14 @@ func (s *service) handoff(ctx context.Context, b []byte) error {
 	})
 }
 
-func retryDelivery(ctx context.Context, attempt func() error, pause func(context.Context, time.Duration) error) error {
+func retryDelivery(ctx context.Context, attempt func() error, pause func(context.Context, error, time.Duration) error) error {
 	delay := time.Second
 	for ctx.Err() == nil {
 		err := attempt()
-		if !errors.Is(err, errDelivery) {
+		if !errors.Is(err, errDelivery) && !errors.Is(err, errQuarantine) {
 			return err
 		}
-		if err := pause(ctx, delay+rand.N(delay/4)); err != nil {
+		if err := pause(ctx, err, delay+rand.N(delay/4)); err != nil {
 			return err
 		}
 		delay = min(delay*2, 30*time.Second)

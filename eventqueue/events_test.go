@@ -197,7 +197,10 @@ func TestPoisonMessageRequiresSeparateConfirmation(t *testing.T) {
 
 func TestRepeatedDeliveryHoldsOnlyCurrentMessage(t *testing.T) {
 	attempts := 0
-	pause := func(ctx context.Context, d time.Duration) error {
+	pause := func(ctx context.Context, reason error, d time.Duration) error {
+		if !errors.Is(reason, errDelivery) {
+			t.Fatal(reason)
+		}
 		nominal := min(time.Second<<min(attempts-1, 6), 30*time.Second)
 		if d < nominal || d > nominal+nominal/4 {
 			t.Errorf("unexpected backoff %s", d)
@@ -216,10 +219,46 @@ func TestRepeatedDeliveryHoldsOnlyCurrentMessage(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	attempts = 0
-	err = retryDelivery(ctx, func() error { attempts++; return errDelivery }, func(context.Context, time.Duration) error { cancel(); return nil })
+	err = retryDelivery(ctx, func() error { attempts++; return errDelivery }, func(context.Context, error, time.Duration) error { cancel(); return nil })
 	if !errors.Is(err, context.Canceled) || attempts != 1 {
 		t.Fatal(err, attempts)
 	}
+}
+
+func TestQuarantineOutageDoesNotSpendSourceDeliveries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := []byte{255, 0, 1}
+		s := testService(nil)
+		var tries int
+		s.quarantine = testService(func(_ context.Context, b []byte) error {
+			tries++
+			var row struct {
+				Format string
+				Body   []byte `json:"bodyBase64"`
+			}
+			if !strict(b, &row) || row.Format != "webhook" || !bytes.Equal(raw, row.Body) {
+				t.Fatal("lost original message")
+			}
+			if tries <= 25 {
+				return errUnconfirmed
+			}
+			return nil
+		}).producer
+		if err := s.handoff(t.Context(), raw); err != nil || tries != 26 || s.stats.retries.Load() != 25 || s.stats.rejected.Load() != 1 || s.stats.delivered.Load() != 0 {
+			t.Fatal(err, tries)
+		}
+		// Without quarantine, malformed input cannot be treated as a transient
+		// handoff, silently accepted or wrapped inside another quarantine.
+		s.quarantine = nil
+		if err := s.handoff(t.Context(), raw); !errors.Is(err, errMalformed) {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		s.quarantine = testService(func(context.Context, []byte) error { cancel(); return errUnconfirmed }).producer
+		if err := s.handoff(ctx, raw); !errors.Is(err, context.Canceled) || s.stats.rejected.Load() != 1 {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPublisherReconnectsAndSerializesSharedChannel(t *testing.T) {

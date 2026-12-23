@@ -95,9 +95,12 @@ type Result struct {
 	Objects      []transferstore.Object `json:"objects,omitempty"`
 	Checked      int                    `json:"checked"`
 	Missing      int                    `json:"missing"`
-	Failed       []string               `json:"failed,omitempty"`
-	Problem      string                 `json:"problem,omitempty"`
-	NextCursor   string                 `json:"nextCursor,omitempty"`
+	// Older Masters use the count. A missing source is not proof that the
+	// target is current, even when the probe requested unchanged keys.
+	MissingKeys []string `json:"missingKeys,omitempty"`
+	Failed      []string `json:"failed,omitempty"`
+	Problem     string   `json:"problem,omitempty"`
+	NextCursor  string   `json:"nextCursor,omitempty"`
 }
 
 func (r Request) Validate() error {
@@ -225,7 +228,7 @@ func Probe(ctx context.Context, r Request, src, dst transferstore.Store) (Result
 			res.CopyChecks = append(res.CopyChecks, CopyCheck{Source: candidates[i], Target: out.targetTag})
 			continue
 		}
-		if r.ReportUnchanged && out.err == nil && !out.copy {
+		if r.ReportUnchanged && out.err == nil && !out.copy && !out.missing {
 			res.Unchanged = append(res.Unchanged, candidates[i].Key)
 		}
 		switch {
@@ -236,6 +239,7 @@ func Probe(ctx context.Context, r Request, src, dst transferstore.Store) (Result
 			res.Failed = append(res.Failed, candidates[i].Key)
 		case out.missing:
 			res.Missing++
+			res.MissingKeys = append(res.MissingKeys, candidates[i].Key)
 		case out.copy:
 			res.Objects = append(res.Objects, candidates[i])
 		}

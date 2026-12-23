@@ -123,7 +123,9 @@ func (t *taskRuntime) probeChanges(ctx context.Context, p task.Parent, available
 		return err
 	}
 	var slots dispatchPlan
-	if len(result.Objects) != 0 {
+	// A same-size check can turn into an assignment when the Master
+	// compares it to the last successful write in its own ledger.
+	if len(result.Objects) != 0 || len(result.CopyChecks) != 0 {
 		slots = t.planDispatch(p, available, true)
 		defer t.dropUnsent(slots)
 		if slots.capacity == 0 {

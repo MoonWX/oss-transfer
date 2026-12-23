@@ -121,8 +121,8 @@ func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child) err
 	return nil
 }
 
-// A fresh check can find the target current, the source gone, or the source
-// outside the selected time interval. None requires another write.
+// A fresh check can find the target current or the source outside the
+// selected time interval. A missing source cannot confirm a failed write.
 func resolveUnchanged(tx *state.Tx, p *Parent, keys []string, now time.Time) error {
 	for _, k := range keys {
 		if p.Sync.Unresolved == 0 {

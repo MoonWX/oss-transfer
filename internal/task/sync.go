@@ -112,6 +112,8 @@ type queuedChange struct {
 	SettleBy      int64  `json:"settleBy,omitempty"`
 	Attempts      int    `json:"attempts,omitempty"`
 	WriteFailures int    `json:"writeFailures,omitempty"`
+	Misses        uint8  `json:"misses,omitempty"`
+	ProbeAlone    bool   `json:"probeAlone,omitempty"`
 }
 
 // Short keys in the same directory often arrive in batches. Keep their
@@ -233,6 +235,8 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 					e.Due = now.UnixMilli()
 					e.Attempts = 0
 					e.WriteFailures = 0
+					e.Misses = 0
+					e.ProbeAlone = false
 				}
 				if e.SettleBy > 0 {
 					e.settle(now)
@@ -350,8 +354,15 @@ func (r *Repository) PlanChanges(id int64, generation uint64, limit int) (plan C
 				if plan.writing[target] {
 					return nil
 				}
+				if e.ProbeAlone && len(plan.events) > 0 {
+					return stop
+				}
 				plan.events = append(plan.events, e)
 				request.Keys = append(request.Keys, e.Key)
+				if e.ProbeAlone {
+					request.Limit = 1
+					return stop
+				}
 				return nil
 			})
 			if err != nil && err != stop {
@@ -378,7 +389,10 @@ func (plan ChangePlan) checkResult(p Parent, result changes.Result) error {
 	if result.ExtraHeadWon && !result.ExtraHead || result.ExtraHead && (req.Reconcile || len(req.Keys) < 2 || req.Destination.Kind != "S3") {
 		return ErrConflict
 	}
-	if req.Validate() != nil || result.Checked < 0 || result.Checked > req.Limit || result.Missing < 0 || result.Missing+len(result.Objects)+len(result.Failed) > result.Checked || len(result.Unchanged)+len(result.Objects)+len(result.Failed) > result.Checked || !req.ReportUnchanged && len(result.Unchanged) > 0 ||
+	if req.Validate() != nil || result.Checked < 0 || result.Checked > req.Limit || result.Missing < 0 || result.Missing > result.Checked ||
+		result.Missing+len(result.Objects)+len(result.Failed) > result.Checked || len(result.MissingKeys)+len(result.Unchanged)+len(result.Objects)+len(result.Failed) > result.Checked ||
+		len(result.MissingKeys) > 0 && len(result.MissingKeys) != result.Missing || result.Missing > 0 && req.Reconcile && (req.Scope.ObjectKey == "" || result.Checked != 1) ||
+		!req.ReportUnchanged && len(result.Unchanged) > 0 ||
 		len(result.NextCursor) > 32768 || result.NextCursor != "" && result.NextCursor == req.Cursor ||
 		!req.Reconcile && (result.NextCursor != "" || result.Checked != len(plan.events)) || req.Reconcile && req.Cursor != p.Sync.Cursor {
 		return ErrConflict
@@ -401,6 +415,11 @@ func (plan ChangePlan) checkResult(p Parent, result changes.Result) error {
 		return true
 	}
 	for _, k := range result.Unchanged {
+		if !valid(k) {
+			return ErrConflict
+		}
+	}
+	for _, k := range result.MissingKeys {
 		if !valid(k) {
 			return ErrConflict
 		}
@@ -447,6 +466,7 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 		if err := plan.checkResult(p, result); err != nil {
 			return err
 		}
+		missing, ambiguous := plan.missingSources(&result)
 		now := r.now().UTC()
 		if err := plan.deferOverlaps(tx, &p, &result, now); err != nil {
 			return err
@@ -481,24 +501,21 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 				}
 				continue
 			}
-			if err := tx.Delete(syncQueue, queueKey(p.ID, e)); err != nil {
-				return err
-			}
 			if e.Attempts > 0 {
 				s.Retrying--
 			}
-			if failed[e.Key] {
+			if e.retryProbe(now, failed[e.Key], missing[e.Key], ambiguous) {
 				s.Retrying++
-				e.Attempts = min(e.Attempts+1, 8)
-				e.SettleBy = 0
-				e.Due = now.Add(time.Second << e.Attempts).UnixMilli()
-				if err := tx.Put(syncQueue, queueKey(p.ID, e), e); err != nil {
-					return err
-				}
-				if err := tx.Put(syncIndex, idx, e); err != nil {
+				if err := storeChange(tx, p.ID, e, &current); err != nil {
 					return err
 				}
 			} else {
+				if missing[e.Key] {
+					result.Missing++
+				}
+				if err := tx.Delete(syncQueue, queueKey(p.ID, e)); err != nil {
+					return err
+				}
 				if err := tx.Delete(syncIndex, idx); err != nil {
 					return err
 				}

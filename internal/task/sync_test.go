@@ -154,7 +154,7 @@ func TestSyncQueueAtomicDrainAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err = r.Get(p.ID)
-	if err != nil || p.Sync.Pending != 0 || p.Sync.Missing != 1 || p.Sync.Received != 4 || p.Sync.Checked != 3 || p.Sync.Scheduled != 1 || p.SyncDue(now) {
+	if err != nil || p.Sync.Pending != 1 || p.Sync.Retrying != 1 || p.Sync.Missing != 0 || p.Sync.Received != 4 || p.Sync.Checked != 3 || p.Sync.Scheduled != 1 || p.SyncDue(now) {
 		t.Fatal(p.Sync, err)
 	}
 }

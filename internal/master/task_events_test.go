@@ -144,14 +144,23 @@ func TestSyncHTTPRealAgentCoalescesAndPauses(t *testing.T) {
 		t.Fatal(err)
 	}
 	p = driveTransfer(t, f, id, func(p task.Parent) bool {
-		return p.Status == "RUNNING" && p.Sync.Pending == 0 && p.ChildCount == p.FinishedChildren
+		return p.Status == "RUNNING" && p.Sync.Pending == 1 && p.Sync.Retrying == 1 && p.ChildCount == p.FinishedChildren
 	})
-	if p.Sync.Missing != 1 || p.Sync.Scheduled != 3 || p.Generation != 2 || lists.Load() != 1 {
+	if p.Sync.Missing != 0 || p.Sync.Scheduled != 3 || p.Generation != 2 || lists.Load() != 1 {
 		t.Fatal(p.Sync, p.Generation, lists.Load())
+	}
+	// The first HEAD raced source visibility. A new notification can
+	// expedite the retry without holding up the other key from the batch.
+	put("objects/020", "visible now")
+	send(event("objects/020"))
+	p = driveTransfer(t, f, id, func(p task.Parent) bool { return p.Sync.Pending == 0 && p.ChildCount == p.FinishedChildren })
+	if p.Sync.Missing != 0 || p.Sync.Retrying != 0 || p.Sync.Scheduled != 4 || lists.Load() != 1 {
+		t.Fatal(p.Sync, lists.Load())
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if string(store.target["out/000"]) != "same" || string(store.target["out/001"]) != "updated while paused" || store.writes["out/000"] != 2 || store.writes["out/001"] != 2 {
+	if string(store.target["out/000"]) != "same" || string(store.target["out/001"]) != "updated while paused" || store.writes["out/000"] != 2 || store.writes["out/001"] != 2 ||
+		string(store.target["out/020"]) != "visible now" || store.writes["out/020"] != 1 {
 		t.Fatal(store.target, store.writes)
 	}
 }
@@ -178,10 +187,10 @@ func TestSyncDownloadUsesBoundRootAndPreservesEqualSizeAndDeletions(t *testing.T
 	}
 	id := int64(body["data"].(map[string]any)["parentTaskIds"].([]any)[0].(float64))
 	startTakeoverLeaseLoop(t, t.Context(), f.master.tasks)
-	check := func(want string, transfers int64) {
+	check := func(want string, transfers int64, retrying int) {
 		t.Helper()
 		p := driveTransfer(t, f, id, func(p task.Parent) bool {
-			return p.Listening() && p.Sync.Pending == 0 && p.ChildCount == p.FinishedChildren
+			return p.Listening() && p.Sync.Pending == retrying && p.Sync.Retrying == retrying && p.ChildCount == p.FinishedChildren
 		})
 		data, err := os.ReadFile(filepath.Join(root, "out", "download.bin"))
 		if err != nil || string(data) != want || p.Counters.Succeeded != transfers || p.Sync.Unresolved != 0 {
@@ -203,14 +212,14 @@ func TestSyncDownloadUsesBoundRootAndPreservesEqualSizeAndDeletions(t *testing.T
 			t.Fatal(code, receipt)
 		}
 	}
-	check("base", 1)
+	check("base", 1, 0)
 	notify("same")
-	check("base", 1)
+	check("base", 1, 0)
 	notify("expanded")
-	check("expanded", 2)
+	check("expanded", 2, 0)
 	// A delayed creation notification can arrive after the key disappeared.
 	notify("")
-	check("expanded", 2)
+	check("expanded", 2, 1)
 }
 
 // Drive the ordinary background loop, including wakeups and its idle ticker.

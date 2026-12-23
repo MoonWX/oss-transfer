@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -17,6 +18,12 @@ type pubsubSettings struct {
 	Project      string `json:"project"`
 	Topic        string `json:"topic"`
 	Subscription string `json:"subscription"`
+}
+
+func pubsubPullCompatible(sub *pb.Subscription, topic string) bool {
+	return sub.GetTopic() == topic && !sub.GetDetached() && sub.GetState() != pb.Subscription_RESOURCE_ERROR &&
+		sub.GetPushConfig().GetPushEndpoint() == "" && sub.GetBigqueryConfig() == nil &&
+		sub.GetCloudStorageConfig() == nil && sub.GetBigtableConfig() == nil
 }
 
 // GCS notifications carry the authoritative key in Pub/Sub attributes.
@@ -53,7 +60,38 @@ func pubsubDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			if err != nil {
 				return nil, err
 			}
-			return &sender{close: func() { _ = c.Close() }, send: func(ctx context.Context, b []byte) error {
+			// Only a combined relay knows the subscription receiving its
+			// publications. A standalone publisher (including quarantine) must
+			// not require read permission on an unrelated subscription.
+			var reader *pubsub.SubscriptionAdminClient
+			if read {
+				reader, err = pubsub.NewSubscriptionAdminClient(ctx)
+				if err != nil {
+					_ = c.Close()
+					return nil, err
+				}
+			}
+			closeClients := func() {
+				if reader != nil {
+					_ = reader.Close()
+				}
+				_ = c.Close()
+			}
+			var checked time.Time
+			return &sender{close: closeClients, send: func(ctx context.Context, b []byte) error {
+				if reader != nil && time.Since(checked) >= probeMaxAge {
+					current, err := reader.GetSubscription(ctx, &pb.GetSubscriptionRequest{Subscription: sub})
+					if err != nil {
+						return err
+					}
+					// Normalized callbacks carry no Pub/Sub attributes. The topic
+					// can confirm a publish even if the subscription filters it out.
+					if !pubsubPullCompatible(current, topic) || current.GetFilter() != "" {
+						slog.Warn("Pub/Sub publication refused; use an attached, unfiltered pull subscription on this topic")
+						return errSettings
+					}
+					checked = time.Now()
+				}
 				r, err := c.Publish(ctx, &pb.PublishRequest{Topic: topic, Messages: []*pb.PubsubMessage{{Data: b}}})
 				if err != nil {
 					return err
@@ -74,7 +112,9 @@ func pubsubDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			if err != nil {
 				return err
 			}
-			if current.GetTopic() != topic || current.GetPushConfig().GetPushEndpoint() != "" {
+			// Native storage subscriptions can intentionally select GCS
+			// attributes. Leave their filters and existing backlogs intact.
+			if !pubsubPullCompatible(current, topic) {
 				return errSettings
 			}
 			for ctx.Err() == nil {

@@ -5,7 +5,9 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
@@ -22,6 +24,50 @@ type natsSettings struct {
 	Stream   string `json:"stream"`
 	Subject  string `json:"subject"`
 	Durable  string `json:"durable"`
+}
+
+// A PubAck can be successful even when the stream immediately discards this
+// event (no interest) or evicts an earlier, unacknowledged delivery. Check
+// these limits on publishers only. Existing backlogs must remain drainable.
+func jetStreamPublishRisk(c jetstream.StreamConfig) string {
+	switch {
+	case c.Storage != jetstream.FileStorage:
+		return "use file storage"
+	case c.NoAck || c.Sealed:
+		return "use a writable stream with publish acknowledgements"
+	case c.Discard == jetstream.DiscardOld && (c.MaxMsgs > 0 || c.MaxBytes > 0):
+		return "use discard=new to avoid evicting unacknowledged messages"
+	case c.MaxMsgsPerSubject > 0 && !c.DiscardNewPerSubject:
+		return "enable discard_new_per_subject or remove the per-subject cap"
+	}
+	return ""
+}
+
+func (o natsSettings) pullSettings(c jetstream.ConsumerConfig) (time.Duration, string) {
+	wait := c.AckWait
+	if len(c.BackOff) > 0 {
+		wait = c.BackOff[0]
+	}
+	switch {
+	case c.HeadersOnly:
+		return 0, "disable headers_only to preserve the message body"
+	case c.MemoryStorage || c.Durable != o.Durable || c.AckPolicy != jetstream.AckExplicitPolicy ||
+		c.FilterSubject != o.Subject || len(c.FilterSubjects) > 0:
+		return 0, "use a file-backed durable pull consumer with explicit ACK and an exact subject filter"
+	case wait < time.Second:
+		return 0, "set the initial acknowledgement wait to at least one second"
+	}
+	return wait, ""
+}
+
+func jetStreamRecoveryRisk(c jetstream.ConsumerConfig) string {
+	switch {
+	case c.MaxDeliver > 0:
+		return "use max_deliver=-1 so a failed handoff can always be retried"
+	case c.InactiveThreshold > 0:
+		return "disable inactive_threshold to keep the durable subscription during outages"
+	}
+	return ""
 }
 
 func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
@@ -44,7 +90,44 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	if u.Scheme == "tls" {
 		opts = append(opts, nats.Secure(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}))
 	}
-	connect := func(ctx context.Context) (jetstream.JetStream, func(), error) {
+	var publishRisk atomic.Value
+	publishRisk.Store("")
+	check := func(ctx context.Context, js jetstream.JetStream, publishing bool) error {
+		stream, err := js.Stream(ctx, o.Stream)
+		if err != nil {
+			return err
+		}
+		cfg := stream.CachedInfo().Config
+		if !publishing {
+			if cfg.Storage != jetstream.FileStorage {
+				return errSettings
+			}
+			return nil
+		}
+		risk := jetStreamPublishRisk(cfg)
+		// A publish-only receiver normally needs no consumer permissions.
+		// Interest retention additionally requires a known durable subscriber.
+		if risk == "" && (read || cfg.Retention == jetstream.InterestPolicy) {
+			if o.Durable == "" {
+				risk = "use limits retention or specify an existing durable consumer for interest retention"
+			} else if sub, e := js.Consumer(ctx, o.Stream, o.Durable); e != nil {
+				risk = "verify the durable pull consumer and consumer info permission"
+			} else {
+				c := sub.CachedInfo().Config
+				if _, risk = o.pullSettings(c); risk == "" {
+					risk = jetStreamRecoveryRisk(c)
+				}
+			}
+		}
+		if last := publishRisk.Swap(risk); risk != "" {
+			if last != risk {
+				slog.Warn("JetStream publication refused", "reason", risk)
+			}
+			return errSettings
+		}
+		return nil
+	}
+	connect := func(ctx context.Context, publishing bool) (jetstream.JetStream, func(), error) {
 		c, err := nats.Connect(o.URL, opts...)
 		if err != nil {
 			return nil, nil, err
@@ -54,16 +137,15 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			c.Close()
 			return nil, nil, err
 		}
-		stream, err := js.Stream(ctx, o.Stream)
-		if err != nil || stream.CachedInfo().Config.Storage != jetstream.FileStorage {
+		if err := check(ctx, js, publishing); err != nil {
 			c.Close()
-			return nil, nil, errSettings
+			return nil, nil, err
 		}
 		return js, c.Close, nil
 	}
 	return driver{identity: u.Host + "/" + o.Stream + "/" + o.Subject,
 		observe: func(ctx context.Context, grants []q.Grant, _ string) map[string]q.QueueSample {
-			js, close, err := connect(ctx)
+			js, close, err := connect(ctx, false)
 			if err != nil {
 				return nil
 			}
@@ -75,11 +157,14 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					continue
 				}
 				v := sub.CachedInfo()
-				if v.Config.FilterSubject == o.Subject && len(v.Config.FilterSubjects) == 0 {
-					n := int64(v.NumPending) + int64(v.NumAckPending)
-					if n >= 0 {
-						out[a.Route] = q.QueueSample{Lag: n}
-					}
+				if v.Config.FilterSubject != o.Subject || len(v.Config.FilterSubjects) > 0 || v.Config.HeadersOnly {
+					continue
+				}
+				n := int64(v.NumPending) + int64(v.NumAckPending)
+				// Finite redelivery can silently retire an unacknowledged
+				// message. Keep visible backlog but avoid reporting a false zero.
+				if n > 0 || n == 0 && v.Config.MaxDeliver <= 0 {
+					out[a.Route] = q.QueueSample{Lag: n}
 				}
 			}
 			return out
@@ -92,12 +177,31 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			defer c.Close()
 			return c.FlushWithContext(ctx)
 		},
+		ready: func(ctx context.Context) error {
+			_, done, err := connect(ctx, true)
+			if err == nil {
+				done()
+			}
+			return err
+		},
 		publish: func(ctx context.Context) (*sender, error) {
-			js, done, err := connect(ctx)
+			js, done, err := connect(ctx, true)
 			if err != nil {
 				return nil, err
 			}
+			// The publisher serializes sends. Recheck long-lived connections
+			// periodically, and respect a negative receiver probe immediately.
+			checked := time.Now()
 			return &sender{close: done, send: func(ctx context.Context, b []byte) error {
+				if publishRisk.Load() != "" {
+					return errSettings
+				}
+				if time.Since(checked) >= probeMaxAge {
+					if err := check(ctx, js, true); err != nil {
+						return err
+					}
+					checked = time.Now()
+				}
 				ack, err := js.Publish(ctx, o.Subject, b, jetstream.WithExpectStream(o.Stream))
 				if err != nil {
 					return err
@@ -109,7 +213,7 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			}}, nil
 		},
 		consume: func(ctx context.Context, accept deliver) error {
-			js, done, err := connect(ctx)
+			js, done, err := connect(ctx, false)
 			if err != nil {
 				return err
 			}
@@ -121,15 +225,13 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				return err
 			}
 			cfg := c.CachedInfo().Config
-			if cfg.MemoryStorage || cfg.Durable != o.Durable || cfg.AckPolicy != jetstream.AckExplicitPolicy || cfg.FilterSubject != o.Subject || len(cfg.FilterSubjects) > 0 {
+			wait, risk := o.pullSettings(cfg)
+			if risk != "" {
+				slog.Warn("JetStream consumption refused", "reason", risk)
 				return errSettings
 			}
-			wait := cfg.AckWait
-			if len(cfg.BackOff) > 0 {
-				wait = cfg.BackOff[0]
-			}
-			if wait < time.Second {
-				return errSettings
+			if risk := jetStreamRecoveryRisk(cfg); risk != "" {
+				slog.Warn("JetStream redelivery is limited", "reason", risk)
 			}
 			for ctx.Err() == nil {
 				m, err := c.Next(jetstream.FetchMaxWait(2 * time.Second))

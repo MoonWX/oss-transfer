@@ -148,6 +148,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			// Replay this consumer's own pending entries immediately after a
 			// reconnect. Periodically reclaim abandoned entries of other workers.
 			pending := true
+			after := "0"
 			var nextSweep time.Time
 			for ctx.Err() == nil {
 				if !pending && !time.Now().Before(nextSweep) {
@@ -174,7 +175,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				}
 				id, block := ">", 2*time.Second
 				if pending {
-					id, block = "0", -1
+					id, block = after, -1
 				}
 				streams, err := c.XReadGroup(ctx, &redis.XReadGroupArgs{Group: o.Group, Consumer: o.Consumer, Streams: []string{o.Stream, id}, Count: 1, Block: block}).Result()
 				if err != nil && err != redis.Nil {
@@ -184,7 +185,16 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					pending = false
 					continue
 				}
-				if err := handle(streams[0].Messages[0]); err != nil {
+				m := streams[0].Messages[0]
+				if pending && len(m.Values) == 0 {
+					// XREADGROUP returns the ID but no fields after XDEL or
+					// trimming. Do not ACK or report a delivery. Advance only
+					// this replay cursor and let XAUTOCLAIM remove tombstones.
+					slog.Error("pending stream entry has no payload; reconcile source")
+					after = m.ID
+					continue
+				}
+				if err := handle(m); err != nil {
 					return err
 				}
 			}

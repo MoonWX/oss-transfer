@@ -31,14 +31,25 @@ func init() {
 	}
 }
 
-// The SDK converts some negative acknowledgements to metrics and returns
-// nil. Preserve the broker response before it reaches that conversion.
+// The SDK converts some negative acknowledgements to metrics and drops
+// per-entry send status when building SendReceipt. Check both on the wire.
 func checkRocketAck(ctx context.Context, method string, req, reply any, conn *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	if err := invoke(ctx, method, req, reply, conn, opts...); err != nil {
 		return err
 	}
 	if ack, ok := reply.(*v2.AckMessageResponse); ok {
 		if ack.GetStatus().GetCode() != v2.Code_OK || len(ack.Entries) != 1 || ack.Entries[0].GetStatus().GetCode() != v2.Code_OK {
+			return errUnconfirmed
+		}
+	}
+	// Keep top-level send errors intact for the SDK's retry/backoff policy.
+	// We send a single message. A successful aggregate and a nonempty ID
+	// are sufficient only if the server omitted the optional entry status.
+	if sent, ok := reply.(*v2.SendMessageResponse); ok && sent.GetStatus().GetCode() == v2.Code_OK {
+		if len(sent.Entries) != 1 || sent.Entries[0].GetMessageId() == "" {
+			return errUnconfirmed
+		}
+		if status := sent.Entries[0].GetStatus(); status != nil && status.GetCode() != v2.Code_OK {
 			return errUnconfirmed
 		}
 	}
@@ -94,7 +105,7 @@ func rocketDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if err != nil {
 					return err
 				}
-				if len(receipts) != 1 || receipts[0].MessageID == "" {
+				if len(receipts) != 1 || receipts[0] == nil || receipts[0].MessageID == "" {
 					return errUnconfirmed
 				}
 				return nil

@@ -291,7 +291,7 @@ func (r *Repository) createConfigured(spec Spec, requestKey string, opts CreateO
 		now := r.now().UTC()
 		p = Parent{ID: int64(next), Spec: spec, Generation: 1, Status: "RUNNING", CreatedAt: now, StartedAt: &now, Fingerprint: fingerprint, ActiveTime: &execution.ActiveTime{StartedAt: &now}}
 		if spec.Sync != nil {
-			p.Sync = &SyncState{CopyIndexReady: spec.ConflictPolicy == execution.ConflictOverwriteChanged}
+			p.Sync = &SyncState{CopyIndexReady: spec.ConflictPolicy == execution.ConflictOverwriteChanged, CopyIndexVersion: copyIndexVersion}
 			if opts.CallbackDraftID != "" {
 				if err := claimCallback(tx, opts.CallbackDraftID, &p, now); err != nil {
 					return err

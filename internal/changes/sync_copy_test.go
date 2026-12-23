@@ -39,6 +39,13 @@ func TestSyncProbeCopyTagsEventsAndReconciliation(t *testing.T) {
 		if check.Source.Key != source.Key || check.Source.Metadata != nil || check.Target != pair.Target {
 			t.Fatal(check)
 		}
+		original := target.ETag
+		target.ETag = ""
+		unknown, err := Probe(t.Context(), req, src, dst)
+		target.ETag = original
+		if err != nil || len(unknown.Unchanged) != 0 || len(unknown.Objects) != 0 || len(unknown.CopyChecks) != 0 {
+			t.Fatal("absent target tag is not proof of a completed retry", unknown, err)
+		}
 		req.ConflictPolicy = execution.ConflictOverwriteSize
 		if _, err := Probe(t.Context(), req, src, dst); err == nil {
 			t.Fatal("size-only task accepted copy history")

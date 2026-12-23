@@ -385,11 +385,20 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 		if finishErr != nil {
 			e.logf("%s: attempt %d ended without recording its outcome: %s", childName(record.Job), record.Attempt, transferstore.LogText(finishErr.Error()))
 		}
-		if finishErr != nil && runErr == nil && len(finalResults) > 0 {
-			// Keep the same recovery behavior as a failed periodic result commit.
-			// Stop/generation fences also reject this retry, so an old attempt
-			// can never regain ownership by recording its persistence error.
-			_, _ = e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, fmt.Errorf("persist object results: %w", finishErr))
+		if finishErr != nil && len(finalResults) > 0 {
+			// A transient ledger failure must not turn a confirmed multipart
+			// write into a skip on restart. A separate, fenced transaction may
+			// retain its receipt, but never marks the interrupted job complete.
+			// Resume still verifies each destination before completing the job.
+			cause := fmt.Errorf("persist object results: %w", finishErr)
+			if receipts := recoveryWrites(record.Job, finalResults); runErr == nil && len(receipts) > 0 {
+				if saved, err := e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, cause, receipts...); err == nil {
+					ended, recorded = saved, true
+				}
+			}
+			if !recorded {
+				_, _ = e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, cause)
+			}
 		}
 		attempt.cancel(nil)
 		if e.opts.BeforeExit != nil {
@@ -705,7 +714,6 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 		default:
 			commitErr = fmt.Errorf("persist object results: %w", err)
 			cancel()
-			batch = batch[:0]
 		}
 	}
 	for {
@@ -713,7 +721,7 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 		case result, ok := <-results:
 			if !ok {
 				if commitErr != nil {
-					return nil, commitErr
+					return recoveryWrites(record.Job, batch), commitErr
 				}
 				if err := ctx.Err(); err != nil {
 					if transferstore.Interrupted(ctx) {
@@ -724,8 +732,8 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 				}
 				return batch, nil
 			}
+			batch = append(batch, result)
 			if commitErr == nil {
-				batch = append(batch, result)
 				received++
 				// Once all pending objects have returned, finish persists the
 				// last batch with the job state instead of rewriting it twice.
@@ -737,6 +745,21 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 			flush()
 		}
 	}
+}
+
+// Only the changed-object policy depends on a write receipt when metadata
+// is ambiguous. Preserve the retry behavior of skip and always-overwrite jobs.
+func recoveryWrites(job Job, results []ItemResult) []ItemResult {
+	if job.ConflictPolicy != ConflictOverwriteChanged {
+		return nil
+	}
+	var writes []ItemResult
+	for _, r := range results {
+		if r.Status == ItemSucceeded && r.TargetCommitted {
+			writes = append(writes, r)
+		}
+	}
+	return writes
 }
 
 // keptOnInterrupt reports whether an attempt an interruption cancelled still

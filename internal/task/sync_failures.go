@@ -2,6 +2,7 @@ package task
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/execution"
@@ -69,7 +70,7 @@ func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child) err
 			return err
 		}
 	}
-	if p.Sync.Unresolved == 0 && record.Status == execution.Completed {
+	if p.Sync.Unresolved == 0 && record.Status == execution.Completed && !needsSyncReview(child) {
 		return nil
 	}
 	results := make(map[string]execution.ItemResult, len(record.Results))
@@ -86,10 +87,30 @@ func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child) err
 				result = execution.ItemResult{ID: item.ID, Status: execution.ItemFailed, Error: record.Error}
 			}
 		}
+		k := item.Source.Key
+		if result.Status == execution.ItemSkipped && result.Reconciliation == execution.ReasonSourceDeleted {
+			// A successful HEAD followed by a GET 404 may be a propagation
+			// delay, not a deletion. Preserve earlier write exceptions.
+			if child.WriteFailures[item.ID] < 3 {
+				err := queueCheckRetry(tx, p, k, r.now().UTC(), child.WriteFailures[item.ID]+1, false)
+				if err == nil {
+					continue
+				}
+				if !errors.Is(err, ErrEventCapacity) {
+					return err
+				}
+			}
+			// HEAD repeatedly claimed this object existed. Leave an explicit
+			// exception when the queue is full or reads keep contradicting it.
+			result.Status, result.Error = execution.ItemFailed, "Source disappeared between the metadata check and transfer. Check the source and retry."
+		} else if needsCopyReview(child, item, result) {
+			// The Agent's historical skip stays intact. A skip after an
+			// interrupted write is not evidence of a successful publication.
+			result.Status, result.Error = execution.ItemFailed, uncertainWrite
+		}
 		if p.Sync.Unresolved == 0 && result.Status != execution.ItemFailed {
 			continue
 		}
-		k := item.Source.Key
 		ref, entry, found, err := openFailure(tx, p.ID, k)
 		if err != nil {
 			return err
@@ -123,8 +144,11 @@ func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child) err
 
 // A fresh check can find the target current or the source outside the
 // selected time interval. A missing source cannot confirm a failed write.
-func resolveUnchanged(tx *state.Tx, p *Parent, keys []string, now time.Time) error {
+func resolveUnchanged(tx *state.Tx, p *Parent, keys []string, uncertain map[string]bool, now time.Time) error {
 	for _, k := range keys {
+		if uncertain[k] {
+			continue
+		}
 		if p.Sync.Unresolved == 0 {
 			break
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/changes"
@@ -166,6 +167,79 @@ func changeGroups(objects []transferstore.Object, capacity, nodes int) [][]trans
 	return groups
 }
 
+// Only a shared-file receipt is node-specific. Keep a pending key if
+// that writer is temporarily offline or out of slots. Unrelated keys
+// continue on the remaining nodes. If a writer has left the task a
+// replacement can still try the original proof, never an unconditional PUT.
+func (plan ChangePlan) deferWriters(p Parent, result *changes.Result, available map[string]bool, room map[string]int) {
+	if len(plan.writers) == 0 {
+		return
+	}
+	members := map[string]bool{}
+	for _, n := range p.PlacementNodes() {
+		members[n.ID] = true
+		if p.Spec.DistributionMode != "BALANCED" {
+			break
+		}
+	}
+	selected := map[string]bool{}
+	capacity := maxSyncChildren - (p.ChildCount - p.FinishedChildren)
+	ready := result.Objects[:0]
+	result.Failed = slices.Clone(result.Failed)
+	for _, obj := range result.Objects {
+		owner := plan.writers[obj.Key]
+		if owner != "" && !members[owner] {
+			delete(plan.writers, obj.Key)
+			owner = ""
+		}
+		if owner != "" && !selected[owner] {
+			if !available[owner] || room != nil && room[owner] < 1 || len(selected) >= capacity {
+				result.Failed = append(result.Failed, obj.Key)
+				if result.Problem == "" {
+					result.Problem = "Waiting for the writing node to verify the shared file."
+				}
+				continue
+			}
+			selected[owner] = true
+		}
+		ready = append(ready, obj)
+	}
+	result.Objects = ready
+}
+
+func (plan ChangePlan) groupChanges(objects []transferstore.Object, capacity, nodes int) [][]transferstore.Object {
+	if len(plan.writers) == 0 {
+		return changeGroups(objects, capacity, nodes)
+	}
+	var groups [][]transferstore.Object
+	var regular []transferstore.Object
+	owners := map[string]int{}
+	for _, o := range objects {
+		owner := plan.writers[o.Key]
+		if owner == "" {
+			regular = append(regular, o)
+			continue
+		}
+		index, ok := owners[owner]
+		if !ok {
+			index = len(groups)
+			owners[owner] = index
+			groups = append(groups, nil)
+		}
+		groups[index] = append(groups[index], o)
+	}
+	if len(groups) > capacity {
+		return nil
+	}
+	if len(groups) == capacity && capacity > 0 {
+		for i, obj := range regular {
+			groups[i%capacity] = append(groups[i%capacity], obj)
+		}
+		return groups
+	}
+	return append(groups, changeGroups(regular, capacity-len(groups), nodes)...)
+}
+
 func (plan ChangePlan) assignChanges(tx *state.Tx, p *Parent, objects []transferstore.Object, available map[string]bool, room map[string]int) ([]Child, error) {
 	if err := ensureScheduling(tx, p); err != nil {
 		return nil, err
@@ -205,7 +279,7 @@ func (plan ChangePlan) assignChanges(tx *state.Tx, p *Parent, objects []transfer
 	if capacity <= 0 {
 		return nil, ErrState
 	}
-	groups := changeGroups(objects, capacity, len(placeable))
+	groups := plan.groupChanges(objects, capacity, len(placeable))
 	if len(groups) == 0 || p.DispatchedThrough > math.MaxInt-len(groups) {
 		return nil, ErrConflict
 	}
@@ -217,7 +291,14 @@ func (plan ChangePlan) assignChanges(tx *state.Tx, p *Parent, objects []transfer
 	}
 	children := make([]Child, 0, len(groups))
 	for _, group := range groups {
-		child, err := assignChild(tx, p, p.DispatchedThrough+1, group, nil, other, placeable)
+		eligible := placeable
+		if writer := plan.writers[group[0].Key]; writer != "" {
+			if !placeable[writer] {
+				return nil, ErrState
+			}
+			eligible = map[string]bool{writer: true}
+		}
+		child, err := assignChild(tx, p, p.DispatchedThrough+1, group, nil, other, eligible)
 		if err != nil {
 			return nil, err
 		}

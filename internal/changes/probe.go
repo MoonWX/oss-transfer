@@ -156,9 +156,9 @@ func Probe(ctx context.Context, r Request, src, dst transferstore.Store) (Result
 	// Each worker writes one slot at a time. Output stays in source order, no
 	// matter which request finishes first. Node and task request limits apply.
 	type outcome struct {
-		copy, missing bool
-		targetTag     string
-		err           error
+		copy, missing, unknown bool
+		targetTag              string
+		err                    error
 	}
 	results := make([]outcome, len(candidates))
 	var heads *pageHeads
@@ -207,6 +207,9 @@ func Probe(ctx context.Context, r Request, src, dst transferstore.Store) (Result
 				} else if r.CheckCopies {
 					if pair, ok := execution.CopyTags(o, existing); ok {
 						results[j].targetTag = pair.Target
+					} else {
+						// A missing identity cannot clear an interrupted write.
+						results[j].unknown = !execution.SameSimpleETag(o, existing)
 					}
 				}
 				if results[j].copy || results[j].targetTag != "" {
@@ -228,7 +231,7 @@ func Probe(ctx context.Context, r Request, src, dst transferstore.Store) (Result
 			res.CopyChecks = append(res.CopyChecks, CopyCheck{Source: candidates[i], Target: out.targetTag})
 			continue
 		}
-		if r.ReportUnchanged && out.err == nil && !out.copy && !out.missing {
+		if r.ReportUnchanged && out.err == nil && !out.copy && !out.missing && !out.unknown {
 			res.Unchanged = append(res.Unchanged, candidates[i].Key)
 		}
 		switch {

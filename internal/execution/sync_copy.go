@@ -49,6 +49,15 @@ func CopyTags(source, target transferstore.Object) (SyncCopy, bool) {
 			return SyncCopy{}, false
 		}
 	}
+	return PublishedCopy(source, target)
+}
+
+// PublishedCopy identifies both sides of a confirmed write. Even a simple
+// ETag may be needed later if the source switches to a multipart upload.
+func PublishedCopy(source, target transferstore.Object) (SyncCopy, bool) {
+	if source.Size != target.Size {
+		return SyncCopy{}, false
+	}
 	c := SyncCopy{Source: objectTag(source, ""), Target: objectTag(target, target.VersionID)}
 	return c, c.Source != "" && c.Target != ""
 }
@@ -67,13 +76,23 @@ func (previous SyncCopy) ChangedSinceCopy(source transferstore.Object, targetTag
 	return current != "" && previous.Source != "" && current != previous.Source && previous.Target != "" && targetTag == previous.Target
 }
 
-func (item Item) destinationOutdated(target transferstore.Object) bool {
-	if DestinationOutdated(item.Source, target) {
-		return true
-	}
-	if item.PreviousCopy == nil {
+// SameSimpleETag is the direct equality case of the metadata policy.
+// Opaque tags, even when textually identical, aren't cross-store proofs.
+func SameSimpleETag(source, target transferstore.Object) bool {
+	left, ok := simpleMD5ETag(source.ETag)
+	if !ok || source.Size != target.Size {
 		return false
 	}
+	right, ok := simpleMD5ETag(target.ETag)
+	return ok && left == right
+}
+
+func (item Item) destinationOutdated(target transferstore.Object) bool {
+	if item.PreviousCopy == nil {
+		return DestinationOutdated(item.Source, target)
+	}
+	// A receipt-based dispatch authorizes replacing only the recorded
+	// destination. Do not broaden this decision if another writer raced us.
 	current, ok := CopyTags(item.Source, target)
 	return ok && current.Target == item.PreviousCopy.Target && current.Source != item.PreviousCopy.Source
 }

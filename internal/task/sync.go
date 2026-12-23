@@ -59,6 +59,8 @@ type SyncState struct {
 	CopyIndexReady     bool      `json:"copyIndexReady,omitempty"`
 	CopyThrough        int       `json:"copyThrough,omitempty"`
 	HasCopyTags        bool      `json:"hasCopyTags,omitempty"`
+	HasSimpleCopies    bool      `json:"hasSimpleCopies,omitempty"`
+	CopyIndexVersion   int       `json:"copyIndexVersion,omitempty"`
 	RetryAfter         string    `json:"retryAfter,omitempty"`
 	Cursor             string    `json:"cursor,omitempty"`
 	Revision           uint64    `json:"revision"`
@@ -295,12 +297,14 @@ func (p Parent) canProbe() bool {
 }
 
 type ChangePlan struct {
-	Request  changes.Request
-	revision uint64
-	epoch    uint64
-	events   []queuedChange
-	writing  map[string]bool
-	copies   map[string]execution.SyncCopy
+	Request   changes.Request
+	revision  uint64
+	epoch     uint64
+	events    []queuedChange
+	writing   map[string]bool
+	copies    map[string]execution.SyncCopy
+	writers   map[string]string
+	uncertain map[string]bool
 }
 
 func (r *Repository) PlanChanges(id int64, generation uint64, limit int) (plan ChangePlan, err error) {
@@ -326,7 +330,8 @@ func (r *Repository) PlanChanges(id int64, generation uint64, limit int) (plan C
 		if err != nil {
 			return err
 		}
-		request := changes.Request{CheckCopies: p.Sync.HasCopyTags, ReportUnchanged: p.Sync.Unresolved > 0 || p.Sync.HasCopyTags, ParentID: id, Generation: generation, Source: p.Spec.Source, Destination: p.Spec.Destination, Scope: p.Spec.ChangeScope(), Mapping: p.Spec.KeyMapping(), ConflictPolicy: p.Spec.ConflictPolicy, Limit: limit}
+		checkCopies := p.Spec.ConflictPolicy == execution.ConflictOverwriteChanged && (p.Sync.HasCopyTags || p.Sync.HasSimpleCopies || p.Sync.Unresolved > 0)
+		request := changes.Request{CheckCopies: checkCopies, ReportUnchanged: p.Sync.Unresolved > 0 || checkCopies, ParentID: id, Generation: generation, Source: p.Spec.Source, Destination: p.Spec.Destination, Scope: p.Spec.ChangeScope(), Mapping: p.Spec.KeyMapping(), ConflictPolicy: p.Spec.ConflictPolicy, Limit: limit}
 		// Interleave one reconciliation page after eight event batches so a
 		// sustained stream cannot indefinitely starve gap repair.
 		if p.Sync.eventsDue(now) && (!due || p.Sync.Bursts < 8) {
@@ -471,6 +476,7 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 		if err := plan.deferOverlaps(tx, &p, &result, now); err != nil {
 			return err
 		}
+		plan.deferWriters(p, &result, available, room)
 		s := p.Sync
 		newer := map[string]bool{}
 		failed := map[string]bool{}
@@ -529,7 +535,7 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 				return err
 			}
 		}
-		if err := resolveUnchanged(tx, &p, result.Unchanged, now); err != nil {
+		if err := resolveUnchanged(tx, &p, result.Unchanged, plan.uncertain, now); err != nil {
 			return err
 		}
 		if req.Reconcile {

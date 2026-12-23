@@ -29,6 +29,11 @@ func TestSyncCopySameSideOnly(t *testing.T) {
 		func(o *transferstore.Object) { o.ETag = "unrelated-17" },
 		func(o *transferstore.Object) { o.ETag = "" },
 		func(o *transferstore.Object) { o.Key = "out/other" },
+		func(o *transferstore.Object) { o.Size++ },
+		func(o *transferstore.Object) {
+			o.ETag = strings.Repeat("d", 32)
+			o.ModifiedAt = now.Add(-time.Second)
+		},
 	} {
 		changed := dst
 		mutate(&changed)

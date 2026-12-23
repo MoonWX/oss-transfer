@@ -90,7 +90,13 @@ systemctl enable --now oss-transfer-receiver@photos
 
 ## Two replicas and acceptance checks
 
-Use separate failure domains with the same source, prefix and queue. Static replicas share a callback token and rule. Console-managed replicas use separate control credentials. The [HAProxy example](haproxy.cfg) exposes only event routes and uses mutual TLS to the backends. Replace addresses, certificate paths and hostnames. Use redundant ingress. On the private network, check liveness at `/healthz` and route traffic only when `/readyz` returns 200. A failed publish, stale probe or shutdown makes readiness return 503.
+Use separate failure domains with the same source, prefix and queue. Static replicas share a callback token and rule. Console-managed replicas use separate control credentials. The [HAProxy example](haproxy.cfg) exposes only event routes and uses mutual TLS to the backends. Replace addresses, certificate paths and hostnames. Use redundant ingress. On the private network, use `/healthz` for liveness and route normally to replicas returning 200 on `/readyz`. If none can reach the broker, the example falls back to replicas returning 200 on `/acceptz`. They still have valid authorization and local storage. Both checks withdraw a draining replica or one with a failed journal write or insufficient capacity.
+
+### Local outbox
+
+Use a separate persistent volume for each replica. Set `ingress.outboxFile` to an absolute path in a dedicated private directory, such as `/var/lib/oss-transfer-receiver/a/outbox/events.db`. Use mode 0700 for the directory and 0600 for the file. Console deployments default to `<stateFile>.outbox/events.db`. Static deployments use systemd's `STATE_DIRECTORY/events.db` when available. Otherwise the user configuration directory holds a separate journal for each configuration path. Drain the journal before moving a configuration or explicitly reuse the original path.
+
+Each journal holds up to 100,000 entries or 128 MiB of message bodies. Allow for additional disk overhead and restrict access to object names. Watch `pending` and `bytes` in the logs. When the broker is unavailable the receiver persists validated notifications and retries automatically. Only a broker acknowledgement results in success. Senders must retry 503 and 429 responses. Drain the backlog before changing a route or queue and preserve the journal.
 
 Connect notifications before starting the task. After its initial scan, write to an isolated prefix, stop one replica and briefly stop the Master, then write another batch. Check the backlog. After recovery, check consumer progress, quarantine, object counts and contents. Under load, monitor `publishFailures` in receiver logs, consumer lag and task failures.
 

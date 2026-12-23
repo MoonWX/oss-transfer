@@ -335,6 +335,22 @@ When an Agent disconnects, eligible nodes with access to the required paths can 
 
 To accept events during a Master outage, consume a queue directly or deploy [independent receivers](../eventqueue/receiver/README.md). Use separate failure domains, a redundant ingress and a durable broker. Allow enough retention for downtime and catch-up. Back up the Master database and key before registering the first group. Offline replicas may apply authorization changes late. Block a compromised address at ingress immediately.
 
+### Check for missed notifications
+
+For callbacks backed by an external queue, the Master journals validated object keys in its database. Each independent receiver has its own [local outbox](../eventqueue/receiver/README.md#local-outbox). Entries remain until the broker acknowledges them. A timeout or crash can lead to duplicates. Recovery checks the current source version. A direct subscription depends on the upstream publisher reaching the broker.
+
+Back up the database and its matching key before upgrading. The first external callback staged by the Master enables database format 16. Older binaries cannot open that database. To roll back, preserve the current database and its pending records, restore the matching earlier backup and check for changes since the backup.
+
+Upgrade both the Master and queue component. For Kafka, Redis Streams, NATS JetStream and RabbitMQ, a detected outage followed by recovery requests reconciliation for the affected tasks. Recovery also requests a scan when a console-managed group loses every replica serving a task, or a Master callback resumes after a crash or a clean stop of at least 15 seconds. Brief outages can fall between probes. Scans retain the original schedule. Repeated gaps are coalesced, usually at least 15 minutes after the previous pass completed. An imminent periodic pass may cover the gap.
+
+Check the outbox, consumer lag, quarantine and failed objects. Zero lag can coexist with notifications that never reached the ingress. Check object contents, especially same-size overwrites. Size-only comparison misses those changes. When in doubt, reconcile manually and compare with SHA-256.
+
+### Shared mount protection on Linux
+
+When an Agent starts, it records mounted JPFS (`jdufs`), NFS, CIFS, Ceph, Lustre and GlusterFS paths and filesystem types. Access to a protected path fails if the mount disappears or its type changes. Verify the volume identity after remounting and keep the shared directory precheck enabled.
+
+On a node that can start for the first time without its mount, set `OSS_TRANSFER_REQUIRED_MOUNTS=/mnt/jpfs=jdufs` in the Agent service environment. Separate multiple entries with a colon. Check the type with `findmnt -rn --mountpoint /mnt/jpfs -o FSTYPE`. The setting does not mount the filesystem. Matching paths and types alone cannot identify a volume.
+
 ## Task details: attention and failure summary
 
 The task details show what needs attention above the statistics.

@@ -394,6 +394,34 @@ def verify(platform, directory, repo, env_file=None, publish_env=True):
     return manifest
 
 
+def reap_session(process):
+    """Remove crash helpers left in the test's private process group."""
+    if process is None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # On macOS an exited group can transiently reject signals during
+        # teardown. Probe without sending another kill to a reusable PID.
+        # Only ESRCH after a reaped leader proves the group is gone.
+        if process.returncode is None:
+            raise
+        for delay in (0, .01, .02, .04, .08, .16):
+            if delay:
+                time.sleep(delay)
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                continue
+            raise
+        raise
+    process.wait()
+
+
 def run(platform, directory, repo, output, parallel, scope="full"):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -479,14 +507,7 @@ def run(platform, directory, repo, output, parallel, scope="full"):
                     result.update(exitCode=None, error=str(error))
                     stream.write("\nTest runner error: " + str(error) + "\n")
                 finally:
-                    if process is not None:
-                        # A test timeout can bypass the test's cleanup and leave
-                        # its crash-helper subprocess alive. Reap the whole group.
-                        try:
-                            os.killpg(process.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
-                        process.wait()
+                    reap_session(process)
             result["seconds"] = round(time.monotonic() - began, 3)
             text = log.read_text(encoding="utf-8", errors="replace")
             result["passedTests"] = len(re.findall(r"^\s*--- PASS: ", text, re.MULTILINE))
@@ -513,12 +534,7 @@ def run(platform, directory, repo, output, parallel, scope="full"):
                         retry_code = None
                         stream.write("\nTest runner error: " + str(error) + "\n")
                     finally:
-                        if process is not None:
-                            try:
-                                os.killpg(process.pid, signal.SIGKILL)
-                            except ProcessLookupError:
-                                pass
-                            process.wait()
+                        reap_session(process)
                 retry_text = retry_log.read_text(encoding="utf-8", errors="replace")
                 retried = retry_code == 0 and re.search(r"^PASS\r?$", retry_text, re.MULTILINE) is not None
                 result["retry"] = {"tests": failed, "log": retry_log.name, "result": "passed" if retried else "failed"}

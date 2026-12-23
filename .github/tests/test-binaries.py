@@ -185,6 +185,25 @@ class TestArtifacts(unittest.TestCase):
         self.assertEqual(result["passedTests"], 0)
         self.assertEqual(result["result"], "failed")
 
+    def test_transient_group_teardown_requires_confirmed_exit(self):
+        process = mock.Mock(pid=123, returncode=0)
+        with mock.patch.object(TESTS.time, "sleep"), mock.patch.object(
+                TESTS.os, "killpg", side_effect=[PermissionError(), PermissionError(), ProcessLookupError()]) as send:
+            TESTS.reap_session(process)
+        self.assertEqual(send.call_args_list, [
+            mock.call(123, TESTS.signal.SIGKILL), mock.call(123, 0), mock.call(123, 0)])
+
+    def test_group_cleanup_preserves_permission_errors(self):
+        for code, responses in ((None, [PermissionError()]), (0, [PermissionError(), None]),
+                                (1, PermissionError())):
+            process = mock.Mock(pid=123, returncode=code)
+            with self.subTest(code=code), mock.patch.object(TESTS.time, "sleep"), mock.patch.object(
+                    TESTS.os, "killpg", side_effect=responses) as send, self.assertRaises(PermissionError):
+                TESTS.reap_session(process)
+            self.assertEqual(send.call_args_list[0], mock.call(123, TESTS.signal.SIGKILL))
+            self.assertTrue(all(call == mock.call(123, 0) for call in send.call_args_list[1:]))
+            process.wait.assert_not_called()
+
     def test_all_platforms_use_native_package_timeout_with_cleanup_grace(self):
         manifest = copy.deepcopy(self.manifest)
         manifest["tests"] = manifest["tests"][:1]

@@ -60,12 +60,18 @@ func (r *Repository) RecordQueueGap(id int64, routeID string, gap q.QueueGap) (b
 			return err
 		}
 		p.Sync.QueueGaps++
-		if p.Sync.GapPendingAt.IsZero() {
-			p.Sync.GapPendingAt = r.now().UTC()
-		}
+		p.Sync.requestGapScan(r.now().UTC())
 		return r.save(tx, p)
 	})
 	return err == nil, unchangedOK(err)
+}
+
+// Confirmed history loss can advance a pending recovery scan. Further
+// availability reports must never postpone an earlier request.
+func (s *SyncState) requestGapScan(at time.Time) {
+	if s.GapPendingAt.IsZero() || at.Before(s.GapPendingAt) {
+		s.GapPendingAt = at
+	}
 }
 
 // ReconcileDeadline coalesces confirmed gaps into the existing scheduler.

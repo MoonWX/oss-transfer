@@ -94,10 +94,30 @@ func (r *Repository) ingressTransition(id int64, route string, source IngressSou
 		if !repair {
 			return nil
 		}
-		p.Sync.IngressGaps++
-		if p.Sync.GapPendingAt.IsZero() {
-			p.Sync.GapPendingAt = now
+		// A broker probe and the first receiver heartbeat after restart
+		// can be seconds apart. Only wait for a known overlapping outage.
+		// The second recovery advances this deadline. If it never arrives,
+		// the first repair still runs after one heartbeat window.
+		at := now
+		var peer IngressSource
+		switch {
+		case source != BrokerIngress:
+			peer = BrokerIngress
+		case mode == q.Receiver:
+			peer = ReplicaIngress
 		}
+		if peer != "" {
+			var other ingressMarker
+			waiting, err := tx.Get(queueGapBucket, key(id)+"/ingress-"+string(peer), &other)
+			if err != nil {
+				return err
+			}
+			if waiting && other.Route == route {
+				at = now.Add(q.ReceiverFresh)
+			}
+		}
+		p.Sync.IngressGaps++
+		p.Sync.requestGapScan(at)
 		return r.save(tx, p)
 	})
 	return repair && err == nil, err

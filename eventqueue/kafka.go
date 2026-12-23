@@ -127,7 +127,11 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(),
 				kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
 			poll := ctx
+			limit := 1
 			if gaps != nil {
+				// The managed Master records and coalesces each key before
+				// acknowledging it. Keep standalone HTTP relays on single commits.
+				limit = kafkaPollLimit
 				// A failed hand-off survives the consumer reconnect, even if
 				// the partition is empty or another member now owns it.
 				if err := gaps.flush(ctx); err != nil {
@@ -145,8 +149,9 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				return err
 			}
 			defer c.CloseAllowingRebalance()
+			commits := kafkaCommits{topic: o.Topic, seen: make(map[int32]bool), commit: c.CommitRecords}
 			for ctx.Err() == nil {
-				fetch := c.PollRecords(poll, 1)
+				fetch := c.PollRecords(poll, limit)
 				if gaps != nil {
 					gaps.inspect(fetch, c.CommittedOffsets)
 					if wake := poll.Err(); wake != nil {
@@ -175,34 +180,82 @@ func kafkaDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if failures := fetch.Errors(); len(failures) != 0 {
 					return failures[0].Err
 				}
-				for _, r := range fetch.Records() {
-					if r.Topic != o.Topic {
-						return errMalformed
-					}
-					var started time.Time
-					if gaps != nil {
-						started = time.Now()
-					}
-					if err := accept(ctx, r.Value); err != nil {
-						return err
-					}
-					ack, done := context.WithTimeout(ctx, 10*time.Second)
-					err = c.CommitRecords(ack, r)
-					done()
-					if err != nil {
-						return err
-					}
-					// A stalled delivery can outlive every later record in the
-					// log. Let buffered records settle before checking again.
-					if gaps != nil && time.Since(started) >= 5*time.Second {
-						gaps.schedule(0, true)
-					}
+				records := fetch.Records()
+				started := time.Now()
+				if err := commits.deliver(ctx, records, accept); err != nil {
+					return err
+				}
+				// A stalled delivery can outlive every later record in the
+				// log. Let buffered records settle before checking again.
+				if gaps != nil && len(records) > 0 && time.Since(started) >= 5*time.Second {
+					gaps.schedule(0, true)
 				}
 				c.AllowRebalance()
 			}
 			return ctx.Err()
 		},
 	}, nil
+}
+
+// Group offset commits only within a single poll. An isolated delivery never
+// waits for more traffic. On a crash, confirmed records from the current
+// batch can be replayed alongside the unconfirmed ones.
+const kafkaPollLimit = 16
+
+type kafkaCommits struct {
+	topic  string
+	seen   map[int32]bool
+	commit func(context.Context, ...*kgo.Record) error
+}
+
+func (k kafkaCommits) flush(ctx context.Context, confirmed []*kgo.Record) error {
+	if len(confirmed) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ack, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return k.commit(ack, confirmed...)
+}
+
+// Keep delivery serial and retain the assignment until the commit returns.
+// On any failure, stop at the first unconfirmed record, even if later
+// records belong to other partitions. Never commit the fetch's high water.
+func (k kafkaCommits) deliver(ctx context.Context, records []*kgo.Record, accept deliver) error {
+	start := time.Now()
+	first := 0
+	for i, r := range records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var err error
+		if r == nil || r.Topic != k.topic || r.Partition < 0 || r.Offset < 0 {
+			err = errMalformed
+		} else {
+			err = accept(ctx, r.Value)
+		}
+		if err != nil {
+			if commitErr := k.flush(ctx, records[first:i]); commitErr != nil {
+				return commitErr
+			}
+			return err
+		}
+		// Establish each partition's first durable position right away:
+		// expiry can only be detected with an actual committed offset.
+		end := i + 1
+		if !k.seen[r.Partition] || end == len(records) ||
+			end-first >= kafkaPollLimit || time.Since(start) >= 50*time.Millisecond {
+			if err := k.flush(ctx, records[first:end]); err != nil {
+				return err
+			}
+			k.seen[r.Partition] = true
+			first = end
+			start = time.Now()
+		}
+	}
+	return nil
 }
 
 func validTopic(s string) bool {

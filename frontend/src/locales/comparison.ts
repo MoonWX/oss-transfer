@@ -248,7 +248,7 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
   已保存差异: { en: "Stored differences", ja: "保存済みの差分" },
   "导出已保存的差异（ZIP）": {
     en: "Export stored differences (ZIP)",
-    ja: "保存済みの差分をエクスポート（ZIP）",
+    ja: "保存済みの差分を出力（ZIP）",
   },
   "已保存的差异中没有符合条件的记录；截断之后的差异只计数，未保存明细。": {
     en: "No stored difference matches. Differences after the truncation are counted but not stored.",
@@ -578,7 +578,7 @@ export const comparisonMessages: Record<string, { en: string; ja: string }> = {
   },
   "导出全部差异（ZIP）": {
     en: "Export all differences (ZIP)",
-    ja: "すべての差分をエクスポート（ZIP）",
+    ja: "差分を全件出力（ZIP）",
   },
   "导出包含全部已保存的差异，不受当前筛选影响。": {
     en: "The export contains every stored difference, regardless of the current filter.",

@@ -1606,6 +1606,11 @@ function ComparisonResult({
                   startIcon={<FileDownloadOutlined />}
                   disabled={exporting}
                   onClick={() => void exportResults()}
+                  sx={{
+                    px: { xs: 1, sm: 2.5 },
+                    whiteSpace: "normal",
+                    textWrap: "balance",
+                  }}
                 >
                   {exporting
                     ? t("正在准备下载")

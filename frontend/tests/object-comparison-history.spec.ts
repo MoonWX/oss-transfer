@@ -322,6 +322,52 @@ test("a comparison that disappears while polling stops polling and says so", asy
   await expect(page.getByText("暂无比对记录", { exact: true })).toBeVisible();
 });
 
+for (const locale of ["zh-CN", "en-US", "ja-JP"])
+  test(`ZIP actions fit the comparison result at 320px in ${locale}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await mockApi(page);
+    await page.addInitScript(
+      (lang) => localStorage.setItem("oss-transfer-language", lang),
+      locale,
+    );
+    const running = { ...progress, id: "comparison-2", status: "RUNNING" };
+    await routeComparisons(page, {
+      list: () => ({
+        items: [historyItem(), historyItem(running)],
+        complete: true,
+      }),
+      page: (id, query) =>
+        pageOf(id === running.id ? running : progress, rows, query),
+    });
+    for (const { id, status } of [progress, running]) {
+      await page.goto("/tools?comparison=" + id + "#result");
+      await expect(page.locator("html")).toHaveAttribute("lang", locale);
+      const zip = page.getByRole("button", { name: /ZIP/ });
+      await expect(zip).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const layout = await zip.evaluate((button) => {
+        const area = button.parentElement!.getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return {
+          page: document.documentElement.scrollWidth,
+          extra: Math.max(area.left - box.left, box.right - area.right),
+          clipped: button.scrollWidth > button.clientWidth,
+        };
+      });
+      expect.soft(layout.page, status).toBeLessThanOrEqual(320);
+      expect.soft(layout.extra, status).toBeLessThanOrEqual(1);
+      expect.soft(layout.clipped, status).toBe(false);
+      if (process.env.CAPTURE_UNITS)
+        await page.screenshot({
+          path: info.outputPath(`${locale}-${status}.png`),
+          animations: "disabled",
+          fullPage: true,
+        });
+    }
+  });
+
 for (const theme of ["light", "dark"] as const)
   test(`phone width keeps history, filters and differences inside the viewport (${theme})`, async ({
     page,

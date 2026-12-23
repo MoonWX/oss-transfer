@@ -39,7 +39,7 @@ type callbackBatches struct {
 
 // Each request still occupies a callback slot until its own commit returns.
 // The first handler owns the short collection window and the durable write.
-// No background sender or unacknowledged queue survives the HTTP handlers.
+// External routes may retry a persisted batch after the HTTP request ends.
 func (b *callbackBatches) enqueue(key callbackScope, events []task.Notification, commit func([]task.Notification) error) error {
 	if len(events) >= changes.MaxBatch {
 		return commit(events)

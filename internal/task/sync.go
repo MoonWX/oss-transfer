@@ -58,6 +58,7 @@ type SyncState struct {
 	// deadline across pagination, retry backoff and Master restarts.
 	ScheduledReconcile time.Time `json:"scheduledReconcile,omitzero"`
 	QueueGaps          uint64    `json:"queueGaps,omitempty"`
+	IngressGaps        uint64    `json:"ingressGaps,omitempty"`
 	GapPendingAt       time.Time `json:"gapPendingAt,omitzero"`
 	CopyIndexReady     bool      `json:"copyIndexReady,omitempty"`
 	CopyThrough        int       `json:"copyThrough,omitempty"`
@@ -166,6 +167,7 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 		return EventReceipt{}, 0, ErrInvalidEvent
 	}
 	var receipt EventReceipt
+	var outbound *Publication
 	err := r.store.Update(func(tx *state.Tx) error {
 		var p Parent
 		var err error
@@ -190,7 +192,6 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 		if !callbackAllowed(p) {
 			return ErrState
 		}
-		var outbound *Publication
 		if target != nil && p.external() {
 			outbound, err = p.publication()
 			if err != nil {
@@ -261,7 +262,7 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 			receipt.Accepted++
 		}
 		if outbound != nil && len(outbound.Keys) != 0 {
-			return outbound
+			return r.stagePublication(tx, outbound)
 		}
 		receipt.Pending = p.Sync.Pending
 		recordCallback := target != nil || callbackID != "" && p.Sync.Callback != nil && p.Sync.Callback.ID == callbackID
@@ -281,6 +282,9 @@ func (r *Repository) enqueueChanges(id int64, target *CallbackTarget, events []N
 	})
 	if err != nil {
 		return EventReceipt{}, 0, err
+	}
+	if outbound != nil && outbound.Ticket != 0 {
+		return EventReceipt{}, 0, outbound
 	}
 	return receipt, id, nil
 }
@@ -328,7 +332,7 @@ func (r *Repository) PlanChanges(id int64, generation uint64, limit int) (plan C
 			return nil
 		}
 		due := !now.Before(p.Sync.ReconcileDeadline(now))
-		plan.queueGaps = p.Sync.QueueGaps
+		plan.queueGaps = p.Sync.QueueGaps + p.Sync.IngressGaps
 		plan.revision = p.Sync.Revision
 		plan.epoch = p.ScannerEpoch()
 		plan.writing, err = writingTargets(tx, p)
@@ -589,7 +593,7 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 				s.beginGapScan(now)
 				// A gap reported after this first page was dispatched may
 				// affect an earlier key. Keep it for the next complete pass.
-				if plan.queueGaps == s.QueueGaps {
+				if plan.queueGaps == s.QueueGaps+s.IngressGaps {
 					s.GapPendingAt = time.Time{}
 				}
 			}

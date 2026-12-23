@@ -2,11 +2,13 @@ package master
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"sync"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/eventoutbox"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 	"github.com/MoonWX/oss-transfer/internal/queuebridge"
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
@@ -26,6 +28,7 @@ type queueRuntime struct {
 	routes     map[int64]*queueWorker
 }
 type queueWorker struct {
+	outbox *eventoutbox.Pump
 	route  q.Route
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -78,6 +81,13 @@ func (rt *queueRuntime) run(ctx context.Context) {
 				}
 				child, cancel := context.WithCancel(ctx)
 				w := &queueWorker{route: route, ctx: child, cancel: cancel, ready: make(chan struct{}), status: "starting"}
+				if route.Binding.Mode == q.Callback {
+					j := rt.server.tasks.repo.Publications(id, route.ID)
+					w.outbox = eventoutbox.New(j, 1, w.sendPublication)
+					workers.Go(func() { w.outbox.Run(child) })
+				} else if route.Binding.Mode == q.Receiver {
+					workers.Go(func() { w.watchReceivers(rt) })
+				}
 				rt.routes[id] = w
 				workers.Go(func() { w.run(rt) })
 			}
@@ -105,6 +115,11 @@ func (w *queueWorker) snapshot() (*queuebridge.Client, string) {
 }
 
 func (w *queueWorker) run(rt *queueRuntime) {
+	if w.route.Binding.Mode == q.Callback {
+		if err := w.session(rt, true); err == nil {
+			defer w.session(rt, false)
+		}
+	}
 	delay := time.Second
 	initial := true
 	for w.ctx.Err() == nil {
@@ -129,6 +144,22 @@ func (w *queueWorker) run(rt *queueRuntime) {
 				msg, err := client.Next()
 				if err != nil {
 					break
+				}
+				if msg.Broker != nil {
+					if msg.Sequence != 0 || msg.Problem != "" || msg.Gap != nil || len(msg.Body) != 0 || msg.CallbackID != "" ||
+						w.observe(rt, task.BrokerIngress, msg.Broker.Online) != nil {
+						break
+					}
+					if !msg.Broker.Online {
+						w.problem("retrying")
+					} else {
+						w.mu.Lock()
+						if w.status == "retrying" {
+							w.status = "waiting"
+						}
+						w.mu.Unlock()
+					}
+					continue
 				}
 				if msg.Problem != "" && msg.Sequence == 0 {
 					w.problem("retrying")
@@ -188,6 +219,28 @@ func (rt *queueRuntime) receive(r q.Route, m q.Message) error {
 	return err
 }
 
+func (w *queueWorker) sendPublication(ctx context.Context, batch [][]byte) error {
+	var event q.Envelope
+	if len(batch) != 1 || json.Unmarshal(batch[0], &event) != nil || event.RouteID != w.route.ID || event.Bucket != w.route.Bucket {
+		w.problem("blocked")
+		return task.ErrInvalidEvent
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-w.ready:
+	}
+	client, _ := w.snapshot()
+	if client == nil {
+		return q.ErrUnavailable
+	}
+	err := client.Publish(ctx, event)
+	if err != nil {
+		w.problem("retrying")
+	}
+	return err
+}
+
 func (rt *queueRuntime) publish(p *task.Publication) error {
 	if len(p.Keys) == 0 {
 		return nil
@@ -213,22 +266,10 @@ func (rt *queueRuntime) publish(p *task.Publication) error {
 	if w.route.ID != p.RouteID || w.route.Bucket != p.Bucket || w.route.Binding.Mode != q.Callback {
 		return task.ErrCallback
 	}
-	select {
-	case <-ctx.Done():
-		return q.ErrUnavailable
-	case <-w.ctx.Done():
-		return q.ErrUnavailable
-	case <-w.ready:
-	}
-	client, _ := w.snapshot()
-	if client == nil {
+	if w.outbox == nil || w.outbox.Wait(ctx, p.Ticket) != nil {
 		return q.ErrUnavailable
 	}
-	err := client.Publish(ctx, q.Envelope{RouteID: p.RouteID, CallbackID: p.CallbackID, Bucket: p.Bucket, Keys: p.Keys})
-	if err != nil {
-		w.problem("retrying")
-	}
-	return err
+	return nil
 }
 
 func (s *Server) acceptCallback(target task.CallbackTarget, events []task.Notification) error {

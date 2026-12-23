@@ -19,16 +19,18 @@ import (
 // One process per subscription keeps cloud SDK state, credentials and broker
 // discovery isolated. Only its parent can access the anonymous pipes.
 type managedQueue struct {
-	ctx       context.Context
-	opened    atomic.Bool
-	service   *service
-	route     q.Route
-	messages  chan q.Message
-	problems  chan string
-	mu        sync.Mutex
-	sequence  uint64
-	waiting   chan bool
-	kafkaDone chan struct{}
+	check        chan struct{}
+	availability chan q.Availability
+	ctx          context.Context
+	opened       atomic.Bool
+	service      *service
+	route        q.Route
+	messages     chan q.Message
+	problems     chan string
+	mu           sync.Mutex
+	sequence     uint64
+	waiting      chan bool
+	kafkaDone    chan struct{}
 }
 
 type controlPipe struct {
@@ -144,6 +146,11 @@ func (m *managedQueue) Open(in q.Launch, res *q.Result) error {
 	}
 	m.service = s
 	m.route = r
+	if probe := brokerCheck(d); in.ReportAvailability && probe != nil {
+		m.check = make(chan struct{}, 1)
+		m.availability = make(chan q.Availability)
+		go m.watchBroker(probe)
+	}
 	if c.Type == "kafka" {
 		m.kafkaDone = make(chan struct{})
 	}
@@ -183,12 +190,20 @@ func (m *managedQueue) Publish(input q.Envelope, ok *bool) error {
 		return errMalformed
 	}
 	*ok = s.enqueue(m.ctx, payload) == nil
+	if !*ok {
+		m.checkSoon()
+	}
 	return nil
 }
 
 func (m *managedQueue) Next(_ struct{}, out *q.Message) error {
+	m.mu.Lock()
+	availability := m.availability
+	m.mu.Unlock()
 	select {
 	case *out = <-m.messages:
+	case status := <-availability:
+		out.Broker = &status
 	case out.Problem = <-m.problems:
 	case <-m.ctx.Done():
 		return m.ctx.Err()
@@ -196,6 +211,7 @@ func (m *managedQueue) Next(_ struct{}, out *q.Message) error {
 	return nil
 }
 func (m *managedQueue) problem(what string) {
+	m.checkSoon()
 	select {
 	case m.problems <- what:
 	default:

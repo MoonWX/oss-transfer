@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ type config struct {
 	Quarantine json.RawMessage `json:"quarantine,omitempty"`
 }
 type ingressConfig struct {
+	OutboxFile         string `json:"outboxFile,omitempty"`
 	Listen             string `json:"listen"`
 	Provider           string `json:"provider"`
 	Prefix             string `json:"prefix,omitempty"`
@@ -148,6 +150,9 @@ func validateFormat(provider, rule string) bool {
 }
 
 func (i *ingressConfig) validate() error {
+	if p := i.OutboxFile; p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p || strings.ContainsRune(p, 0)) {
+		return errors.New("ingress.outboxFile must be an absolute, clean file path")
+	}
 	host, port, e := net.SplitHostPort(i.Listen)
 	if e != nil || !validPort(port) || (i.KeyFile == "") != (i.CertFile == "") || i.KeyFile == "" && !loopback(host) {
 		return errors.New("ingress requires a loopback address or a TLS certificate and key")

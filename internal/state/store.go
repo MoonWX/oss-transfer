@@ -82,7 +82,11 @@ const SchemaExternalQueue = 14
 // A receiver credential must never be reinterpreted as a local callback.
 const SchemaReceiver = 15
 
-const latestSchema = SchemaReceiver
+// Older Masters would silently skip durable callbacks and could purge their
+// original route without retiring its journal.
+const SchemaEventJournal = 16
+
+const latestSchema = SchemaEventJournal
 
 type databaseFormat struct {
 	Role          string `json:"role"`

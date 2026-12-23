@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/eventoutbox"
 	"github.com/MoonWX/oss-transfer/internal/jdnotify"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
@@ -257,30 +258,25 @@ func (s *service) receive(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// A proxy may still be routing to this replica before its next check.
-	// Leave the probe generation alone so new requests cannot prevent recovery.
-	if s.kafkaReceiver() && !s.receiver.ready() {
-		s.stats.failed.Add(1)
-		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
 	ctx := r.Context()
 	if s.receiver != nil {
 		// Once the entire authenticated notification has arrived, finish
 		// the bounded publish even if the proxy loses its client connection.
 		ctx = context.WithoutCancel(ctx)
 	}
-	if s.enqueue(ctx, body) != nil {
-		if s.receiver != nil {
-			s.receiver.publishFailure()
-		}
+	if err := s.publishNotice(ctx, body); err != nil {
 		s.stats.failed.Add(1)
 		w.Header().Set("Retry-After", "5")
-		w.WriteHeader(http.StatusServiceUnavailable)
+		if s.kafkaReceiver() && !s.receiver.ready() {
+			w.Header().Set("Retry-After", "1")
+		}
+		if errors.Is(err, eventoutbox.ErrFull) {
+			w.WriteHeader(http.StatusTooManyRequests)
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		return
 	}
-	s.stats.published.Add(1)
 	if grant != nil {
 		s.console.confirm(grant.ID)
 	}

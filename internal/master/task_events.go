@@ -152,6 +152,11 @@ func syncView(p task.Parent) map[string]any {
 	}
 	if s.QueueGaps != 0 {
 		view["queueGaps"] = s.QueueGaps
+	}
+	if s.IngressGaps != 0 {
+		view["ingressGaps"] = s.IngressGaps
+	}
+	if s.QueueGaps != 0 || s.IngressGaps != 0 {
 		view["gapRepairPending"] = !s.GapPendingAt.IsZero()
 	}
 	next := s.ReconcileDeadline(time.Now())

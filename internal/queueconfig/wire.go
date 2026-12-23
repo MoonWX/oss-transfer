@@ -7,11 +7,12 @@ const Protocol = 1
 type Launch struct {
 	// Opt in so a newer companion never sends control messages to an
 	// older Master which only understands object notifications.
-	ReportGaps bool
-	Version    int
-	Connection Connection
-	Route      Route
-	Probe      bool
+	ReportGaps         bool
+	ReportAvailability bool
+	Version            int
+	Connection         Connection
+	Route              Route
+	Probe              bool
 }
 type Result struct {
 	Version       int
@@ -29,7 +30,11 @@ type QueueGap struct {
 	Sequence  uint64
 }
 
+// Availability is a private driver observation, never decoded from user data.
+type Availability struct{ Online bool }
+
 type Message struct {
+	Broker     *Availability
 	Gap        *QueueGap
 	Sequence   uint64
 	CallbackID string

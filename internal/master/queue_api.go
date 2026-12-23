@@ -121,6 +121,12 @@ func (s *Server) queueConnectionsHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) queueSummary(p task.Parent) map[string]any {
 	b := p.Spec.Sync.Queue
 	out := map[string]any{"mode": b.Mode, "channel": b.Channel, "format": b.Format, "state": "starting"}
+	if b.Mode == q.Callback {
+		if st, err := s.tasks.repo.Publications(p.ID, p.Sync.QueueID).Stats(); err == nil {
+			out["outboxPending"] = st.Pending
+			out["outboxBytes"] = st.Bytes
+		}
+	}
 	if b.Mode == q.Receiver {
 		out["receiverId"] = b.ReceiverID
 		out["quarantine"] = b.Quarantine

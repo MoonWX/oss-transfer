@@ -135,6 +135,28 @@ func TestReceiverAdminAndReplicaSeparation(t *testing.T) {
 	check("DELETE", root+"/"+id, f.admin, nil, 409)
 }
 
+func TestReceiverRecoveryRequiresOneFreshReplicaWithThisGrant(t *testing.T) {
+	var registry receiverRegistry
+	now := time.Unix(1700000000, 0)
+	update := func(group, replica, grant string, ready bool, age time.Duration) {
+		registry.observe(group, replica, now.Add(-age), q.ReplicaReport{Ready: ready, Applied: []string{grant}})
+	}
+	update("elsewhere", "a", "current", true, 0)
+	update("group", "a", "current", true, q.ReceiverFresh)
+	update("group", "b", "old", true, 0)
+	update("group", "c", "current", false, 0)
+	if registry.anyReady("group", "current", now) {
+		t.Fatal("no replica can accept this callback")
+	}
+	update("group", "b", "current", true, 0)
+	if !registry.anyReady("group", "current", now) {
+		t.Fatal("one serving replica prevents a group outage")
+	}
+	if registry.anyReady("group", "current", now.Add(q.ReceiverFresh)) {
+		t.Fatal("stale heartbeats masked a group outage")
+	}
+}
+
 func TestReceiverHealthUsesFreshSingleObservations(t *testing.T) {
 	now := time.Unix(2000000, 0)
 	var registry receiverRegistry

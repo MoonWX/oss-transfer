@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/MoonWX/oss-transfer/internal/eventoutbox"
 )
 
 var (
@@ -28,6 +30,8 @@ type counters struct {
 	published, failed, delivered, retries, rejected, ignored atomic.Uint64
 }
 type service struct {
+	journal              *eventoutbox.Journal
+	outbox               *eventoutbox.Pump
 	console              *receiverConsole
 	managed              *managedQueue
 	receiver             *receiverHealth
@@ -42,6 +46,13 @@ type service struct {
 
 func (s *service) report() {
 	c := &s.stats
+	if s.journal != nil {
+		if st, err := s.journal.Stats(); err != nil {
+			slog.Error("cannot read notification backlog")
+		} else if st.Pending != 0 {
+			slog.Warn("pending broker confirmations", "pending", st.Pending, "bytes", st.Bytes)
+		}
+	}
 	slog.Info("event totals", "published", c.published.Load(), "publishFailures", c.failed.Load(),
 		"delivered", c.delivered.Load(), "retries", c.retries.Load(), "quarantined", c.rejected.Load(), "ignored", c.ignored.Load())
 }
@@ -68,7 +79,9 @@ func (s *service) run(parent context.Context) error {
 			return errors.New("cannot bind ingress listener")
 		}
 		defer listener.Close()
-		if s.driver.groupCommits {
+		if s.outbox != nil {
+			workers.Go(func() { s.outbox.Run(commitCtx) })
+		} else if s.driver.groupCommits {
 			s.commits = make(chan pendingWrite, cap(s.slots))
 			workers.Go(func() { s.commitLoop(commitCtx) })
 		}
@@ -162,7 +175,7 @@ func execute() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return svc.run(ctx)
+	return svc.runWithJournal(ctx, *path)
 }
 
 func main() {

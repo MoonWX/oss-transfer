@@ -1,16 +1,20 @@
 package task
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 
+	"github.com/MoonWX/oss-transfer/internal/eventoutbox"
 	"github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/MoonWX/oss-transfer/internal/state"
 )
 
-// Publication is returned by a verified live callback instead of saving it
-// locally. The HTTP handler waits for broker confirmation outside the write
-// transaction. Drafts always use the pre-existing private staging area.
+// Publication is returned after a verified callback has been journaled. The
+// HTTP handler waits for broker confirmation outside the write transaction.
+// Drafts always use the pre-existing private staging area.
 type Publication struct {
+	Ticket     uint64
 	TaskID     int64
 	RouteID    string
 	CallbackID string
@@ -31,6 +35,60 @@ func (p Parent) publication() (*Publication, error) {
 		return nil, ErrCallback
 	}
 	return &Publication{TaskID: p.ID, RouteID: p.Sync.QueueID, CallbackID: p.Sync.Callback.ID, Bucket: p.Spec.Source.Bucket}, nil
+}
+
+// Publications rechecks the immutable route before reading or settling a
+// batch. Recycled tasks retain their journal but cannot be dispatched.
+func (r *Repository) Publications(id int64, route string) eventoutbox.Journal {
+	return eventoutbox.Journal{DB: r.store, Prefix: key(id) + "/", Owner: route, Fence: func(tx *state.Tx) error {
+		p, err := get(tx, id)
+		if err != nil {
+			return err
+		}
+		if !callbackAllowed(p) || !p.external() || p.Sync.QueueID != route || p.Spec.Sync.Queue.Mode != queueconfig.Callback {
+			return ErrState
+		}
+		return nil
+	}}
+}
+
+func (r *Repository) stagePublication(tx *state.Tx, p *Publication) error {
+	if err := state.RequireSchema(tx, "master", state.SchemaEventJournal); err != nil {
+		return err
+	}
+	j := r.Publications(p.TaskID, p.RouteID)
+	// The credential and scope have just been checked in this same transaction.
+	j.Fence = nil
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	envelope := queueconfig.Envelope{RouteID: p.RouteID, CallbackID: p.CallbackID, Bucket: p.Bucket}
+	for keys := p.Keys; len(keys) > 0; {
+		// Even a worst-case escaped 1 KiB key must fit in a small broker
+		// message. A multi-message callback commits and confirms as one unit.
+		end := 0
+		for remaining := 60 << 10; end < len(keys) && remaining >= 6*len(keys[end])+3; end++ {
+			remaining -= 6*len(keys[end]) + 3
+		}
+		if end == 0 {
+			return ErrInvalidEvent
+		}
+		envelope.Keys = keys[:end]
+		buf.Reset()
+		if err := enc.Encode(envelope); err != nil {
+			return err
+		}
+		ticket, err := j.Append(tx, bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
+		if errors.Is(err, eventoutbox.ErrFull) {
+			return ErrEventCapacity
+		}
+		if err != nil {
+			return err
+		}
+		p.Ticket = ticket
+		keys = keys[end:]
+	}
+	return nil
 }
 
 func (r *Repository) CheckQueue(spec Spec, draft string) error {

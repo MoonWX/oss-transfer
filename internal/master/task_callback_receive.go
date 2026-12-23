@@ -178,6 +178,7 @@ func callbackFailure(w http.ResponseWriter, err error) {
 		w.WriteHeader(http.StatusTooManyRequests)
 
 	default:
+		w.Header().Set("Retry-After", "5")
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 }

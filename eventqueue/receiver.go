@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MoonWX/oss-transfer/internal/eventoutbox"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
 )
 
@@ -60,7 +61,7 @@ func (i *ingressConfig) validAt(now time.Time) bool {
 }
 
 // A receiver never receives the task's credentials or starts a consumer.
-// Event bodies stay in the queue. Managed receivers cache scoped verifiers.
+// Only validated key hints and scoped verifiers are stored locally.
 func configureReceiver(raw []byte) (*service, error) {
 	s, err := configureMode(raw, true)
 	if err != nil {
@@ -164,20 +165,22 @@ func runReceiver(args []string) error {
 		return nil
 	}
 	slog.Info("independent event receiver", "provider", s.cfg.Ingress.Provider, "queueFormat", format)
-	return s.run(ctx)
+	return s.runWithJournal(ctx, *configFile)
 }
 
 // Probe on one background worker. Health requests must never create broker
 // traffic, leak a bucket name, join a consumer group or publish a canary.
 type receiverHealth struct {
+	journal *eventoutbox.Journal
 	console *receiverConsole
 	ingress *ingressConfig
 	probe   func(context.Context) error
 
-	mu       sync.Mutex
-	until    time.Time
-	failures uint64
-	draining bool
+	mu          sync.Mutex
+	until       time.Time
+	failures    uint64
+	draining    bool
+	writeFailed bool
 }
 
 const (
@@ -188,8 +191,15 @@ const (
 
 func (h *receiverHealth) refresh(parent context.Context) bool {
 	h.mu.Lock()
-	generation := h.failures
+	generation, retryDisk := h.failures, h.writeFailed
 	h.mu.Unlock()
+	if retryDisk && h.journal != nil && h.journal.ProbeWrite() == nil {
+		h.mu.Lock()
+		if generation == h.failures {
+			h.writeFailed = false
+		}
+		h.mu.Unlock()
+	}
 	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
 	err := h.probe(ctx)
@@ -203,6 +213,13 @@ func (h *receiverHealth) refresh(parent context.Context) bool {
 	}
 	h.until = now.Add(probeMaxAge)
 	return true
+}
+
+func (h *receiverHealth) journalFailure() {
+	h.mu.Lock()
+	h.failures++
+	h.writeFailed = true
+	h.mu.Unlock()
 }
 
 func (h *receiverHealth) publishFailure() {
@@ -241,10 +258,10 @@ func (h *receiverHealth) watch(ctx context.Context) {
 
 func (h *receiverHealth) brokerReady() bool {
 	h.mu.Lock()
-	draining, until := h.draining, h.until
+	draining, until := h.draining || h.writeFailed, h.until
 	h.mu.Unlock()
 	now := time.Now()
-	return !draining && now.Before(until) && h.ingress.validAt(now)
+	return !draining && now.Before(until) && h.ingress.validAt(now) && (h.journal == nil || h.journal.CanAccept())
 }
 
 func (h *receiverHealth) ready() bool {
@@ -256,6 +273,19 @@ func (h *receiverHealth) handle(w http.ResponseWriter, r *http.Request) bool {
 		switch r.URL.EscapedPath() {
 		case "/healthz":
 			w.WriteHeader(http.StatusOK)
+			return true
+		case "/acceptz":
+			// Used only by a backup pool when no broker-ready replica
+			// remains. The normal readiness contract stays unchanged.
+			now := time.Now()
+			h.mu.Lock()
+			draining := h.draining || h.writeFailed
+			h.mu.Unlock()
+			if !draining && h.journal != nil && h.ingress.validAt(now) && (h.console == nil || h.console.valid(now)) && h.journal.CanAccept() {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
 			return true
 		case "/readyz":
 			if h.ready() {

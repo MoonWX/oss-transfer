@@ -167,7 +167,7 @@ func Probe(ctx context.Context, program string, c q.Connection) (bool, error) {
 	return reply.TransportOnly, nil
 }
 func Open(ctx context.Context, program string, c q.Connection, route q.Route) (*Client, error) {
-	client, _, err := launch(ctx, program, q.Launch{Connection: c, Route: route, ReportGaps: true})
+	client, _, err := launch(ctx, program, q.Launch{Connection: c, Route: route, ReportGaps: true, ReportAvailability: true})
 	return client, err
 }
 func (c *Client) Publish(ctx context.Context, event q.Envelope) error {
@@ -185,7 +185,7 @@ func (c *Client) Publish(ctx context.Context, event q.Envelope) error {
 func (c *Client) Next() (q.Message, error) {
 	var v q.Message
 	err := c.rpc.Call("Queue.Next", struct{}{}, &v)
-	if err != nil || v.Sequence == 0 && v.Problem == "" {
+	if err != nil || v.Sequence == 0 && v.Problem == "" && v.Broker == nil {
 		return q.Message{}, q.ErrUnavailable
 	}
 	return v, nil

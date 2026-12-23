@@ -213,3 +213,66 @@ func TestSyncCopyIndexUpgradePageRestart(t *testing.T) {
 		t.Fatal("missing prior write", err)
 	}
 }
+
+func TestSyncCopyReceiptPageChecksEachKeyAndReloadsEachPage(t *testing.T) {
+	db, _ := openTest(t, filepath.Join(t.TempDir(), "master.db"))
+	defer db.Close()
+	// Repeat one child, collide in its cache slot, then return to it.
+	const last = len(receiptChildren{}) + 1
+	p := Parent{ID: 1, ChildCount: last, Sync: &SyncState{}, Spec: Spec{ConflictPolicy: execution.ConflictOverwriteChanged}}
+	var checks []changes.CopyCheck
+	if err := db.Update(func(tx *state.Tx) error {
+		children := map[int]*Child{}
+		for i, number := range []int{1, 1, last, 1} {
+			c := children[number]
+			if c == nil {
+				c = &Child{Job: execution.Job{ParentID: p.ID, Number: number}, Record: &execution.Record{Status: execution.Completed}}
+				children[number] = c
+			}
+			id := fmt.Sprint(i)
+			src := transferstore.Object{Key: "media/" + id, Size: 4, ETag: fmt.Sprintf("%032x", i+1)}
+			dst := src
+			dst.Key = "out/" + id
+			c.Job.Items = append(c.Job.Items, execution.Item{ID: id, Source: src, DestinationKey: dst.Key})
+			c.Record.Results = append(c.Record.Results, execution.ItemResult{ID: id, Status: execution.ItemSucceeded, TargetCommitted: true, Target: dst})
+			src.ETag += "-2"
+			pair, _ := execution.CopyTags(src, dst)
+			checks = append(checks, changes.CopyCheck{Source: src, Target: pair.Target})
+		}
+		for n, c := range children {
+			if err := tx.Put("master-task-children", childKey(p.ID, n), *c); err != nil {
+				return err
+			}
+			if err := rememberSyncCopies(tx, &p, *c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plan := ChangePlan{Request: changes.Request{CheckCopies: true, Limit: len(checks)}}
+	resolve := func() error {
+		result := changes.Result{CopyChecks: checks}
+		return db.View(func(tx *state.Tx) error { return plan.resolveCopyChecks(tx, p, &result) })
+	}
+	if err := resolve(); err != nil || len(plan.copies) != len(checks) {
+		t.Fatal(plan.copies, err)
+	}
+	// Corrupt only the second item's proof. A new page must reload the
+	// child and must still validate that item after a hit on the first one.
+	if err := db.Update(func(tx *state.Tx) error {
+		var c Child
+		k := childKey(p.ID, 1)
+		if _, err := tx.Get("master-task-children", k, &c); err != nil {
+			return err
+		}
+		c.Record.Results[1].TargetCommitted = false
+		return tx.Put("master-task-children", k, c)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolve(); !errors.Is(err, ErrConflict) {
+		t.Fatal("uncommitted object inherited another item's receipt", err)
+	}
+}

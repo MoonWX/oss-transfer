@@ -23,6 +23,11 @@ type copyReceipt struct {
 	Writer string `json:"writer,omitempty"`
 }
 
+// A probe page can reference the same compressed child many times. Keep
+// only a few decoded records for this page in this transaction. Colliding
+// child numbers replace one another and never bypass identity checks.
+type receiptChildren [8]*Child
+
 func needsSyncReview(c Child) bool {
 	for _, r := range c.Record.Results {
 		if r.Status == execution.ItemSkipped && (r.Reconciliation == execution.ReasonSourceDeleted || c.Job.ConflictPolicy == execution.ConflictOverwriteChanged) {
@@ -98,20 +103,25 @@ func rememberSyncCopies(tx *state.Tx, p *Parent, child Child) error {
 
 // Recover a compact receipt only when an equal-size source's ETag has
 // become opaque. Revalidate the reference before permitting any write.
-func (receipt copyReceipt) proof(tx *state.Tx, p Parent, key string) (execution.SyncCopy, error) {
+func (receipt copyReceipt) proof(tx *state.Tx, p Parent, key string, children *receiptChildren) (execution.SyncCopy, error) {
 	if receipt.Child == 0 && receipt.SyncCopy != nil && execution.ValidCopyTag(receipt.Source) && execution.ValidCopyTag(receipt.Target) {
 		return *receipt.SyncCopy, nil
 	}
 	if receipt.Child < 1 || receipt.Child > p.ChildCount || receipt.SyncCopy != nil {
 		return execution.SyncCopy{}, ErrConflict
 	}
-	var c Child
-	ok, err := tx.Get("master-task-children", childKey(p.ID, receipt.Child), &c)
-	if err != nil {
-		return execution.SyncCopy{}, err
-	}
-	if !ok || c.Job.ParentID != p.ID || c.Job.Number != receipt.Child || c.Record == nil || !childEnded(c.Record.Status) {
-		return execution.SyncCopy{}, ErrConflict
+	slot := receipt.Child % len(children)
+	c := children[slot]
+	if c == nil || c.Job.Number != receipt.Child || c.Job.ParentID != p.ID {
+		c = new(Child)
+		ok, err := tx.Get("master-task-children", childKey(p.ID, receipt.Child), c)
+		if err != nil {
+			return execution.SyncCopy{}, err
+		}
+		if !ok || c.Job.ParentID != p.ID || c.Job.Number != receipt.Child || c.Record == nil || !childEnded(c.Record.Status) {
+			return execution.SyncCopy{}, ErrConflict
+		}
+		children[slot] = c
 	}
 	for _, item := range c.Job.Items {
 		if item.Source.Key != key {
@@ -148,6 +158,7 @@ func (plan *ChangePlan) resolveCopyChecks(tx *state.Tx, p Parent, result *change
 	}
 	result.Objects = slices.Clone(result.Objects)
 	result.Unchanged = slices.Clone(result.Unchanged)
+	var children receiptChildren
 	for _, check := range result.CopyChecks {
 		obj := check.Source
 		if !changes.ValidKey(obj.Key) || obj.Size < 0 || obj.ETag == "" || obj.PendingURL != nil || !execution.ValidCopyTag(check.Target) || !plan.Request.Scope.InTime(obj) {
@@ -160,7 +171,7 @@ func (plan *ChangePlan) resolveCopyChecks(tx *state.Tx, p Parent, result *change
 		}
 		var previous execution.SyncCopy
 		if found {
-			previous, err = receipt.proof(tx, p, obj.Key)
+			previous, err = receipt.proof(tx, p, obj.Key, &children)
 			if err != nil {
 				return err
 			}

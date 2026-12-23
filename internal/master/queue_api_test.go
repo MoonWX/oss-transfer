@@ -99,6 +99,27 @@ func TestQueueDirectTaskMetadataAndAcknowledgement(t *testing.T) {
 	if err := f.master.queues.receive(route, q.Message{Body: []byte(`{"malformed":true}`)}); err == nil {
 		t.Fatal("malformed handoff acknowledged")
 	}
+	gap := q.Message{Sequence: 8, Gap: &q.QueueGap{Partition: -1, Offset: 10}}
+	for _, invalid := range []q.Message{{Gap: gap.Gap}, {Sequence: 1, Gap: gap.Gap, Body: msg.Body}, {Sequence: 2, Gap: gap.Gap, CallbackID: "bad"}, {Sequence: 3, Gap: gap.Gap, Problem: "bad"}} {
+		if err := f.master.queues.receive(route, invalid); !errors.Is(err, task.ErrInvalidEvent) {
+			t.Fatal("invalid control message accepted", err)
+		}
+	}
+	if err := f.master.queues.receive(wrong, gap); !errors.Is(err, task.ErrState) {
+		t.Fatal("foreign gap acknowledged", err)
+	}
+	for range 2 {
+		if err := f.master.queues.receive(route, gap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked, err := f.master.tasks.repo.Get(p.ID)
+	if err != nil || marked.Sync.Received != 0 || marked.Sync.Pending != 0 || marked.Sync.QueueGaps != 1 || marked.Sync.GapPendingAt.IsZero() {
+		t.Fatal("loss report counted as delivery", marked.Sync, err)
+	}
+	if view := syncView(marked); view["queueGaps"] != uint64(1) || view["gapRepairPending"] != true {
+		t.Fatal(view)
+	}
 	if err := f.master.queues.receive(route, msg); err != nil {
 		t.Fatal(err)
 	}

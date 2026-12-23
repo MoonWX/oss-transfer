@@ -57,6 +57,7 @@ func (r *Repository) DeferChanges(plan ChangePlan, problem string) error {
 		s.LastProblem = shortProblem(problem)
 		now := r.now().UTC()
 		if req.Reconcile {
+			s.beginGapScan(now)
 			s.Bursts = 0
 			s.RepairFailures = min(8, s.RepairFailures+1)
 			s.NextReconcile = now.Add(time.Second << s.RepairFailures)

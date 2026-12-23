@@ -20,6 +20,7 @@ const (
 	syncQueue               = "master-task-sync-queue"
 	MaxPendingChanges       = 100_000
 	DefaultReconcileMinutes = 24 * 60
+	minReconcileMinutes     = 15
 )
 
 var ErrEventCapacity = errors.New("change queue is full")
@@ -53,9 +54,11 @@ type SyncState struct {
 	LastProblem     string        `json:"lastProblem,omitempty"`
 	Retrying        int           `json:"retrying,omitempty"`
 	// These fields belong to the durable coordinator, not the external API.
-	// When a manual pass advances NextReconcile, keep the configured
+	// When a manual or gap repair advances NextReconcile, keep the configured
 	// deadline across pagination, retry backoff and Master restarts.
 	ScheduledReconcile time.Time `json:"scheduledReconcile,omitzero"`
+	QueueGaps          uint64    `json:"queueGaps,omitempty"`
+	GapPendingAt       time.Time `json:"gapPendingAt,omitzero"`
 	CopyIndexReady     bool      `json:"copyIndexReady,omitempty"`
 	CopyThrough        int       `json:"copyThrough,omitempty"`
 	HasCopyTags        bool      `json:"hasCopyTags,omitempty"`
@@ -85,7 +88,7 @@ func validateSync(spec Spec) error {
 	if spec.ConflictPolicy != execution.ConflictOverwriteChanged && spec.ConflictPolicy != execution.ConflictOverwriteSize {
 		return errors.New("continuous sync requires OVERWRITE_CHANGED or OVERWRITE_SIZE")
 	}
-	if spec.Sync.ReconcileMinutes < 15 || spec.Sync.ReconcileMinutes > 30*24*60 {
+	if spec.Sync.ReconcileMinutes < minReconcileMinutes || spec.Sync.ReconcileMinutes > 30*24*60 {
 		return errors.New("reconciliation interval must be between 15 and 43200 minutes")
 	}
 	return nil
@@ -290,7 +293,7 @@ func (p Parent) Listening() bool { return p.Sync != nil && p.Sync.Ready }
 // commits or source listing until an event arrives or reconciliation is due.
 func (p Parent) SyncDue(now time.Time) bool {
 	s := p.Sync
-	return s != nil && s.Ready && (s.eventsDue(now) || !now.Before(s.NextReconcile))
+	return s != nil && s.Ready && (s.eventsDue(now) || !now.Before(s.ReconcileDeadline(now)))
 }
 func (p Parent) canProbe() bool {
 	return p.Sync != nil && p.Spec.Sync != nil && p.Sync.Ready && !p.Deleted && !p.Purged && p.Status == "RUNNING" && !p.FailoverPending() && p.ChildCount-p.FinishedChildren < maxSyncChildren
@@ -299,6 +302,7 @@ func (p Parent) canProbe() bool {
 type ChangePlan struct {
 	Request   changes.Request
 	revision  uint64
+	queueGaps uint64
 	epoch     uint64
 	events    []queuedChange
 	writing   map[string]bool
@@ -323,7 +327,8 @@ func (r *Repository) PlanChanges(id int64, generation uint64, limit int) (plan C
 		if !p.canProbe() || p.NeedsSyncCopyIndex() || !p.SyncDue(now) {
 			return nil
 		}
-		due := !now.Before(p.Sync.NextReconcile)
+		due := !now.Before(p.Sync.ReconcileDeadline(now))
+		plan.queueGaps = p.Sync.QueueGaps
 		plan.revision = p.Sync.Revision
 		plan.epoch = p.ScannerEpoch()
 		plan.writing, err = writingTargets(tx, p)
@@ -580,6 +585,14 @@ func (r *Repository) CommitChanges(plan ChangePlan, result changes.Result, avail
 			s.LastProblem = shortProblem(result.Problem)
 		}
 		if req.Reconcile {
+			if req.Cursor == "" {
+				s.beginGapScan(now)
+				// A gap reported after this first page was dispatched may
+				// affect an earlier key. Keep it for the next complete pass.
+				if plan.queueGaps == s.QueueGaps {
+					s.GapPendingAt = time.Time{}
+				}
+			}
 			s.RepairFailures = 0
 			s.Cursor = result.NextCursor
 			s.Bursts = 0

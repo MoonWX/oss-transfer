@@ -137,6 +137,11 @@ func (m *managedQueue) Open(in q.Launch, res *q.Result) error {
 		m.mu.Unlock()
 		return m.ctx.Err()
 	}
+	if in.ReportGaps && d.watchGaps != nil {
+		d.watchGaps(func(ctx context.Context, gap q.QueueGap) error {
+			return m.transfer(ctx, q.Message{Gap: &gap})
+		})
+	}
 	m.service = s
 	m.route = r
 	if c.Type == "kafka" {
@@ -210,10 +215,20 @@ func (m *managedQueue) Settle(in q.Receipt, ok *bool) error {
 // A lost lease invalidates this sequence. A late reply cannot settle the next
 // delivery, even when a broker redelivers the same key after a restart.
 func (m *managedQueue) deliver(ctx context.Context, callback string, body []byte) error {
+	return m.transfer(ctx, q.Message{CallbackID: callback, Body: body})
+}
+
+// Loss reports must be as durable as regular deliveries. In particular, a
+// message sent on the lossy health channel cannot request a repair.
+func (m *managedQueue) transfer(ctx context.Context, msg q.Message) error {
 	ch := make(chan bool, 1)
 	m.mu.Lock()
+	if m.waiting != nil {
+		m.mu.Unlock()
+		return errDelivery
+	}
 	m.sequence++
-	n := m.sequence
+	msg.Sequence = m.sequence
 	m.waiting = ch
 	m.mu.Unlock()
 	defer func() {
@@ -224,7 +239,7 @@ func (m *managedQueue) deliver(ctx context.Context, callback string, body []byte
 		m.mu.Unlock()
 	}()
 	select {
-	case m.messages <- q.Message{Sequence: n, CallbackID: callback, Body: body}:
+	case m.messages <- msg:
 	case <-ctx.Done():
 		return ctx.Err()
 	}

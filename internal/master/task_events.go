@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/jdnotify"
 	"github.com/MoonWX/oss-transfer/internal/objectevent"
@@ -149,7 +150,11 @@ func syncView(p task.Parent) map[string]any {
 	if s.Reconciling() {
 		view["reconciling"] = true
 	}
-	next := s.NextReconcile
+	if s.QueueGaps != 0 {
+		view["queueGaps"] = s.QueueGaps
+		view["gapRepairPending"] = !s.GapPendingAt.IsZero()
+	}
+	next := s.ReconcileDeadline(time.Now())
 	if !s.ScheduledReconcile.IsZero() {
 		next = s.ScheduledReconcile
 	}

@@ -175,6 +175,35 @@ func TestManagedDeliveryNeedsMatchingReceipt(t *testing.T) {
 		}
 	}
 }
+func TestManagedGapSharesReceiptFence(t *testing.T) {
+	m := &managedQueue{ctx: t.Context(), messages: make(chan q.Message)}
+	result := make(chan error, 1)
+	late, cancel := context.WithCancel(t.Context())
+	cancel()
+	loss := q.QueueGap{Partition: 2, Offset: 12}
+	for i := 0; i < 2; i++ {
+		go func() { result <- m.transfer(t.Context(), q.Message{Gap: &loss}) }()
+		next := <-m.messages
+		if next.Sequence != uint64(i+1) || next.Gap == nil || *next.Gap != loss || len(next.Body) != 0 {
+			t.Fatal(next)
+		}
+		// A concurrent handoff must not displace this gap or claim its reply.
+		if err := m.deliver(late, "", []byte("later")); !errors.Is(err, errDelivery) {
+			t.Fatal(err)
+		}
+		var ok bool
+		if err := m.Settle(q.Receipt{Sequence: next.Sequence - 1, Success: true}, &ok); err != nil || ok {
+			t.Fatal("stale reply", err)
+		}
+		if err := m.Settle(q.Receipt{Sequence: next.Sequence, Success: i == 1}, &ok); err != nil || !ok {
+			t.Fatal(err)
+		}
+		if err := <-result; i == 0 && !errors.Is(err, errDelivery) || i == 1 && err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestManagedCallbackRouteCannotCrossSubscriptions(t *testing.T) {
 	id := strings.Repeat("a", 32)
 	m := &managedQueue{route: q.Route{ID: id, Bucket: "source", Binding: q.Binding{Mode: q.Callback}}}

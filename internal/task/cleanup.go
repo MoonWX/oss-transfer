@@ -18,7 +18,7 @@ var cleanupBuckets = []string{
 	"master-task-children", "master-task-outstanding", childOrderBucket, allChildOrderBucket,
 	"master-task-load", "master-task-exceptions", "master-task-exceptions-hidden",
 	"master-task-legacy-children", "master-task-legacy-history", "master-task-legacy-order",
-	"master-task-leases", nodeRequestBucket, syncIndex, syncQueue, syncFailures, callbackBucket, syncCopyTags,
+	"master-task-leases", nodeRequestBucket, syncIndex, syncQueue, syncFailures, callbackBucket, syncCopyTags, queueGapBucket,
 }
 
 type CleanupNodeProgress struct {

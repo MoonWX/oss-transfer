@@ -3,6 +3,7 @@ package master
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 	"time"
 
@@ -129,7 +130,7 @@ func (w *queueWorker) run(rt *queueRuntime) {
 				if err != nil {
 					break
 				}
-				if msg.Problem != "" {
+				if msg.Problem != "" && msg.Sequence == 0 {
 					w.problem("retrying")
 					continue
 				}
@@ -162,6 +163,20 @@ func (w *queueWorker) run(rt *queueRuntime) {
 }
 
 func (rt *queueRuntime) receive(r q.Route, m q.Message) error {
+	if m.Problem != "" {
+		return task.ErrInvalidEvent
+	}
+	if m.Gap != nil {
+		if len(m.Body) != 0 || m.CallbackID != "" || m.Sequence == 0 {
+			return task.ErrInvalidEvent
+		}
+		changed, err := rt.server.tasks.repo.RecordQueueGap(r.TaskID, r.ID, *m.Gap)
+		if err == nil && changed {
+			log.Printf("task %d: unread queue history expired, source reconciliation requested", r.TaskID)
+			rt.server.tasks.signalEvents(r.TaskID)
+		}
+		return err
+	}
 	events, err := objectevent.Decode(objectevent.Webhook, m.Body)
 	if err != nil {
 		return err

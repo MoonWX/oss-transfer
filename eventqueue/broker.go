@@ -7,11 +7,14 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"time"
+
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
 // A consumer may settle a message only after deliver returns nil. On
 // failure it must not advance past that delivery in an ordered partition.
 type deliver func(context.Context, []byte) error
+type gapReporter func(context.Context, q.QueueGap) error
 type sender struct {
 	send     deliver
 	sendMany func(context.Context, [][]byte) error
@@ -20,7 +23,9 @@ type sender struct {
 type driver struct {
 	name, identity string
 	groupCommits   bool
-	probe          func(context.Context) error
+	// Registered once during managed startup, before the consumer starts.
+	watchGaps func(gapReporter)
+	probe     func(context.Context) error
 	// A receiver can check its real destination. A connection-only test
 	// in the Master has no topic and must continue to use probe instead.
 	ready   func(context.Context) error

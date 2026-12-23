@@ -5,6 +5,9 @@ package queueconfig
 const Protocol = 1
 
 type Launch struct {
+	// Opt in so a newer companion never sends control messages to an
+	// older Master which only understands object notifications.
+	ReportGaps bool
 	Version    int
 	Connection Connection
 	Route      Route
@@ -15,7 +18,19 @@ type Result struct {
 	OK            bool
 	TransportOnly bool
 }
+
+// QueueGap is the broker's evidence that a previously unread position
+// is no longer available. Kafka reports the partition's low watermark.
+// Redis uses partition -1 and the two components of a deleted ID
+// or the last position below the retained head of a trimmed range.
+type QueueGap struct {
+	Partition int32
+	Offset    uint64
+	Sequence  uint64
+}
+
 type Message struct {
+	Gap        *QueueGap
 	Sequence   uint64
 	CallbackID string
 	Body       []byte

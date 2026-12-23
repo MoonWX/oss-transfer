@@ -845,6 +845,7 @@ func (e *Engine) copyItem(ctx context.Context, job Job, item Item, source, targe
 		}
 	}
 	destinationAbsent := false
+	var replaceOnly *transferstore.Object
 	overwrite := job.ConflictPolicy == ConflictOverwrite
 	if !overwrite {
 		existing, err := target.Stat(ctx, item.DestinationKey)
@@ -852,6 +853,11 @@ func (e *Engine) copyItem(ctx context.Context, job Job, item Item, source, targe
 			switch job.ConflictPolicy {
 			case ConflictOverwriteChanged:
 				overwrite = item.destinationOutdated(existing)
+				if overwrite && item.PreviousCopy != nil {
+					// A receipt authorizes replacement of this destination only.
+					// Carry the condition through source reads and finalization.
+					replaceOnly = &existing
+				}
 			case ConflictOverwriteSize:
 				overwrite = item.Source.Size != existing.Size
 			}
@@ -914,7 +920,7 @@ func (e *Engine) copyItem(ctx context.Context, job Job, item Item, source, targe
 		}
 		return fail(stage, err)
 	}
-	options := transferstore.WriteOptions{Size: item.Source.Size, Overwrite: overwrite, DestinationAbsent: destinationAbsent, ContentType: metadata.ContentType, ContentEncoding: metadata.ContentEncoding, ContentDisposition: metadata.ContentDisposition, CacheControl: metadata.CacheControl, Metadata: metadata.Metadata, Ranges: ranges, RangeBudget: budget}
+	options := transferstore.WriteOptions{Size: item.Source.Size, Overwrite: overwrite, DestinationAbsent: destinationAbsent, ReplaceOnly: replaceOnly, ContentType: metadata.ContentType, ContentEncoding: metadata.ContentEncoding, ContentDisposition: metadata.ContentDisposition, CacheControl: metadata.CacheControl, Metadata: metadata.Metadata, Ranges: ranges, RangeBudget: budget}
 	if object != nil && object.targetCounted {
 		options.Progress = object
 		if object.slot != nil {

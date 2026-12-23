@@ -89,3 +89,22 @@ func TestSyncCopyIsPartOfImmutableWork(t *testing.T) {
 		t.Fatal("invalid fingerprint accepted")
 	}
 }
+
+func TestSyncCopyBindsOverwriteToObservedDestination(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	src, dst := newMemoryStore(), newMemoryStore()
+	first := src.put("a", []byte("old"), "", now)
+	actual := dst.put("b", []byte("old"), "", now)
+	proof, ok := PublishedCopy(first, actual)
+	if !ok {
+		t.Fatal("missing copy proof")
+	}
+	current := src.put("a", []byte("new"), "changed-2", now)
+	item := Item{ID: "one", Source: current, DestinationKey: "b", PreviousCopy: &proof}
+	job := Job{ConflictPolicy: ConflictOverwriteChanged, Source: Endpoint{Kind: "S3"}, Destination: Endpoint{Kind: "S3"}}
+	result := (&Engine{}).copyItem(t.Context(), job, item, src, dst)
+	guard := dst.writes["b"].ReplaceOnly
+	if result.Status != ItemSucceeded || guard == nil || guard.Key != actual.Key || guard.ETag != actual.ETag {
+		t.Fatal("receipt lost at write", result, guard)
+	}
+}

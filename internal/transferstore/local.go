@@ -380,6 +380,25 @@ func (r *localRanges) OpenRange(ctx context.Context, offset, length int64) (io.R
 	return cancellable(ctx, section, func() error { return verifyPinned(ctx, r.key, r.file, r.info, r.object) }), nil
 }
 
+// Local filesystems have no portable compare-and-rename. Check again under
+// the pinned parent after syncing the staged file, right before publication.
+// External writers must still serialize changes to the same destination.
+func checkLocalReplacement(directory *os.Root, base string, prior *Object) error {
+	info, err := directory.Lstat(base)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ErrDestinationChanged
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return ErrDestinationChanged
+	}
+	current, err := storageObject(directory, base, info)
+	current.Key = prior.Key
+	return checkReplacement(current, err, prior)
+}
+
 func (s *Local) Write(ctx context.Context, key string, input io.Reader, options WriteOptions) (result WriteResult, err error) {
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -394,6 +413,9 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 	stop := interruptInput(ctx, input)
 	defer stop()
 	reader := contextReader{ctx, input}
+	if err := options.validateReplacement(key); err != nil {
+		return result, err
+	}
 	if strings.HasSuffix(key, "/") {
 		if options.Size != 0 {
 			return result, fmt.Errorf("%w: directory marker must be empty", ErrSizeMismatch)
@@ -408,7 +430,11 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 		result.Committed = err == nil
 		return result, err
 	}
-	if prior, statErr := s.Stat(ctx, key); statErr == nil {
+	if prior, statErr := s.Stat(ctx, key); options.ReplaceOnly != nil {
+		if err := checkReplacement(prior, statErr, options.ReplaceOnly); err != nil {
+			return result, err
+		}
+	} else if statErr == nil {
 		if !options.Overwrite {
 			return WriteResult{Object: prior, Skipped: true}, nil
 		}
@@ -569,6 +595,11 @@ func (s *Local) Write(ctx context.Context, key string, input io.Reader, options 
 	// or link.
 	if options.Overwrite {
 		err = fileCall(ctx, func() error {
+			if options.ReplaceOnly != nil {
+				if err := checkLocalReplacement(directory, base, options.ReplaceOnly); err != nil {
+					return err
+				}
+			}
 			return publishTempAcrossRoots(temporaryDirectory, directory, temporary, base, true, publicationIdentity)
 		})
 	} else {

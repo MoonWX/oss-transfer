@@ -15,12 +15,13 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("object not found")
-	ErrInvalidKey    = errors.New("invalid object key")
-	ErrInvalidCursor = errors.New("invalid listing cursor")
-	ErrSourceChanged = errors.New("source changed")
-	ErrSizeMismatch  = errors.New("object size mismatch")
-	ErrUnsupported   = errors.New("unsupported storage option")
+	ErrNotFound           = errors.New("object not found")
+	ErrInvalidKey         = errors.New("invalid object key")
+	ErrInvalidCursor      = errors.New("invalid listing cursor")
+	ErrSourceChanged      = errors.New("source changed")
+	ErrDestinationChanged = errors.New("destination changed before publication")
+	ErrSizeMismatch       = errors.New("object size mismatch")
+	ErrUnsupported        = errors.New("unsupported storage option")
 )
 
 // ETag is an opaque version fingerprint, not a content hash. For a local file it
@@ -100,7 +101,10 @@ type WriteOptions struct {
 	// DestinationAbsent avoids a redundant S3 HEAD after the caller checked the
 	// destination. It is only a hint: conditional publication still prevents
 	// replacing a concurrently created object when Overwrite is false.
-	DestinationAbsent  bool
+	DestinationAbsent bool
+	// ReplaceOnly binds an authorized overwrite to the object observed at
+	// the destination. Never retry a failed condition as an unconditional write.
+	ReplaceOnly        *Object
 	ContentType        string
 	ContentEncoding    string
 	ContentDisposition string
@@ -264,6 +268,28 @@ func unquoteETag(value string) string {
 		return value[1 : len(value)-1]
 	}
 	return value
+}
+
+func (options WriteOptions) validateReplacement(key string) error {
+	if prior := options.ReplaceOnly; prior != nil {
+		if !options.Overwrite || options.DestinationAbsent || prior.Key != key || prior.Size < 0 || unquoteETag(prior.ETag) == "" {
+			return fmt.Errorf("%w: invalid destination condition", ErrUnsupported)
+		}
+	}
+	return nil
+}
+
+func checkReplacement(actual Object, err error, prior *Object) error {
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrDestinationChanged
+		}
+		return err
+	}
+	if checkExpected(actual, prior) != nil || actual.VersionID != prior.VersionID {
+		return ErrDestinationChanged
+	}
+	return nil
 }
 
 func checkExpected(actual Object, expected *Object) error {

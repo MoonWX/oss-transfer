@@ -457,6 +457,28 @@ func (s *S3) concurrentTarget(ctx context.Context, key string) (WriteResult, err
 	return result, err
 }
 
+// Recheck the version after reading the source, then bind the actual
+// publication to the ETag. This extra HEAD only applies to receipt-based
+// updates. An endpoint rejecting the condition must not get a plain retry.
+func (s *S3) replacementMatch(ctx context.Context, key string, prior *Object) (*string, error) {
+	tag := unquoteETag(prior.ETag)
+	if strings.ContainsAny(tag, "\"\r\n") {
+		return nil, fmt.Errorf("%w: invalid destination ETag", ErrUnsupported)
+	}
+	current, err := s.Stat(ctx, key)
+	if err := checkReplacement(current, err, prior); err != nil {
+		return nil, err
+	}
+	return aws.String("\"" + tag + "\""), nil
+}
+
+func publicationError(err error, options WriteOptions) error {
+	if options.ReplaceOnly != nil && isPrecondition(err) {
+		return fmt.Errorf("%w: %w", ErrDestinationChanged, withS3ResponseDiagnostics(err))
+	}
+	return s3Error(err)
+}
+
 func (s *S3) Write(ctx context.Context, key string, input io.Reader, options WriteOptions) (WriteResult, error) {
 	if err := ctx.Err(); err != nil {
 		return WriteResult{}, err
@@ -466,6 +488,9 @@ func (s *S3) Write(ctx context.Context, key string, input io.Reader, options Wri
 	}
 	if options.Size < 0 || input == nil {
 		return WriteResult{}, errors.New("nonnegative size and input are required")
+	}
+	if err := options.validateReplacement(key); err != nil {
+		return WriteResult{}, err
 	}
 	if !options.DestinationAbsent {
 		if result, found, err := s.existing(ctx, key, options.Overwrite); err != nil || found {
@@ -493,6 +518,11 @@ func (s *S3) Write(ctx context.Context, key string, input io.Reader, options Wri
 		// and is resolved below like any concurrent writer.
 		if !options.Overwrite {
 			request.IfNoneMatch = aws.String("*")
+		} else if options.ReplaceOnly != nil {
+			request.IfMatch, err = s.replacementMatch(ctx, key, options.ReplaceOnly)
+			if err != nil {
+				return WriteResult{}, err
+			}
 		}
 		callContext, meter := meterRequest(ctx, options.Progress)
 		out, err := s.client.PutObject(callContext, request)
@@ -501,7 +531,7 @@ func (s *S3) Write(ctx context.Context, key string, input io.Reader, options Wri
 			return s.concurrentTarget(ctx, key)
 		}
 		if err != nil {
-			return WriteResult{}, s3Error(err)
+			return WriteResult{}, publicationError(err, options)
 		}
 		return WriteResult{Object: writtenObject(key, options, aws.ToString(out.ETag), aws.ToString(out.VersionId)), Committed: true}, nil
 	}
@@ -672,6 +702,11 @@ func (s *S3) multipart(ctx context.Context, key string, reader io.Reader, option
 	complete := &s3.CompleteMultipartUploadInput{Bucket: aws.String(s.bucket), Key: aws.String(key), UploadId: upload.UploadId, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts}}
 	if !options.Overwrite {
 		complete.IfNoneMatch = aws.String("*")
+	} else if options.ReplaceOnly != nil {
+		complete.IfMatch, err = s.replacementMatch(ctx, key, options.ReplaceOnly)
+		if err != nil {
+			return result, err
+		}
 	}
 	output, err := s.client.CompleteMultipartUpload(ctx, complete)
 	if isPrecondition(err) && !options.Overwrite {
@@ -679,7 +714,7 @@ func (s *S3) multipart(ctx context.Context, key string, reader io.Reader, option
 		return result, err
 	}
 	if err != nil {
-		return result, s3Error(err)
+		return result, publicationError(err, options)
 	}
 	completed = true
 	result = WriteResult{Object: writtenObject(key, options, aws.ToString(output.ETag), aws.ToString(output.VersionId)), Committed: true}

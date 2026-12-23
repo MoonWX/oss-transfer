@@ -63,10 +63,10 @@ func recordSyncRetry(tx *state.Tx, p *Parent, ref failedChange, entry Exception,
 	return tx.Put("master-task-exceptions", ref.Exception, entry)
 }
 
-func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child) error {
+func (r *Repository) observeSyncWrites(tx *state.Tx, p *Parent, child Child, packed copyPageUpdates) error {
 	record := child.Record
 	if p.Spec.ConflictPolicy == execution.ConflictOverwriteChanged {
-		if err := rememberSyncCopies(tx, p, child); err != nil {
+		if err := rememberSyncCopies(tx, p, child, packed); err != nil {
 			return err
 		}
 	}

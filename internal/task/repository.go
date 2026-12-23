@@ -816,8 +816,9 @@ func (r *Repository) ObserveBatch(id int64, generation uint64, observations []Ob
 			return err
 		}
 		changed := rebuiltOrder
+		packed := copyPageUpdates{}
 		for _, observation := range observations {
-			updated, err := r.observeChild(tx, &p, observation.Number, observation.Record)
+			updated, err := r.observeChild(tx, &p, observation.Number, observation.Record, packed)
 			if err != nil {
 				return err
 			}
@@ -826,11 +827,14 @@ func (r *Repository) ObserveBatch(id int64, generation uint64, observations []Ob
 		if !changed {
 			return errUnchanged
 		}
+		if err := packed.flush(tx, p.ID); err != nil {
+			return err
+		}
 		return r.save(tx, p)
 	}))
 }
 
-func (r *Repository) observeChild(tx *state.Tx, p *Parent, number int, record execution.Record) (bool, error) {
+func (r *Repository) observeChild(tx *state.Tx, p *Parent, number int, record execution.Record, packed copyPageUpdates) (bool, error) {
 	var child Child
 	found, err := tx.Get("master-task-children", childKey(p.ID, number), &child)
 	if err != nil {
@@ -902,7 +906,7 @@ func (r *Repository) observeChild(tx *state.Tx, p *Parent, number int, record ex
 	}
 	if childEnded(record.Status) {
 		if p.Sync != nil && (previous.Record == nil || !childEnded(previous.Record.Status)) {
-			if err := r.observeSyncWrites(tx, p, child); err != nil {
+			if err := r.observeSyncWrites(tx, p, child, packed); err != nil {
 				return false, err
 			}
 		}

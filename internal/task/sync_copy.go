@@ -51,7 +51,7 @@ func needsCopyReview(c Child, item execution.Item, r execution.ItemResult) bool 
 
 // Record the source actually read, including refreshes on retry. The update
 // and the release of the outstanding destination key commit together.
-func rememberSyncCopies(tx *state.Tx, p *Parent, child Child) error {
+func rememberSyncCopies(tx *state.Tx, p *Parent, child Child, packed copyPageUpdates) error {
 	if len(child.Record.Results) == 0 {
 		return nil
 	}
@@ -72,10 +72,20 @@ func rememberSyncCopies(tx *state.Tx, p *Parent, child Child) error {
 		if result.ResolvedSource != nil {
 			source = *result.ResolvedSource
 		}
-		if source.Key != item.Source.Key {
+		if source.Key != item.Source.Key || !changes.ValidKey(source.Key) {
 			return ErrConflict
 		}
+		if len(packed) >= copyUpdateLimit {
+			if err := packed.flush(tx, p.ID); err != nil {
+				return err
+			}
+		}
 		idx := indexKey(p.ID, source.Key)
+		// Replacing a simple receipt with an opaque or unknown identity
+		// must also invalidate any earlier packed reference.
+		if p.Sync.HasSimpleCopies && len(source.Key) <= packedCopyKeyLimit {
+			packed[source.Key] = 0
+		}
 		var receipt copyReceipt
 		if pair, ok := execution.CopyTags(source, result.Target); ok {
 			receipt.SyncCopy = &pair
@@ -84,8 +94,19 @@ func rememberSyncCopies(tx *state.Tx, p *Parent, child Child) error {
 			}
 			p.Sync.HasCopyTags = true
 		} else if execution.SameSimpleETag(source, result.Target) {
-			receipt.Child = child.Job.Number
+			if child.Job.ParentID != p.ID || child.Job.Number < 1 || child.Job.Number > p.ChildCount {
+				return ErrConflict
+			}
 			p.Sync.HasSimpleCopies = true
+			if len(source.Key) <= packedCopyKeyLimit {
+				packed[source.Key] = child.Job.Number
+				// Remove a previous opaque pair or single-key reference.
+				if err := tx.Delete(syncCopyTags, idx); err != nil {
+					return err
+				}
+				continue
+			}
+			receipt.Child = child.Job.Number
 		} else {
 			if p.Sync.HasCopyTags || p.Sync.HasSimpleCopies {
 				if err := tx.Delete(syncCopyTags, idx); err != nil {
@@ -159,6 +180,7 @@ func (plan *ChangePlan) resolveCopyChecks(tx *state.Tx, p Parent, result *change
 	result.Objects = slices.Clone(result.Objects)
 	result.Unchanged = slices.Clone(result.Unchanged)
 	var children receiptChildren
+	var page copyPage
 	for _, check := range result.CopyChecks {
 		obj := check.Source
 		if !changes.ValidKey(obj.Key) || obj.Size < 0 || obj.ETag == "" || obj.PendingURL != nil || !execution.ValidCopyTag(check.Target) || !plan.Request.Scope.InTime(obj) {
@@ -168,6 +190,15 @@ func (plan *ChangePlan) resolveCopyChecks(tx *state.Tx, p Parent, result *change
 		found, err := tx.Get(syncCopyTags, indexKey(p.ID, obj.Key), &receipt)
 		if err != nil {
 			return err
+		}
+		if !found && p.Sync.HasSimpleCopies && len(obj.Key) <= packedCopyKeyLimit {
+			if obj.Key < page.lower || obj.Key > page.last {
+				page, err = readCopyPage(tx, copyPagePrefix(p.ID), obj.Key)
+				if err != nil {
+					return err
+				}
+			}
+			receipt.Child, found = page.children[obj.Key]
 		}
 		var previous execution.SyncCopy
 		if found {
@@ -252,14 +283,18 @@ func (r *Repository) AdvanceSyncCopyIndex(snapshot Parent) error {
 		p.Sync.CopyIndexVersion = copyIndexVersion
 		p.Sync.CopyThrough = after
 		p.Sync.CopyIndexReady = false
+		packed := copyPageUpdates{}
 		for _, child := range children {
 			if child.Job.Number != p.Sync.CopyThrough+1 || child.Job.ParentID != p.ID || child.Record == nil || !childEnded(child.Record.Status) {
 				return ErrConflict
 			}
-			if err := rememberSyncCopies(tx, &p, child); err != nil {
+			if err := rememberSyncCopies(tx, &p, child, packed); err != nil {
 				return err
 			}
 			p.Sync.CopyThrough++
+		}
+		if err := packed.flush(tx, p.ID); err != nil {
+			return err
 		}
 		if p.Sync.CopyThrough == p.ChildCount {
 			p.Sync.CopyIndexReady = true

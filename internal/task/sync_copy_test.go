@@ -239,15 +239,16 @@ func TestSyncCopyReceiptPageChecksEachKeyAndReloadsEachPage(t *testing.T) {
 			pair, _ := execution.CopyTags(src, dst)
 			checks = append(checks, changes.CopyCheck{Source: src, Target: pair.Target})
 		}
+		packed := copyPageUpdates{}
 		for n, c := range children {
 			if err := tx.Put("master-task-children", childKey(p.ID, n), *c); err != nil {
 				return err
 			}
-			if err := rememberSyncCopies(tx, &p, *c); err != nil {
+			if err := rememberSyncCopies(tx, &p, *c, packed); err != nil {
 				return err
 			}
 		}
-		return nil
+		return packed.flush(tx, p.ID)
 	}); err != nil {
 		t.Fatal(err)
 	}

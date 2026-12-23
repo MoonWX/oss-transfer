@@ -87,6 +87,7 @@ func (s *service) openJournal(configFile string) error {
 	s.outbox = eventoutbox.New(j, limit, s.sendJournal)
 	if s.receiver != nil {
 		s.receiver.journal = s.journal
+		s.receiver.awaitingAck = st.Pending > 0
 	}
 	slog.Info("durable notification journal", "pending", st.Pending, "bytes", st.Bytes)
 	return nil
@@ -104,6 +105,9 @@ func (s *service) sendJournal(ctx context.Context, bodies [][]byte) error {
 			s.receiver.publishFailure()
 		}
 		return err
+	}
+	if s.receiver != nil {
+		s.receiver.publishConfirmed()
 	}
 	s.stats.published.Add(uint64(len(bodies)))
 	return nil

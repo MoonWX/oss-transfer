@@ -160,6 +160,42 @@ func TestReceiverJournalRequiresHealthyDiskForBothPools(t *testing.T) {
 	check(503)
 }
 
+func TestReceiverRequiresPublishConfirmationEvenIfProbeSucceeds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "private", "events.db")
+		newReceiver := func(send deliver) *service {
+			s := testJournalReceiver(t, path, send)
+			s.driver.name = "kafka"
+			return s
+		}
+		s := newReceiver(func(context.Context, []byte) error { return errUnconfirmed })
+		stop := runTestPump(t, s)
+		if !s.receiver.refresh(t.Context()) {
+			t.Fatal("initial readiness")
+		}
+		if got := s.request("/events", input, "X-Oss-Transfer-Token", ingressSecret); got.Code != 503 {
+			t.Fatal(got.Code)
+		}
+		assertStandby := func() {
+			t.Helper()
+			if s.receiver.refresh(t.Context()) || receiverStatus(s, "/readyz") != 503 || receiverStatus(s, "/acceptz") != 200 {
+				t.Fatal("positive probe concealed an unconfirmed publication")
+			}
+		}
+		assertStandby()
+		stop()
+		// The process has lost its health flags. Its journal still has a
+		// receipt to establish before the normal pool can use it again.
+		s = newReceiver(func(context.Context, []byte) error { return nil })
+		assertStandby()
+		defer runTestPump(t, s)()
+		synctest.Wait()
+		if !s.receiver.refresh(t.Context()) || receiverStatus(s, "/readyz") != 200 || s.stats.published.Load() != 1 {
+			t.Fatal("retry without another incoming event did not recover readiness")
+		}
+	})
+}
+
 func TestReceiverJournalSplitsBatchAtObjectBoundaries(t *testing.T) {
 	msg := q.Envelope{Bucket: "photos", RouteID: strings.Repeat("a", 32), CallbackID: strings.Repeat("b", 32)}
 	var rows []string

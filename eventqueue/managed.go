@@ -19,6 +19,8 @@ import (
 // One process per subscription keeps cloud SDK state, credentials and broker
 // discovery isolated. Only its parent can access the anonymous pipes.
 type managedQueue struct {
+	publishFailures atomic.Uint32
+
 	check        chan struct{}
 	availability chan q.Availability
 	ctx          context.Context
@@ -190,7 +192,10 @@ func (m *managedQueue) Publish(input q.Envelope, ok *bool) error {
 		return errMalformed
 	}
 	*ok = s.enqueue(m.ctx, payload) == nil
-	if !*ok {
+	if *ok {
+		m.publishFailures.Store(0)
+	} else {
+		m.publishFailures.Add(1)
 		m.checkSoon()
 	}
 	return nil

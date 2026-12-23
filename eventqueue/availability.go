@@ -31,7 +31,10 @@ func (m *managedQueue) watchBroker(probe func(context.Context) error) {
 	var known, previous bool
 	for m.ctx.Err() == nil {
 		ctx, cancel := context.WithTimeout(m.ctx, probeTimeout)
-		online := probe(ctx) == nil && ctx.Err() == nil
+		// Metadata can stay readable when the producer is denied or the
+		// queue stops accepting writes. The Master retries the saved head
+		// independently, so only a real receipt clears repeated refusals.
+		online := probe(ctx) == nil && ctx.Err() == nil && m.publishFailures.Load() < 2
 		cancel()
 		if !known || online != previous {
 			select {

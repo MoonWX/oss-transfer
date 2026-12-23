@@ -181,6 +181,7 @@ type receiverHealth struct {
 	failures    uint64
 	draining    bool
 	writeFailed bool
+	awaitingAck bool
 }
 
 const (
@@ -207,7 +208,7 @@ func (h *receiverHealth) refresh(parent context.Context) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// A slow positive probe must not undo a more recent failed write.
-	if err != nil || ctx.Err() != nil || h.draining || generation != h.failures || !h.ingress.validAt(now) {
+	if err != nil || ctx.Err() != nil || h.draining || h.writeFailed || h.awaitingAck || generation != h.failures || !h.ingress.validAt(now) {
 		h.until = time.Time{}
 		return false
 	}
@@ -225,7 +226,16 @@ func (h *receiverHealth) journalFailure() {
 func (h *receiverHealth) publishFailure() {
 	h.mu.Lock()
 	h.failures++
+	// A durable pump retries even when the broker-ready pool is closed.
+	// A legacy sender without a journal needs a probe to admit its next POST.
+	h.awaitingAck = h.journal != nil
 	h.until = time.Time{}
+	h.mu.Unlock()
+}
+
+func (h *receiverHealth) publishConfirmed() {
+	h.mu.Lock()
+	h.awaitingAck = false
 	h.mu.Unlock()
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -10,6 +11,57 @@ import (
 
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
+
+func TestManagedProducerRefusedWhileBrokerIsReachable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var allowed bool
+		s := testService(func(context.Context, []byte) error {
+			if allowed {
+				return nil
+			}
+			return errUnconfirmed
+		})
+		defer s.producer.close()
+		route := q.Route{ID: strings.Repeat("a", 32), Bucket: "photos", Binding: q.Binding{Mode: q.Callback}}
+		m := &managedQueue{ctx: ctx, route: route, service: s, check: make(chan struct{}, 1), availability: make(chan q.Availability, 2)}
+		go m.watchBroker(func(context.Context) error { return nil })
+		observe := func(want ...bool) {
+			t.Helper()
+			synctest.Wait()
+			if len(m.availability) != len(want) {
+				t.Fatalf("got %d transitions, want %v", len(m.availability), want)
+			}
+			for _, online := range want {
+				if got := <-m.availability; got.Online != online {
+					t.Fatalf("got %v want %v", got, online)
+				}
+			}
+		}
+		write := func() {
+			t.Helper()
+			var ok bool
+			in := q.Envelope{RouteID: route.ID, Bucket: route.Bucket, CallbackID: strings.Repeat("b", 32), Keys: []string{"one"}}
+			if err := m.Publish(in, &ok); err != nil || ok != allowed {
+				t.Fatal(ok, err)
+			}
+			time.Sleep(probeInterval)
+		}
+		observe(true)
+		write()
+		observe() // a lone failed attempt is retried locally
+		write()
+		observe(false)
+		write()
+		observe() // a successful metadata probe cannot confirm a write
+		allowed = true
+		write()
+		observe(true)
+		time.Sleep(2 * probeInterval)
+		observe()
+	})
+}
 
 func TestManagedAvailabilityWaitsForProbeAndRecoversWithoutTraffic(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

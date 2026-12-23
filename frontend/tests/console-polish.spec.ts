@@ -219,12 +219,27 @@ test("a task's details open object comparison for its source and target", async 
   page,
 }) => {
   await taskList(page);
+  await page.route("**/api/master/tasks/1050/comparison-scope", (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          sourceBucket: "production/application-logs",
+          destBucket: "backup/logs-archive",
+          sourcePrefix: "logs/",
+          destPrefix: "archive/logs/",
+          scope: "prefix",
+          selection: { taskId: multiNode.taskIndex },
+        },
+      },
+    }),
+  );
   await routeComparisons(page, {
     list: () => ({ items: [], complete: true, unavailableNodes: [] }),
   });
   await page.getByRole("button", { name: "查看任务 1050" }).click();
   await page.getByRole("link", { name: "比对源和目标" }).click();
-  await expect(page).toHaveURL(/\/tools\?/);
+  await expect(page).toHaveURL(/\/tools\?comparisonTask=1050$/);
   await expect(page.getByRole("textbox", { name: "源存储桶" })).toHaveValue(
     "production/application-logs",
   );
@@ -237,6 +252,9 @@ test("a task's details open object comparison for its source and target", async 
   await expect(page.getByRole("textbox", { name: "目标前缀" })).toHaveValue(
     "archive/logs/",
   );
+  await expect(
+    page.getByRole("textbox", { name: "目标前缀" }),
+  ).not.toBeEditable();
 });
 
 test("a single-object content comparison shows its read rate and resumes", async ({

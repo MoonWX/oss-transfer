@@ -26,8 +26,10 @@ import { api, useApi } from "../lib/api";
 import { formatDate, t, useI18n } from "../lib/i18n";
 import { formatNumber } from "./Common";
 import {
+  checkedPart,
   comparisonStatus,
   comparisonReason,
+  useComparisonAnchor,
   type Part,
 } from "./ComparisonTargets";
 import ListPagination from "./ListPagination";
@@ -113,7 +115,7 @@ function needsReview(p: Part) {
   return (
     finished(p) &&
     p.reason !== "CANCELED" &&
-    (p.status !== "COMPLETED" || p.unverified || p.compared !== p.matched)
+    (!checkedPart(p) || p.compared !== p.matched)
   );
 }
 function title(root: number, part: Part, multiple: boolean) {
@@ -145,10 +147,12 @@ export function ComparisonBatch({
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState<number>();
   const [pageSize, setPageSize] = useState(25);
   const previous = useRef(reloadToken);
   const active = !!batch?.groups?.some((g) => g.active);
+  const valid = !query.error && batch?.id === id && Array.isArray(batch.groups);
+  const { anchor, task } = useComparisonAnchor(valid);
   useEffect(() => {
     if (!batch) return;
     if (poll && !active) onChanged();
@@ -172,12 +176,7 @@ export function ComparisonBatch({
     </Button>
   );
   if (!batch && query.loading) return <LinearProgress />;
-  if (
-    query.error ||
-    !batch ||
-    batch.id !== id ||
-    !Array.isArray(batch.groups)
-  ) {
+  if (!valid) {
     return (
       <Stack alignItems="flex-start" spacing={1}>
         {historyLink}
@@ -197,15 +196,20 @@ export function ComparisonBatch({
   const rows = batch.groups.flatMap((g) =>
     g.parts
       .filter((p) => p.status !== "EMPTY")
-      .map((p) => ({ part: p, name: title(g.taskId, p, g.parts.length > 1) })),
+      .map((p) => ({
+        part: p,
+        root: g.taskId,
+        name: title(g.taskId, p, g.parts.length > 1),
+      })),
   );
   const done = rows.filter((r) => finished(r.part)).length;
   const waiting = rows.filter((r) => r.part.status === "PENDING").length;
   const issues = rows.filter((r) => needsReview(r.part));
   const narrowed = review && issues.length > 0;
   const filtered = narrowed ? issues : rows;
+  const target = filtered.findIndex((r) => r.root === task);
   const current = Math.min(
-    page,
+    page ?? Math.floor(Math.max(0, target) / pageSize),
     Math.max(0, Math.ceil(filtered.length / pageSize) - 1),
   );
   const shown = filtered.slice(current * pageSize, (current + 1) * pageSize);
@@ -225,8 +229,16 @@ export function ComparisonBatch({
   }
   return (
     <Paper
+      {...(target < 0 && anchor)}
+      role={target < 0 && anchor ? "region" : undefined}
+      aria-label={target < 0 && anchor ? t("比对结果") : undefined}
       variant="outlined"
-      sx={{ p: { xs: 2, md: 3 }, minWidth: 0, containerType: "inline-size" }}
+      sx={{
+        p: { xs: 2, md: 3 },
+        minWidth: 0,
+        containerType: "inline-size",
+        scrollMarginTop: { xs: 76, md: 16 },
+      }}
     >
       <Stack gap={1.5}>
         <Stack
@@ -310,16 +322,19 @@ export function ComparisonBatch({
           divider={<Divider />}
           sx={{ borderTop: 1, borderColor: "divider" }}
         >
-          {shown.map(({ part: p, name }) => (
+          {shown.map(({ part: p, name }, index) => (
             <Box
+              {...(target === current * pageSize + index && anchor)}
               role="group"
               aria-label={name}
+              aria-current={target === current * pageSize + index || undefined}
               key={p.taskId}
               sx={{
                 display: "grid",
                 gridTemplateColumns: "minmax(0,1fr) auto",
                 gap: 1,
                 alignItems: "center",
+                scrollMarginTop: { xs: 76, md: 16 },
                 py: 1.25,
                 "@container (min-width: 650px)": {
                   gridTemplateColumns:
@@ -410,7 +425,7 @@ export function ComparisonBatch({
                     },
                   }}
                 >
-                  {t("查看结果")}
+                  {p.status === "RUNNING" ? t("查看进度") : t("查看结果")}
                 </Button>
               )}
             </Box>

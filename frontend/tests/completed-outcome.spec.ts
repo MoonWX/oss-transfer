@@ -86,10 +86,7 @@ test("verified recovery is filterable, preserves the original result and links t
   await page.goto("/tasks");
   const table = page.getByRole("table", { name: "迁移任务列表" });
   await expect(table.getByText("已补传", { exact: true })).toBeVisible();
-  await expect(table.getByRole("link", { name: "比对任务 2" })).toHaveAttribute(
-    "href",
-    "/tools?comparisonTask=2",
-  );
+  await expect(table.locator("a[href*='comparison']")).toHaveCount(0);
   await expect(table.getByTestId("recovery-progress")).toContainText(
     "128,645 / 128,645",
   );

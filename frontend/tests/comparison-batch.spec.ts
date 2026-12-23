@@ -415,12 +415,64 @@ test("ineligible tasks give reasons without offering a partial or empty run", as
   expect(a.starts).toHaveLength(0);
 });
 
+test("a batch result link focuses the queued task on a later page and opens only progress", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 710 });
+  const a = await arrange(page);
+  const requests: string[] = [];
+  await page.route("**" + path + "/batch-id", (route) => {
+    requests.push(route.request().method());
+    return route.fulfill({
+      json: {
+        data: {
+          id: "batch-id",
+          mode: "content",
+          groups: Array.from({ length: 44 }, (_, index) => {
+            const taskId = index + 1;
+            return {
+              taskId,
+              active: true,
+              parts: [
+                {
+                  taskId,
+                  status: taskId === 37 ? "RUNNING" : "PENDING",
+                  id: "result-" + taskId,
+                  compared: 0,
+                  matched: 0,
+                  destination: "/data/" + taskId,
+                },
+              ],
+            };
+          }),
+        },
+      },
+    });
+  });
+  await page.goto("/tools?comparisonBatch=batch-id&comparisonTask=37#result");
+  const row = page.getByRole("group", { name: "任务 #37", exact: true });
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await expect(row).toHaveAttribute("aria-current", "true");
+  const open = row.getByRole("button", { name: "查看进度" });
+  await expect(open).toBeInViewport();
+  await expect(page.getByRole("button", { name: "查看结果" })).toHaveCount(0);
+  await open.click();
+  await expect(page).toHaveURL(/comparison=result-37/);
+  await expect(page.getByRole("region", { name: "比对结果" })).toBeFocused();
+  expect(requests.every((method) => method === "GET")).toBe(true);
+  expect(a.starts).toHaveLength(0);
+  expect(a.stops).toHaveLength(0);
+  expect(a.plans).toHaveLength(0);
+});
+
 test("stopping a queue requires confirmation and preserves completed results", async ({
   page,
 }) => {
   const a = await arrange(page, { active: true });
-  await page.goto("/tools?comparisonBatch=batch-id");
+  await page.goto("/tools?comparisonBatch=batch-id#result");
   await expect(page.getByText("等待比对")).toBeVisible();
+  await expect(page.getByRole("region", { name: "比对结果" })).toBeFocused();
   const stop = page.getByRole("button", { name: "取消排队" });
   await stop.click();
   await expect(page.getByRole("dialog")).toContainText("已开始的比对会继续");
@@ -437,6 +489,41 @@ test("stopping a queue requires confirmation and preserves completed results", a
   await expect(page.getByText("已结束 4 / 4", { exact: false })).toBeVisible();
   await expect(page.getByText("内容一致", { exact: true })).toHaveCount(1);
   expect(a.starts).toHaveLength(0);
+});
+
+test("an empty completed part remains unverified in the batch review filter", async ({
+  page,
+}) => {
+  await arrange(page);
+  await page.route("**" + path + "/batch-id", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          id: "batch-id",
+          mode: "size-only",
+          groups: [0, 4].map((count) => ({
+            taskId: count + 1,
+            active: false,
+            parts: [
+              {
+                taskId: count + 1,
+                status: "COMPLETED",
+                compared: count,
+                matched: count,
+              },
+            ],
+          })),
+        },
+      },
+    }),
+  );
+  await page.goto("/tools?comparisonBatch=batch-id");
+  await expect(page.getByText("大小一致", { exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: /仅看差异和未核对项/ }).click();
+  await expect(page.getByRole("group", { name: "任务 #1" })).toContainText(
+    "未核对",
+  );
+  await expect(page.getByRole("group", { name: "任务 #5" })).toHaveCount(0);
 });
 
 for (const [locale, label, submit] of [

@@ -5,6 +5,7 @@ import {
   pageOf,
   progress,
   routeComparisons,
+  rows,
 } from "./object-comparison-fixtures";
 
 const nothing = {
@@ -17,6 +18,75 @@ const nothing = {
   extra: 0,
   rows: 0,
 };
+
+test("a task result link focuses the existing result above the form without submitting", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  await mockApi(page);
+  const calls = await routeComparisons(page, {
+    list: () => ({ items: [historyItem()], complete: true }),
+    page: (_, query) => pageOf(progress, rows, query),
+  });
+  await page.goto("/tools?comparison=comparison-1#result");
+  const panel = page.getByRole("region", { name: "比对结果" });
+  await expect(
+    panel.getByRole("heading", { name: "比对完成" }),
+  ).toBeInViewport();
+  await expect(panel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("list", { name: "比对历史" }).getByText("有差异"),
+  ).toHaveCount(1);
+  expect(
+    calls.some((call) => call.kind === "page" && call.id === progress.id),
+  ).toBe(true);
+  expect(calls.every((call) => call.request.method() === "GET")).toBe(true);
+});
+
+for (const width of [1440, 360]) {
+  test(
+    "history separates completed, different and unverified comparisons at " +
+      width,
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await mockApi(page);
+      const matched = { ...nothing, compared: 5, matched: 5 };
+      const results = [
+        matched,
+        progress,
+        { ...matched, selection: { taskId: 5, sharedUnchecked: true } },
+        {
+          ...matched,
+          selection: { taskId: 6, partition: { targetTaskId: 7, expected: 6 } },
+        },
+        { ...matched, matched: 4, errors: 1 },
+        { ...matched, matched: 4, changed: 1 },
+        { ...matched, matched: undefined },
+        { ...matched, resultLimit: 10000 },
+        nothing,
+      ];
+      await routeComparisons(page, {
+        list: () => ({
+          items: results.map((r, i) => historyItem({ ...r, id: "run-" + i })),
+          complete: true,
+        }),
+      });
+      await page.goto("/tools");
+      const history = page.getByRole(width > 1000 ? "table" : "list", {
+        name: "比对历史",
+      });
+      await expect(history.getByText("未核对", { exact: true })).toHaveCount(6);
+      await expect(history.getByText("有差异", { exact: true })).toHaveCount(1);
+      await expect(history.getByText("比对完成", { exact: true })).toHaveCount(
+        1,
+      );
+      await expect(
+        history.getByText("未找到对象", { exact: true }),
+      ).toHaveCount(1);
+    },
+  );
+}
 
 // A completed comparison that checked no object found nothing to compare;
 // that is not a finding that the objects match.

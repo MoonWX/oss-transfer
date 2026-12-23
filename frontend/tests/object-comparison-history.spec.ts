@@ -145,7 +145,7 @@ test("history refreshes every 5 seconds only while a comparison is running", asy
   await expect.poll(lists).toBe(first + 1);
   status = "COMPLETED";
   await page.clock.runFor(5000);
-  await expect(page.getByText("比对完成", { exact: true })).toBeVisible();
+  await expect(page.getByText("有差异", { exact: true })).toBeVisible();
   const settled = lists();
   await page.clock.runFor(20000);
   expect(lists()).toBe(settled);
@@ -675,7 +675,7 @@ test("a first load that differs from the history refreshes the history once", as
   await expect(result.getByRole("heading", { name: "比对完成" })).toBeVisible();
   await expect.poll(lists).toBe(first + 1);
   const history = page.getByRole("table", { name: "比对历史" });
-  await expect(history.getByRole("cell").nth(0)).toHaveText("比对完成");
+  await expect(history.getByRole("cell").nth(0)).toHaveText("有差异");
   await expect(page.getByText(unreachableBanner)).toHaveCount(0);
   // The refresh came from the panel, not from the slow history poll.
   expect(await page.evaluate(() => Date.now())).toBeLessThan(started + 15000);
@@ -711,7 +711,7 @@ test("history refreshes every 15 seconds while a node is unreachable", async ({
   back = true;
   await page.clock.runFor(15000);
   await expect.poll(lists).toBe(first + 2);
-  await expect(row.getByRole("cell").nth(0)).toHaveText("比对完成");
+  await expect(row.getByRole("cell").nth(0)).toHaveText("有差异");
   await expect(page.getByText(unreachableBanner)).toHaveCount(0);
   // Every node answered and nothing runs: polling stops.
   await page.clock.runFor(60000);

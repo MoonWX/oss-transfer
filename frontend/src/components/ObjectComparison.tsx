@@ -6,7 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import {
   Alert,
   Box,
@@ -285,18 +285,53 @@ function matchMessage(progress: Progress) {
     : t("未发现差异。");
 }
 
-function StateChip({
-  status,
-  empty = false,
-}: {
-  status?: string;
-  empty?: boolean;
-}) {
+// A finished run can contain differences, read errors or an incomplete
+// allocation. Only its own counters and scope can establish a match.
+function StateChip({ item }: { item: HistoryItem }) {
+  const { status, compared, matched, selection } = item;
+  let label = stateLabel(status);
+  let color = stateColors[status] ?? "default";
+  if (foundNothing(item)) {
+    label = t("未找到对象");
+    color = "warning";
+  } else if (status === "COMPLETED") {
+    const counts = [
+      item.different,
+      item.etagMismatch,
+      item.missing,
+      item.extra,
+      item.bothMissing,
+    ];
+    if (
+      selection?.sharedUnchecked ||
+      (selection?.partition && selection.partition.expected !== compared) ||
+      item.resultLimit ||
+      item.error ||
+      item.errorDetail ||
+      item.errors !== 0 ||
+      item.changed !== 0 ||
+      ![compared, matched, ...counts].every(
+        (n) => n != null && Number.isSafeInteger(n) && n >= 0,
+      ) ||
+      matched == null ||
+      compared !==
+        matched + counts.reduce<number>((sum, n) => sum + (n ?? 0), 0)
+    ) {
+      label = t("未核对");
+      color = "default";
+    } else if (compared !== matched) {
+      label = t("有差异");
+      color = "warning";
+    } else if (item.rowsTruncated || item.rows) {
+      label = t("未核对");
+      color = "default";
+    }
+  }
   return (
     <Chip
-      label={empty ? t("未找到对象") : stateLabel(status)}
+      label={label}
       size="small"
-      color={empty ? "warning" : stateColors[status || ""] || "default"}
+      color={color}
       variant="outlined"
       sx={{ fontWeight: 500, fontSize: 12, height: 26 }}
     />
@@ -608,6 +643,7 @@ export default function ObjectComparison() {
   const [params, setParams] = useSearchParams();
   const id = params.get("comparison") || "";
   const batch = params.get("comparisonBatch");
+  const linkedResult = useLocation().hash === "#result" && !!id;
   const [historyToken, setHistoryToken] = useState(0);
   const [resultToken, setResultToken] = useState(0);
   const [groupToken, setGroupToken] = useState(0);
@@ -651,13 +687,33 @@ export default function ObjectComparison() {
     [id, setParams, showResult],
   );
   useEffect(() => {
-    if (!reveal.current || !id) return;
+    if ((!reveal.current && !linkedResult) || !id) return;
     reveal.current = false;
     showResult();
-  }, [id, showResult]);
+  }, [id, linkedResult, showResult]);
   const listed = history.data?.items?.find((item) => item.id === id);
+  // A direct link opens the saved result first. History and the form can grow
+  // after their requests finish without moving the result out of view.
+  const result = id && (
+    <ComparisonResult
+      key={id}
+      id={id}
+      listed={listed}
+      reloadToken={resultToken}
+      panelRef={resultRef}
+      onChanged={refreshHistory}
+      onDeleted={() => {
+        // Navigation may leave the deleted result mounted for a render.
+        // Refresh the destination summary without fetching that ID again.
+        setGroupToken((value) => value + 1);
+        select("");
+        refreshHistory();
+      }}
+    />
+  );
   return (
     <Stack spacing={2.5}>
+      {linkedResult && result}
       {batch !== null ? (
         <ComparisonBatch
           key={batch}
@@ -691,23 +747,7 @@ export default function ObjectComparison() {
           />
         </>
       )}
-      {id && (
-        <ComparisonResult
-          key={id}
-          id={id}
-          listed={listed}
-          reloadToken={resultToken}
-          panelRef={resultRef}
-          onChanged={refreshHistory}
-          onDeleted={() => {
-            // Navigation may leave the deleted result mounted for a render.
-            // Refresh the destination summary without fetching that ID again.
-            setGroupToken((value) => value + 1);
-            select("");
-            refreshHistory();
-          }}
-        />
-      )}
+      {!linkedResult && result}
     </Stack>
   );
 }
@@ -881,10 +921,7 @@ function ComparisonHistory({
                           sx={{ cursor: "pointer" }}
                         >
                           <TableCell>
-                            <StateChip
-                              status={item.status}
-                              empty={foundNothing(item)}
-                            />
+                            <StateChip item={item} />
                           </TableCell>
                           <TableCell
                             sx={{
@@ -966,10 +1003,7 @@ function ComparisonHistory({
                         gap={1}
                         sx={{ mb: 0.75 }}
                       >
-                        <StateChip
-                          status={item.status}
-                          empty={foundNothing(item)}
-                        />
+                        <StateChip item={item} />
                         <Typography variant="caption" color="text.secondary">
                           {modeLabel(item.mode)}
                         </Typography>

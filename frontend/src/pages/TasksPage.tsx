@@ -7,6 +7,10 @@ import {
   type NodeLabels,
 } from "../lib/nodeRegistry";
 import BatchComparisonDialog from "../components/BatchComparisonDialog";
+import TaskComparisonSummary, {
+  validComparison,
+  type ComparisonSummary,
+} from "../components/TaskComparisonSummary";
 import RecoveryOutcome from "../components/RecoveryOutcome";
 import {
   parentTaskFilterStates,
@@ -177,7 +181,6 @@ const reportAvailable = (task: Task) =>
   !groupIncomplete(task) &&
   ["STOPPED", "COMPLETED", "FAILED", "PARTIAL_FAILED"].includes(task.status);
 
-// Both entry points must use the same source selection and target naming.
 function comparisonScope(task?: Task) {
   const sourceObjectKey = task?.objectKey || task?.sourceEndpoint?.objectKey;
   const sourcePrefix =
@@ -188,27 +191,8 @@ function comparisonScope(task?: Task) {
         ? task.keyMapping.sourcePrefix
         : undefined);
   const comparisonLink =
-    task && !groupIncomplete(task)
-      ? taskComparisonLink(task, sourceObjectKey, sourcePrefix) || ""
-      : "";
+    task && !groupIncomplete(task) ? taskComparisonLink(task) || "" : "";
   return { sourceObjectKey, sourcePrefix, comparisonLink };
-}
-
-function CompareTaskLink({ task }: { task: Task }) {
-  if (task.status !== "COMPLETED" && !task.recoverySummary) return null;
-  const { comparisonLink } = comparisonScope(task);
-  if (!comparisonLink) return null;
-  return (
-    <Button
-      component={RouterLink}
-      to={comparisonLink}
-      size="small"
-      aria-label={tr("比对任务 {id}", { id: task.taskIndex })}
-      sx={{ minWidth: 0, px: 1, whiteSpace: "nowrap" }}
-    >
-      {tr("比对")}
-    </Button>
-  );
 }
 
 // SKIP decides by name alone, so a finished task with skipped objects says
@@ -647,6 +631,8 @@ function TaskPace({ task }: { task: Task }) {
 function TaskDetail({
   task,
   detail,
+  comparison,
+  comparisonPending,
   taskId,
   loading,
   busy,
@@ -663,6 +649,8 @@ function TaskDetail({
 }: {
   task: Task | undefined;
   detail: Task | undefined;
+  comparison?: ComparisonSummary;
+  comparisonPending: boolean;
   taskId: number | undefined;
   loading: boolean;
   busy: boolean;
@@ -972,13 +960,25 @@ function TaskDetail({
   const childNode = view?.childNode;
   const download = current?.direction === "OSS_TO_LOCAL";
   const showMapping = !local || download;
-  const { sourceObjectKey, sourcePrefix, comparisonLink } =
-    comparisonScope(current);
+  const {
+    sourceObjectKey,
+    sourcePrefix,
+    comparisonLink: originalLink,
+  } = comparisonScope(current);
+  const comparisonLink = comparisonPending
+    ? ""
+    : comparison && originalLink
+      ? "/tools?comparisonTask=" + comparison.rootTaskId
+      : originalLink;
   const outcome = current?.recoverySummary;
   const compareAtTop =
-    !!comparisonLink && (current?.status === "COMPLETED" || !!outcome);
-  const compareLabel =
-    outcome || current?.recoveryOf ? tr("比对全部目标") : tr("比对源和目标");
+    !!comparisonLink &&
+    (current?.status === "COMPLETED" || !!outcome || !!comparison);
+  const compareLabel = comparison
+    ? tr("重新比对")
+    : outcome || current?.recoveryOf
+      ? tr("比对全部目标")
+      : tr("比对源和目标");
   const redirectable =
     !!current && canRedirect(current) && reportAvailable(current);
   const redirectDisabled = busy || !!recoveryState || partialShown;
@@ -1273,20 +1273,24 @@ function TaskDetail({
                 gap={0.5}
                 data-testid="task-detail-actions"
                 sx={{
-                  "& > .MuiButton-root": { px: 1.75 },
+                  "& > .MuiButton-root": {
+                    px: compact && comparison && locale === "en-US" ? 1 : 1.75,
+                  },
                   "& > span > .MuiButton-root": { px: 0.75, minHeight: 38 },
                 }}
               >
                 {compareAtTop && (
                   <Button
-                    variant="contained"
+                    variant={comparison ? "outlined" : "contained"}
                     component={RouterLink}
                     to={comparisonLink}
                     onClick={onClose}
                     startIcon={<CompareArrowsRounded />}
                     aria-label={compareLabel}
                   >
-                    {compact || locale !== "zh-CN" ? tr("比对") : compareLabel}
+                    {!comparison && (compact || locale !== "zh-CN")
+                      ? tr("比对")
+                      : compareLabel}
                   </Button>
                 )}
                 {canStartTask(current) && (
@@ -1510,6 +1514,9 @@ function TaskDetail({
             <Alert severity="warning" sx={{ mb: 2 }}>
               {tr("任务信息不完整，请刷新或检查执行节点。")}
             </Alert>
+          )}
+          {comparison && (
+            <TaskComparisonSummary summary={comparison} onClose={onClose} />
           )}
           {outcome && (
             <RecoveryOutcome
@@ -2265,9 +2272,9 @@ export default function TasksPage({
     Number.isSafeInteger(requestedId) && requestedId > 0
       ? (linkedTask?.taskIndex ?? requestedId)
       : undefined;
-  // One detail request supplies the trend, diagnostics and URL list even
-  // when this task also appears in the overview. A finished task only needs
-  // its last sample window once.
+  // A finished transfer can still have a comparison in progress. Reuse
+  // the existing detail request, leaving idle completed tasks unpolled.
+  const [watchComparison, setWatchComparison] = useState<number>();
   const detailFinished =
     linkedTask &&
     ["COMPLETED", "FAILED", "STOPPED", "PARTIAL_FAILED"].includes(
@@ -2276,6 +2283,7 @@ export default function TasksPage({
   const detailSnapshot = useApi<{ data: Task }>(
     detailId !== undefined ? `/api/master/tasks/${detailId}` : null,
     detailFinished &&
+      watchComparison !== detailId &&
       !linkedTask.failedObjectCount &&
       !linkedTask.recoverySummary
       ? 0
@@ -2288,6 +2296,12 @@ export default function TasksPage({
     : undefined;
   const reconciledRun = useRef<string | undefined>(undefined);
   const snapshot = detailSnapshot.data?.data;
+  const runningComparison =
+    snapshot?.taskIndex === detailId &&
+    snapshot?.comparisonSummary?.state === "RUNNING";
+  useEffect(() => {
+    setWatchComparison(runningComparison ? detailId : undefined);
+  }, [detailId, runningComparison]);
   const refreshDetail = detailSnapshot.refresh;
   useEffect(() => {
     if (!finishedRun) {
@@ -2395,6 +2409,31 @@ export default function TasksPage({
     linkedTask.status === snapshot.status
       ? { ...linkedTask, recoverySummary: snapshot.recoverySummary }
       : linkedTask || snapshot;
+  // useApi retains the previous response on refresh failure. Never attribute
+  // a result to a new generation, or use a cached list/history row as proof.
+  const comparisonPending =
+    !!detailSnapshot.error ||
+    !!error ||
+    (!snapshot && detailSnapshot.loading) ||
+    !!(
+      snapshot &&
+      (snapshot.taskIndex !== detailId ||
+        snapshot.status !== detailTask?.status ||
+        (detailTask?.generation != null &&
+          snapshot.generation !== detailTask.generation))
+    );
+  const comparison =
+    !comparisonPending &&
+    snapshot &&
+    detailTask &&
+    !snapshot.partial &&
+    !snapshot.syncState &&
+    snapshot.scanComplete !== false &&
+    reportAvailable(detailTask) &&
+    taskComparisonLink(detailTask) &&
+    validComparison(snapshot.comparisonSummary, detailTask)
+      ? snapshot.comparisonSummary
+      : undefined;
   const actionCandidates = detailTask ? mergeTasks(tasks, [detailTask]) : tasks;
   const filtered = useMemo(
     () =>
@@ -3447,7 +3486,7 @@ export default function TasksPage({
                     <TableCell align="right" sx={{ width: 62 }}>
                       {tr("失败")}
                     </TableCell>
-                    <TableCell sx={{ width: 128 }} />
+                    <TableCell sx={{ width: 56 }} />
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -3552,25 +3591,18 @@ export default function TasksPage({
                           </Typography>
                         )}
                       </TableCell>
-                      <TableCell sx={{ pl: 0, pr: 1.5 }}>
-                        <Stack
-                          direction="row"
-                          alignItems="center"
-                          justifyContent="flex-end"
-                        >
-                          <CompareTaskLink task={task} />
-                          <Tooltip title={tr("查看详情")}>
-                            <IconButton
-                              size="small"
-                              aria-label={tr("查看任务 {value1}", {
-                                value1: task.taskIndex,
-                              })}
-                              onClick={() => setDetailId(task.taskIndex)}
-                            >
-                              <ArrowForwardRounded sx={{ fontSize: 18 }} />
-                            </IconButton>
-                          </Tooltip>
-                        </Stack>
+                      <TableCell align="right" sx={{ pl: 0, pr: 1.5 }}>
+                        <Tooltip title={tr("查看详情")}>
+                          <IconButton
+                            size="small"
+                            aria-label={tr("查看任务 {value1}", {
+                              value1: task.taskIndex,
+                            })}
+                            onClick={() => setDetailId(task.taskIndex)}
+                          >
+                            <ArrowForwardRounded sx={{ fontSize: 18 }} />
+                          </IconButton>
+                        </Tooltip>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -3635,19 +3667,13 @@ export default function TasksPage({
                     >
                       {workers(task, nodeLabel)} · {task.duration || "—"}
                     </Typography>
-                    <Stack
-                      direction="row"
-                      alignItems="center"
+                    <Button
+                      size="small"
                       sx={{ flexShrink: 0 }}
+                      onClick={() => setDetailId(task.taskIndex)}
                     >
-                      <CompareTaskLink task={task} />
-                      <Button
-                        size="small"
-                        onClick={() => setDetailId(task.taskIndex)}
-                      >
-                        {tr("查看详情")}
-                      </Button>
-                    </Stack>
+                      {tr("查看详情")}
+                    </Button>
                   </Stack>
                 </Box>
               ))}
@@ -3702,11 +3728,13 @@ export default function TasksPage({
       <TaskDetail
         task={detailTask}
         detail={detailSnapshot.data?.data}
+        comparison={comparison}
+        comparisonPending={comparisonPending || runningComparison}
         taskId={detailId}
         childId={childId}
         childNode={childNode}
         onSelectChild={setChildId}
-        loadError={linkedTask ? error : detailSnapshot.error}
+        loadError={error || detailSnapshot.error}
         loadPartial={
           !!data?.partial && !data?.truncated && !detailSnapshot.data
         }

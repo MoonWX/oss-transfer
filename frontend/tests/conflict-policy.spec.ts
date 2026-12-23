@@ -138,9 +138,21 @@ test("a finished SKIP task with skipped objects explains them and links to a pre
   const link = panel
     .getByTestId("task-detail-actions")
     .getByRole("link", { name: "比对源和目标", exact: true });
-  await expect(link).toHaveAttribute(
-    "href",
-    "/tools?sourceBucket=production%2Fmedia-archive&destBucket=backup%2Fmedia-backup&sourcePrefix=2026%2F&destPrefix=archive%2F2026%2F",
+  await expect(link).toHaveAttribute("href", "/tools?comparisonTask=2100");
+  await page.route("**/api/master/tasks/2100/comparison-scope", (r) =>
+    r.fulfill({
+      json: {
+        success: true,
+        data: {
+          sourceBucket: "production/media-archive",
+          destBucket: "backup/media-backup",
+          sourcePrefix: "2026/",
+          destPrefix: "archive/2026/",
+          scope: "prefix",
+          selection: { taskId: 2100 },
+        },
+      },
+    }),
   );
   await link.click();
   await expect(page).toHaveURL(/\/tools\?/);
@@ -152,6 +164,7 @@ test("a finished SKIP task with skipped objects explains them and links to a pre
   );
   await expect(page.getByLabel("源前缀")).toHaveValue("2026/");
   await expect(page.getByLabel("目标前缀")).toHaveValue("archive/2026/");
+  await expect(page.getByLabel("目标前缀")).not.toBeEditable();
 });
 
 for (const [name, task, label] of [

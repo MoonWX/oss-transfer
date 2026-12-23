@@ -232,6 +232,7 @@ test("compare all uses the server plan, keeps results on reload and retries just
   ]);
   await page.reload();
   await expect(row).toContainText("2 个差异");
+  await expect(page.getByRole("button", { name: "重新比对" })).toBeEnabled();
   await expect(page.getByText("内容一致", { exact: true })).toHaveCount(2);
   await expect(page.getByRole("combobox", { name: "比对方式" })).toContainText(
     "SHA-256",
@@ -255,6 +256,67 @@ test("compare all uses the server plan, keeps results on reload and retries just
   expect(singles).toEqual([]);
 });
 
+test("a task result link focuses a saved group without submitting or stealing focus on refresh", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  const { starts, singles } = await setup(page);
+  let running = true;
+  const requests: string[] = [];
+  await page.route("**/api/master/tasks/2/comparison-group", (route) => {
+    requests.push(route.request().method());
+    return route.fulfill({
+      json: {
+        data: {
+          id: "saved",
+          taskId: 2,
+          mode: "size-only",
+          token: "plan",
+          active: running,
+          parts: rows.map((row) => ({
+            taskId: row.taskId,
+            id: "result-" + row.taskId,
+            node: row.nodes?.[0].id,
+            status: row.taskId === 18 && running ? "RUNNING" : "COMPLETED",
+            compared: row.expected,
+            matched: row.expected,
+          })),
+        },
+      },
+    });
+  });
+  await page.goto("/tools?comparisonTask=2#result");
+  const group = page.getByRole("region", { name: "比对结果" });
+  const row = group.getByRole("group", { name: "补传 #18" });
+  await expect(row.getByRole("button", { name: "查看进度" })).toBeVisible();
+  await expect(group).toBeFocused();
+  await expect(group.getByText("任务 #2 · 3 个目标")).toBeInViewport();
+  await expect(group.getByRole("button", { name: "重新比对" })).toHaveCount(0);
+  const other = group
+    .getByRole("group", { name: "原目标" })
+    .getByRole("button", { name: "查看结果" });
+  await other.focus();
+  running = false;
+  await expect(row.getByRole("button", { name: "查看结果" })).toBeVisible();
+  await expect(other).toBeFocused();
+  await expect(group.getByRole("button", { name: "重新比对" })).toBeEnabled();
+  await expect(
+    group.getByText("大小相同的文件，内容也可能不同。"),
+  ).toBeVisible();
+  await page.route("**/api/master/tasks/2/comparison-group", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { success: false, message: "无法读取比对结果。" },
+    }),
+  );
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(group.getByText("无法读取比对结果。")).toBeVisible();
+  await expect(group.getByText("大小一致")).toHaveCount(0);
+  await expect(group.getByRole("button", { name: "重新比对" })).toHaveCount(0);
+  expect(requests.every((method) => method === "GET")).toBe(true);
+  expect([starts, singles]).toEqual([[], []]);
+});
+
 test("offline part is not an all-clear, and can be retried after reconnection", async ({
   page,
 }) => {
@@ -263,6 +325,7 @@ test("offline part is not an all-clear, and can be retried after reconnection", 
   await expect(row).toContainText("节点离线");
   await page.getByRole("button", { name: "比对全部目标" }).click();
   await expect(row).toContainText("未核对");
+  await expect(page.getByRole("button", { name: "重新比对" })).toHaveCount(0);
   const retry = row.getByRole("button", { name: "重试" });
   await expect(retry).toHaveCount(0);
   flags.offline = false;

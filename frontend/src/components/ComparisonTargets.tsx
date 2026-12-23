@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import {
   Alert,
   Box,
@@ -16,6 +17,24 @@ import { t, useI18n } from "../lib/i18n";
 import { nodeName, type RegisteredNode } from "../lib/nodeRegistry";
 import { formatNumber } from "./Common";
 import SelectField from "./SelectField";
+
+// Task links point at the saved run, never at the submit button. A selected
+// individual result has its own focus target. Don't move focus on each poll.
+export function useComparisonAnchor(ready: boolean) {
+  const { hash, search, key } = useLocation();
+  const params = new URLSearchParams(search);
+  const linked = hash === "#result" && !params.get("comparison");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!linked || !ready || !ref.current) return;
+    ref.current.focus({ preventScroll: true });
+    ref.current.scrollIntoView({ block: "start" });
+  }, [linked, ready, key]);
+  return {
+    task: Number(params.get("comparisonTask")),
+    anchor: linked ? { ref, tabIndex: -1 } : undefined,
+  };
+}
 
 export type BoundNode = {
   id: string;
@@ -117,6 +136,21 @@ export function comparisonReason(code?: string) {
   }
 }
 
+export function checkedPart(part: Part, expected?: number) {
+  return (
+    part.status === "COMPLETED" &&
+    !part.reason &&
+    !part.probe &&
+    !part.unverified &&
+    Number.isSafeInteger(part.compared) &&
+    part.compared > 0 &&
+    Number.isSafeInteger(part.matched) &&
+    part.matched >= 0 &&
+    part.matched <= part.compared &&
+    (expected === undefined || part.compared === expected)
+  );
+}
+
 export function comparisonStatus(part: Part, mode: string, expected?: number) {
   if (part.status === "PENDING")
     return (
@@ -131,11 +165,7 @@ export function comparisonStatus(part: Part, mode: string, expected?: number) {
       </Typography>
     );
   if (part.status === "EMPTY") return null;
-  if (
-    part.status !== "COMPLETED" ||
-    (expected !== undefined && part.compared !== expected) ||
-    (part.unverified && part.compared === part.matched)
-  )
+  if (!checkedPart(part, expected))
     return (
       <Chip
         size="small"
@@ -239,6 +269,7 @@ export function ComparisonTargets({
     }
   }, [reloadToken, query.refresh]);
   const saved = query.data?.data;
+  const { anchor } = useComparisonAnchor(!!query.data);
   const run =
     saved?.token === plan.token && saved.taskId === taskId ? saved : null;
   const [choice, setChoice] = useState("");
@@ -248,7 +279,7 @@ export function ComparisonTargets({
   const previous = useRef("");
   const busy = pending || !!saved?.active;
   const mode = run?.active ? run.mode : choice || run?.mode || "size-only";
-  const shown = run?.mode === mode ? run : null;
+  const shown = !query.error && run?.mode === mode ? run : null;
   useEffect(() => {
     if (!saved) return;
     setPoll(saved.active);
@@ -271,11 +302,39 @@ export function ComparisonTargets({
     const offline = !target.bucket && !options.some((o) => !o.offline);
     const needsNode =
       target.expected > 0 && !target.bucket && !active && !offline;
-    return { target, options, selected, part, needsNode, offline, unchecked };
+    const changed = !!part?.node && part.node !== selected;
+    const unavailable = offline || needsNode;
+    const current = changed
+      ? undefined
+      : unavailable && part?.status === "COMPLETED"
+        ? { ...part, status: "UNVERIFIED", reason: "OFFLINE" }
+        : unchecked && part
+          ? { ...part, unverified: true }
+          : part;
+    return {
+      target,
+      options,
+      selected,
+      part,
+      needsNode,
+      offline,
+      unchecked,
+      current,
+      changed,
+      unavailable,
+    };
   });
   const blocked = busy || !!query.error || !query.data;
   const hasResults =
     !!shown || rows.some((r) => r.offline && r.target.expected > 0);
+  const complete =
+    !blocked &&
+    rows.some((r) => r.target.expected > 0) &&
+    rows.every(
+      ({ target, current }) =>
+        target.expected === 0 ||
+        (current?.id && checkedPart(current, target.expected)),
+    );
   async function submit(retry?: number) {
     if (blocked) return;
     setPending(true);
@@ -309,8 +368,16 @@ export function ComparisonTargets({
 
   return (
     <Paper
+      {...anchor}
+      role={anchor && "region"}
+      aria-label={anchor && t("比对结果")}
       variant="outlined"
-      sx={{ p: { xs: 2, md: 3 }, minWidth: 0, containerType: "inline-size" }}
+      sx={{
+        p: { xs: 2, md: 3 },
+        minWidth: 0,
+        containerType: "inline-size",
+        scrollMarginTop: { xs: 76, md: 16 },
+      }}
     >
       <Stack spacing={2}>
         <Stack
@@ -364,6 +431,9 @@ export function ComparisonTargets({
               offline,
               needsNode,
               unchecked,
+              current,
+              changed,
+              unavailable,
             }) => {
               const original = r.taskId === taskId;
               const title = original
@@ -376,23 +446,14 @@ export function ComparisonTargets({
                   ? root.replace(/\/$/, "") + "/" + destinationPrefix
                   : root
                 : "";
-              const changed = !!part?.node && part.node !== selected;
-              const unavailable = offline || needsNode;
-              const current = changed
-                ? undefined
-                : unavailable && part?.status === "COMPLETED"
-                  ? { ...part, status: "UNVERIFIED", reason: "OFFLINE" }
-                  : part;
-              const different =
-                current?.status === "COMPLETED" &&
-                current.compared !== current.matched;
               const retry =
                 part &&
                 r.expected > 0 &&
                 (changed ||
-                  different ||
                   part.status === "UNVERIFIED" ||
-                  part.unverified);
+                  (current?.status === "COMPLETED" &&
+                    (!checkedPart(current, r.expected) ||
+                      current.compared !== current.matched)));
               const reasonText = current?.reason
                 ? comparisonReason(current.reason)
                 : offline && !current && r.expected > 0
@@ -509,7 +570,9 @@ export function ComparisonTargets({
                           size="small"
                           onClick={() => onSelect(current.id!)}
                         >
-                          {t("查看结果")}
+                          {current.status === "RUNNING"
+                            ? t("查看进度")
+                            : t("查看结果")}
                         </Button>
                       )}
                       {retry && !unavailable && (
@@ -590,7 +653,7 @@ export function ComparisonTargets({
               !rows.some((r) => r.target.expected > 0 && !r.offline)
             }
           >
-            {t("比对全部目标")}
+            {complete ? t("重新比对") : t("比对全部目标")}
           </Button>
         </Stack>
       </Stack>

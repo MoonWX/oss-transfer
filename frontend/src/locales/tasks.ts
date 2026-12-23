@@ -3912,7 +3912,20 @@ export const tasksMessages: Record<string, { en: string; ja: string }> = {
     ja: "ほか {count} 台のノード",
   },
   比对: { en: "Compare", ja: "比較" },
-  "比对任务 {id}": { en: "Compare task {id}", ja: "タスク {id} を比較" },
+  上次比对: { en: "Last comparison", ja: "前回の比較" },
+  "开始于 {time}": { en: "Started {time}", ja: "開始 {time}" },
+  "仅核对源对象，不含目标端多出的对象。": {
+    en: "Source only. Extra destination objects are excluded.",
+    ja: "転送先だけのオブジェクトは対象外です。",
+  },
+  "{objects} 个源对象 · {targets} 个目标": {
+    en: "Source objects ({objects}) · Destinations ({targets})",
+    ja: "転送元 {objects} 件 · 転送先 {targets} 件",
+  },
+  "仅比较大小，可能漏掉同大小的内容改动。": {
+    en: "Size-only checks can miss changes to files of the same size.",
+    ja: "サイズだけの比較では、同じサイズの内容変更を検出できません。",
+  },
   比对源和目标: {
     en: "Compare source and target",
     ja: "転送元と転送先を比較",

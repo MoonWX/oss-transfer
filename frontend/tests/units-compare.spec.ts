@@ -162,7 +162,7 @@ test("an unknown preference or blocked storage does not disable the picker", asy
   await expect(page.getByText(/21.8 TiB/).first()).toBeVisible();
 });
 
-test("only completed, comparable tasks show the shortcut; opening it makes no comparison requests to start", async ({
+test("comparison starts from task details and resolves the saved scope without starting a request", async ({
   page,
 }) => {
   await arrange(page, [
@@ -175,11 +175,29 @@ test("only completed, comparable tasks show the shortcut; opening it makes no co
     list: () => ({ items: [], complete: true, unavailableNodes: [] }),
   });
   await page.goto("/tasks");
-  const links = page.getByRole("link", { name: /比对任务/ });
-  await expect(links).toHaveCount(1);
-  await expect(links).toHaveAccessibleName("比对任务 1048");
-  await expect(links).toBeInViewport({ ratio: 1 });
-  await links.click();
+  await expect(
+    page.getByRole("button", { name: "查看任务 1048" }),
+  ).toBeVisible();
+  await expect(page.locator("a[href*='comparisonTask']")).toHaveCount(0);
+  await page.route("**/api/master/tasks/1048/comparison-scope", (r) =>
+    r.fulfill({
+      json: {
+        success: true,
+        data: {
+          sourceBucket: "production/media-archive",
+          destBucket: "backup/media-backup",
+          sourcePrefix: "原图/",
+          destPrefix: "备份/",
+          scope: "prefix",
+          selection: { taskId: 1048 },
+        },
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "查看任务 1048" }).click();
+  const link = page.getByRole("link", { name: "比对源和目标" });
+  await expect(link).toHaveAttribute("href", "/tools?comparisonTask=1048");
+  await link.click();
   await expect(page.getByLabel("源前缀")).toHaveValue("原图/");
   await expect(page.getByLabel("目标前缀")).toHaveValue("备份/");
   await page.getByRole("combobox", { name: "比对方式" }).click();
@@ -191,13 +209,25 @@ test("only completed, comparable tasks show the shortcut; opening it makes no co
   expect(calls.filter((c) => c.kind === "start")).toEqual([]);
 });
 
-for (const [locale, account, compare, suffix] of [
-  ["zh-CN", "账号设置", "比对任务 1048", "单位后缀"],
-  ["en-US", "Account settings", "Compare task 1048", "Unit suffix"],
-  ["ja-JP", "アカウント設定", "タスク 1048 を比較", "単位の表記"],
+for (const [locale, account, compare, suffix, detail] of [
+  ["zh-CN", "账号设置", "比对源和目标", "单位后缀", "查看详情"],
+  [
+    "en-US",
+    "Account settings",
+    "Compare source and target",
+    "Unit suffix",
+    "View details",
+  ],
+  [
+    "ja-JP",
+    "アカウント設定",
+    "転送元と転送先を比較",
+    "単位の表記",
+    "詳細を表示",
+  ],
 ]) {
   test(
-    "the unit picker and shortcut fit phone screens in " + locale,
+    "the unit picker and detail-only comparison fit phone screens in " + locale,
     async ({ page }, info) => {
       await page.setViewportSize({ width: 320, height: 722 });
       await arrange(
@@ -211,8 +241,10 @@ for (const [locale, account, compare, suffix] of [
         locale,
       );
       await page.goto("/tasks");
+      const open = page.getByRole("button", { name: detail, exact: true });
+      await expect(open).toBeVisible();
+      await expect(page.locator("a[href*='comparisonTask']")).toHaveCount(0);
       const link = page.getByRole("link", { name: compare });
-      await expect(link).toHaveAttribute("href", "/tools?comparisonTask=1048");
       const fits = () =>
         page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
       expect(await fits()).toBe(true);
@@ -232,6 +264,8 @@ for (const [locale, account, compare, suffix] of [
           animations: "disabled",
         });
       await page.keyboard.press("Escape");
+      await open.click();
+      await expect(link).toHaveAttribute("href", "/tools?comparisonTask=1048");
       await link.scrollIntoViewIfNeeded();
       await expect(link).toBeInViewport({ ratio: 1 });
       if (process.env.CAPTURE_UNITS)

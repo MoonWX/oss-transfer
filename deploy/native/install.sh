@@ -460,6 +460,7 @@ service_name=
 listen=0.0.0.0:1685
 master_url=
 token_stdin=0
+switch_master=0
 upgrade=0
 uninstall=0
 install_queue=0
@@ -503,6 +504,8 @@ Usage: bash install.sh [--role master|agent] [--upgrade] [options]
   --listen HOST:PORT   Master listener (default 0.0.0.0:1685; first install only)
   --master-url URL     Master URL for Agent enrollment or rejoining
   --token-stdin        Read the Agent invitation token from standard input
+  --switch-master      Confirm a fresh Agent for another cluster, keeping old data
+                       Requires a new invitation. --yes alone never switches.
   --service-name NAME  Isolated service name
   --root-dir DIR       Keep programs, configuration and data under one directory
   --install-dir DIR --config-dir DIR --data-dir DIR --backup-dir DIR
@@ -510,7 +513,7 @@ Usage: bash install.sh [--role master|agent] [--upgrade] [options]
   --startup-timeout N  Readiness timeout, 10–600 seconds (default 120)
   --force              Reinstall the same version, or install a version older than
                        the one that last used the existing data
-  --yes                Proceed without interactive confirmation
+  --yes                Skip routine prompts. Switching clusters still needs confirmation.
 
 Uninstall: bash install.sh --uninstall [--role master|agent] [--keep-data] [--dry-run] [--yes]
   --dry-run           Show the uninstall plan without stopping a service or deleting files
@@ -528,6 +531,7 @@ while (($#)); do
       (($# >= 2)) || fail "Missing value: $1"
       key=${1#--}; key=${key//-/_}; printf -v "$key" '%s' "$2"; shift 2 ;;
     --token-stdin) token_stdin=1; shift;;
+    --switch-master) switch_master=1; shift;;
     --upgrade) upgrade=1; shift;;
     --uninstall) uninstall=1; shift;;
     --install-queue) install_queue=1; shift;;
@@ -551,6 +555,10 @@ fi
 export OSS_TRANSFER_INSTALL_LANG=$lang
 [[ -z "$role" || "$role" == master || "$role" == agent ]] || fail 'Role must be master or agent'
 [[ -z "$adopt_config" || "$upgrade" == 0 ]] || fail 'Choose --adopt-config or --upgrade'
+if ((switch_master)); then
+  [[ "$role" == agent && -n "$master_url" && -z "$background_action" ]] && ((upgrade == 0 && force == 0 && uninstall == 0 && install_queue == 0)) ||
+    fail "$(say 'Use --switch-master only with a new Agent invitation, without --upgrade or --force.' '请使用新 Agent 邀请切换集群，去掉 --upgrade 和 --force。')"
+fi
 if ((install_queue)); then
   [[ "${role:-master}" == master && "$source" == auto && "$requested_version" == latest && "$listen" == 0.0.0.0:1685 && "$startup_timeout" == 120 &&
      -z "$adopt_config$release_url$package_dir$master_url$config_dir$data_dir$backup_dir" ]] &&
@@ -1515,6 +1523,43 @@ transfer_prune_state() {
   rmdir -- "$dir" 2>/dev/null || true
 }
 # END embedded data cleanup
+# BEGIN embedded Agent switch
+# shellcheck shell=bash
+# Only a new-cluster enrollment needs this extra confirmation. Console
+# commands pipe the invitation on stdin and already supply --yes.
+transfer_confirm_switch() {
+  local locale=$1 previous=$2 target=$3 allow=$4 response='' question absent cancelled
+  if [[ "$locale" == zh ]]; then
+    if [[ "$previous" == "$target" ]]; then
+      printf '地址仍是 %s，但此 Master 没有原节点的注册记录。\n' "$target" >&2
+    else
+      printf '切换 Agent  %s → %s\n' "$previous" "$target" >&2
+    fi
+    printf '请先停止旧任务。旧数据将保留在本机，新集群不会继承任务和进度。\n' >&2
+    question='确认切换？'
+    absent='请在终端运行并确认切换。无人值守时需明确指定 --switch-master。'
+    cancelled='已取消切换。'
+  else
+    if [[ "$previous" == "$target" ]]; then
+      printf 'Same address (%s), but this Master has no record of the original node.\n' "$target" >&2
+    else
+      printf 'Switch Agent  %s → %s\n' "$previous" "$target" >&2
+    fi
+    printf 'Stop old tasks first. Old data stays on this disk. The new cluster starts without the old tasks or progress.\n' >&2
+    question='Switch to this Master?'
+    absent='Run in a terminal to confirm, or explicitly use --switch-master.'
+    cancelled='Switch cancelled.'
+  fi
+  [[ "$allow" == 1 ]] && return 0
+  if ! { : </dev/tty; } 2>/dev/null; then printf '%s\n' "$absent" >&2; return 1; fi
+  printf '%s [y/N] ' "$question" >&2
+  IFS= read -r response </dev/tty || response=''
+  case "$response" in
+    y|Y|yes|YES|是) return 0;;
+    *) printf '%s\n' "$cancelled" >&2; return 2;;
+  esac
+}
+# END embedded Agent switch
 # Uninstall plans every change before making one: the plan lists what is
 # removed and kept, and nothing outside installer-recorded paths is touched.
 uninstall_targets=()
@@ -2263,6 +2308,11 @@ agent_waiting_for_master=0
 enrollment_requested=0
 enrollment_attempted=0
 enrollment_failed=0
+enrollment_plan=''
+switch_from=''
+switch_token=''
+switch_started=0
+switch_archive=''
 was_enabled=0
 had_unit=0
 [[ ! -f "$unit" ]] || had_unit=1
@@ -2272,7 +2322,13 @@ cleanup() {
   if [[ -n "${queue_stage:-}" ]]; then clean_queue_stage; fi
   rm -rf -- "$work"
   [[ -z "${local_stage:-}" ]] || rm -rf -- "$local_stage"
-  if [[ -n "$backup" && -d "$backup" ]]; then printf 'Backup retained: %s\n' "$backup" >&2; fi
+  if [[ -n "$backup" && -d "$backup" ]]; then
+    if [[ "${enrollment_plan:-}" == switch && "$result" == 0 ]]; then
+      printf '%s: %s\n' "$(say 'Previous configuration' '原配置备份')" "$backup"
+    else
+      printf '%s: %s\n' "$(say 'Backup retained' '已保留备份')" "$backup" >&2
+    fi
+  fi
   return "$result"
 }
 trap cleanup EXIT
@@ -2545,12 +2601,21 @@ for path in "$ready_file" "$ready_file.request" "$ready_file.committed" "$log_fi
   [[ ! -L "$path" && ( ! -e "$path" || -f "$path" ) ]] || fail "Service file is a link or non-file: $path"
 done
 database=$data_dir/$role.db
+if [[ "$role" == agent && ( -e "$data_dir/.oss-transfer-switching" || -L "$data_dir/.oss-transfer-switching" ) ]]; then
+  [[ $(metadata_field "$work/config.tsv" enrollmentPlan) == 1 ]] ||
+    fail "$(say 'Use the current Agent package to recover an interrupted switch.' '上次切换中断，请用新版 Agent 安装包恢复。')"
+  say 'Restoring files from an interrupted Agent switch…' '上次切换中断，正在恢复原 Agent 文件…'
+  OSS_TRANSFER_JOIN_TOKEN='' "$work/$filename" --config "$work/service.json" --rollback-master-switch
+fi
 [[ ! -L "$database" && ( ! -e "$database" || -f "$database" ) ]] || fail 'Database must be a regular file'
 [[ ! -e "$data_dir/CURRENT" && ! -e "$data_dir/rocksdb/CURRENT" ]] || fail 'RocksDB requires an explicit migration; Java data will not be replaced'
 if ((existed)) || [[ -n "$adopt_config" ]]; then [[ -s "$database" ]] || fail 'Existing Go database missing; refusing to initialize an empty replacement'; fi
 # Service-managed data directories do not support an individually mounted DB.
 if [[ "$platform" == linux ]] && command -v mountpoint >/dev/null && mountpoint -q "$database" 2>/dev/null; then fail 'Database file is a mount point'; fi
-if ((yes == 0)); then
+if ((switch_master)) && { ((enrollment_requested == 0)) || [[ ! -s "$database" ]]; }; then
+  fail "$(say 'Switching requires an existing Agent and a new invitation.' '切换集群需要已有 Agent 和新邀请。')"
+fi
+if ((yes == 0 && enrollment_requested == 0)) || [[ "$yes" == 0 && ! -s "$database" ]]; then
   printf '%s %s %s (%s/%s)\n' "$([[ $existed == 1 ]] && printf Upgrade || printf Install)" "$role" "$version" "$platform" "$arch"
   read -r -p 'Continue? [y/N] ' answer </dev/tty
   [[ "$answer" == y || "$answer" == Y ]] || exit 0
@@ -2610,6 +2675,9 @@ check_backup_space() {
   rm -f -- "$probe" || fail "Cannot remove backup directory probe: $backup_dir. The service has not been stopped."
   for path in "$database" "$database.key" "$binary" "${queue_path:-}" "$cli_path" "$cli_path.cluster.json" "$cli_path.local-auth.json" "$data_dir/cli-cluster.json" "$data_dir/cli-local-auth.json"; do
     [[ -f "$path" ]] || continue
+    if [[ "${enrollment_plan:-}" == switch || "${enrollment_plan:-}" == inspect || "${enrollment_plan:-}" == pending ]]; then
+      [[ "$path" != "$database" && "$path" != "$database.key" ]] || continue
+    fi
     size=$(LC_ALL=C ls -ln "$path" | awk '{print $5}')
     [[ "$size" =~ ^[0-9]+$ ]] || fail "Cannot determine backup size: $path"
     required=$((required+(size+1023)/1024))
@@ -2669,7 +2737,9 @@ finish_agent_maintenance() {
 enrollment_advice() {
   local reason
   reason=$(cat "$work/enroll.log" 2>/dev/null) || reason=
-  if grep -q 'HTTP 403' <<< "$reason"; then
+  if grep -q 'does not support Agent enrollment checks' <<< "$reason"; then
+    say 'Update the destination Master and generate a new join command. Keep the original Agent data.' '请先更新目标 Master，再生成加入指令。请保留原 Agent 数据。'
+  elif grep -q 'HTTP 403' <<< "$reason"; then
     say 'The Master rejected the invitation: it is invalid, has expired (invitations are valid for 30 minutes) or was already used by another node. Generate a new join command for this host in Nodes > Add node and run it.' 'Master 拒绝了加入凭证：凭证无效、已过期（有效期 30 分钟）或已被其他节点使用。请在“执行节点 → 添加节点”中为这台主机重新生成加入命令后运行。'
   elif grep -q 'HTTP 409' <<< "$reason"; then
     say 'The Master rejected the join: this node, or another node with the same address, is already registered. A node that is still registered does not need to join again; to rejoin, remove the old node in Nodes first, then generate a new join command.' 'Master 拒绝了加入：此节点或同一地址的其他节点已注册。仍在册的节点无需重新加入；如需重新加入，请先在“执行节点”中移除旧节点，再重新生成加入命令。'
@@ -2679,11 +2749,52 @@ enrollment_advice() {
     say 'Agent data and enrollment state were retained. Fix the problem above, then run the same command again; it retries with the same identity.' '已保留 Agent 数据和注册状态。请解决上述问题后重新运行同一条命令，将以同一身份重试。'
   fi
 }
+# BEGIN Agent enrollment preflight
+# Even a console command containing --yes must not silently replace an Agent.
+check_enrollment() {
+  local mode=$1 plan previous
+  if ! plan=$(trap - ERR; OSS_TRANSFER_JOIN_TOKEN="$TRANSFER_JOIN_TOKEN" "$work/$filename" --config "$work/service.json" --master-url "$master_url" --plan-enrollment "$mode" 2>"$work/enroll.log"); then
+    cat "$work/enroll.log" >&2
+    enrollment_advice >&2
+    return 1
+  fi
+  IFS=$'\t' read -r enrollment_plan previous <<< "$plan"
+  case "${enrollment_plan:-}" in
+    switch)
+      if [[ -n "$switch_from" && "$switch_from" != "$previous" ]]; then
+        say 'The previous Master changed. Run the command again.' '原 Master 已变化，请重新运行安装命令。' >&2
+        return 1
+      fi
+      if [[ -z "$switch_from" ]]; then
+        transfer_confirm_switch "$lang" "$previous" "$master_url" "$switch_master" || return $?
+        switch_from=$previous
+      fi;;
+    inspect) [[ "$mode" == check ]] || return 1;;
+    pending)
+      if ((switch_master)); then
+        say 'Finish the first enrollment without --switch-master.' '请去掉 --switch-master，先完成首次加入。' >&2
+        return 1
+      fi
+      # An unfinished enrollment has no snapshot eligible for automatic pruning.
+      partial_backup=1;;
+    current|rejoin|legacy)
+      if [[ "$enrollment_plan" == legacy && "$switch_master" == 1 ]]; then
+        say 'Update the Master before switching.' '切换前请先更新目标 Master。' >&2
+        return 1
+      fi
+      if [[ -n "$switch_from" ]]; then
+        say 'Agent registration changed. Run the command again.' '节点注册状态已变化，请重新运行安装命令。' >&2
+        return 1
+      fi;;
+    *) say 'Cannot verify Agent registration.' '无法核对节点归属。' >&2; return 1;;
+  esac
+}
+# END Agent enrollment preflight
 rollback() {
-  local result=$?
+  local result=$? restore_ready=1
   trap - ERR INT TERM
   set +e
-  if ((existed)); then printf 'Upgrade failed; restoring the previous installation.\n' >&2; fi
+  if ((existed)); then say 'Restoring the previous installation.' '正在恢复原安装。' >&2; fi
   if [[ -f "$unit" ]] && ! stop_service >/dev/null 2>&1; then
     printf 'Rollback stopped: the service could not be stopped. Current files retained; backup: %s\n' "$backup" >&2
     exit 1
@@ -2696,6 +2807,13 @@ rollback() {
     elif [[ "$queue_path" -ef "$queue_stage/export/oss-transfer-queue" ]]; then
       rm -f -- "$queue_path"
     fi
+  fi
+  if ((${switch_started:-0})); then
+    if ! OSS_TRANSFER_JOIN_TOKEN="$switch_token" "$work/$filename" --config "$work/service.json" --master-url "$master_url" --rollback-master-switch; then
+      say 'Cannot verify the original Agent. Files retained. The service remains stopped.' '无法核对原 Agent，已保留文件，服务保持停止。' >&2
+      exit 1
+    fi
+    enrollment_requested=0
   fi
   if ((cli_changed)); then
     if ((had_cli)); then
@@ -2719,7 +2837,10 @@ rollback() {
     if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then systemctl daemon-reload; fi
     if ((was_active)) && [[ -f "$backup/binary" ]]; then
       if prepare_start && start_service && wait_ready; then finish_agent_maintenance;
-      else printf 'Rollback files restored, but the original service did not become ready. Check %s\n' "$log_file" >&2; fi
+      else
+        restore_ready=0
+        printf '%s: %s\n' "$(say 'Files restored. Original service not ready. Check the log' '文件已恢复，原服务尚未就绪，请查看日志')" "$log_file" >&2
+      fi
     fi
   else
     rm -f "$unit"
@@ -2740,7 +2861,9 @@ rollback() {
       printf 'No database was initialized. Inspect the startup error before retrying.\n' >&2
     fi
   fi
-  if ((enrollment_failed)); then
+  if ((${switch_started:-0} && enrollment_failed == 0 && restore_ready)); then
+    say 'Previous Agent restored. Generate a fresh command if the invitation was used.' '已恢复原 Agent。邀请已使用时，请从新 Master 重新生成加入指令。' >&2
+  elif ((enrollment_failed)); then
     enrollment_advice >&2
   elif ((enrollment_attempted)); then
     say 'The Agent joined the cluster; its data and identity were retained. Fix the problem above, then run the same command again.' 'Agent 已加入集群，数据和身份信息已保留。请解决上述问题后重新运行同一条命令。' >&2
@@ -2760,7 +2883,21 @@ if queue_supported; then
   mkdir -p "$install_dir"
   prepare_queue "$work/$filename" "$work/$cli_filename"
 fi
-if ((existed)); then
+if ((enrollment_requested)) && [[ -s "$database" ]]; then
+  if [[ $(metadata_field "$work/config.tsv" enrollmentPlan) == 1 ]]; then
+    check_enrollment check || { status=$?; if [[ "$status" == 2 ]]; then exit 0; fi; exit 1; }
+    if [[ "${enrollment_plan:-}" == current && -f "$data_dir/cli-cluster.json" && $(config_field "$data_dir/cli-cluster.json" masterUrl) == "$master_url" ]] &&
+       (token_stdin=0; unset TRANSFER_JOIN_TOKEN; installation_current); then
+      say 'Agent already joined this Master.' 'Agent 已加入此 Master。'
+      print_current_installation
+      report_result unchanged
+      exit 0
+    fi
+  elif ((switch_master)) || { [[ -f "$data_dir/cli-cluster.json" ]] && [[ $(config_field "$data_dir/cli-cluster.json" masterUrl) != "$master_url" ]]; }; then
+    fail "$(say 'This package cannot switch Masters. Update the Master and use its new invitation.' '此安装包不支持切换集群。请先更新 Master，再使用新邀请。')"
+  fi
+fi
+if ((existed)) && [[ "${enrollment_plan:-}" != switch && "${enrollment_plan:-}" != inspect ]]; then
   maintain_backups prune || true
 fi
 if ((existed || had_cli || had_cli_sidecars || had_data_cli_connections)) || [[ -n "$adopt_config" ]]; then
@@ -2792,17 +2929,35 @@ if ((existed)); then
     fi
   fi
   trap rollback ERR INT TERM
-  printf "$(say 'Stopping %s before the database backup...' '正在停止 %s，随后备份数据库…')\n" "$service_name"
+  printf "$(say 'Stopping %s...' '正在停止 %s…')\n" "$service_name"
   stop_service
+  if [[ "${enrollment_plan:-}" == inspect ]]; then
+    check_enrollment offline || {
+      status=$?
+      if [[ "$status" == 2 ]]; then
+        enrollment_requested=0
+        if ((was_active)); then prepare_start; start_service; wait_ready; fi
+        trap - ERR INT TERM
+        partial_backup=1 finish_backup
+        exit 0
+      fi
+      false
+    }
+    if [[ "${enrollment_plan:-}" != switch ]]; then (check_backup_space); fi
+  fi
   # Recheck the database lock after stopping the service; a manual process may
   # still own it. Take a consistent snapshot only when all writers are stopped.
-  "$work/$filename" --config "$backup/service.json" --backup-state "$backup/database"
+  if [[ "${enrollment_plan:-}" != switch && "${enrollment_plan:-}" != pending ]]; then
+    "$work/$filename" --config "$backup/service.json" --backup-state "$backup/database"
+  fi
 elif [[ -n "$adopt_config" ]]; then
   backup=$(mktemp -d "$backup_dir/$service_name-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
   owned_backup=$backup
   printf '%s: %s\n' "$(say 'Backup' '备份')" "$backup"
   cp -p "$work/service.json" "$backup/service.json"
-  "$work/$filename" --config "$backup/service.json" --backup-state "$backup/database"
+  if [[ "${enrollment_plan:-}" != switch && "${enrollment_plan:-}" != pending ]]; then
+    "$work/$filename" --config "$backup/service.json" --backup-state "$backup/database"
+  fi
 fi
 if ((had_cli || had_cli_sidecars || had_data_cli_connections)); then
   if [[ -z "$backup" ]]; then
@@ -2836,19 +2991,39 @@ if [[ "$install_dir" == "$root_dir/$role/bin" && "$config_dir" == "$root_dir/$ro
   printf 'rootDir\t%s\n' "$root_dir" >> "$metadata"
 fi
 if ((enrollment_requested)); then
-  if ((existed)) || [[ -n "$adopt_config" ]]; then
-    say 'Rejoining the Agent to the cluster...' '正在将 Agent 重新加入集群…'
-  fi
-  # A join may commit on the Master even when its response is lost. Keep the
-  # durable pending/new identity on failure so the next attempt is idempotent.
-  enrollment_attempted=1
-  # The Agent's explanation decides the advice if the join fails.
-  if ! OSS_TRANSFER_JOIN_TOKEN="$TRANSFER_JOIN_TOKEN" "$binary" --config "$config" --master-url "$master_url" --enroll-only 2> "$work/enroll.log"; then
+  if [[ "${enrollment_plan:-}" == switch ]]; then
+    switch_token=$TRANSFER_JOIN_TOKEN
+    switch_started=1
+    say 'Joining the new Master…' '正在加入新集群…'
+    if ! OSS_TRANSFER_JOIN_TOKEN="$switch_token" "$work/$filename" --config "$work/service.json" --master-url "$master_url" --switch-master >"$work/switch.path" 2>"$work/enroll.log"; then
+      cat "$work/enroll.log" >&2
+      enrollment_failed=1
+      false
+    fi
+    switch_archive=$(cat "$work/switch.path")
+    printf '%s: %s\n' "$(say 'Previous Agent data' '原 Agent 数据')" "$switch_archive"
+    # The new service publishes its own connection and administrative grant.
+    rm -f -- "$cli_path.cluster.json" "$cli_path.local-auth.json"
+  else
+    if ((existed)) || [[ -n "$adopt_config" ]]; then
+      say 'Rejoining the Agent to the cluster...' '正在将 Agent 重新加入集群…'
+    fi
+    # A join may commit on the Master even when its response is lost. Keep the
+    # durable pending/new identity on failure so the next attempt is idempotent.
+    enrollment_attempted=1
+    enrollment_args=(--enroll-only)
+    if [[ "${enrollment_plan:-}" == rejoin || "${enrollment_plan:-}" == current ]]; then
+      enrollment_args=(--reconnect-master "${enrollment_plan:-}")
+      if [[ "${enrollment_plan:-}" == current ]]; then enrollment_attempted=0; fi
+    fi
+    # The Agent's explanation decides the advice if the join fails.
+    if ! OSS_TRANSFER_JOIN_TOKEN="$TRANSFER_JOIN_TOKEN" "$binary" --config "$config" --master-url "$master_url" "${enrollment_args[@]}" 2> "$work/enroll.log"; then
+      cat "$work/enroll.log" >&2
+      enrollment_failed=1
+      false
+    fi
     cat "$work/enroll.log" >&2
-    enrollment_failed=1
-    false
   fi
-  cat "$work/enroll.log" >&2
 fi
 unset TRANSFER_JOIN_TOKEN
 if ((background)); then
@@ -2919,8 +3094,9 @@ if [[ "$platform" == linux && "${background:-0}" == 0 ]]; then
 fi
 trap - ERR INT TERM
 finish_agent_maintenance
+unset switch_token
 if commit_start; then
-  finish_backup
+  if [[ "${enrollment_plan:-}" != switch ]]; then finish_backup; fi
   if ((cli_migrated)); then rm -f "$previous_cli" "$previous_cli.cluster.json" "$previous_cli.local-auth.json"; fi
 fi
 if ! publish_master_packages; then

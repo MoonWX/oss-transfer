@@ -80,6 +80,24 @@ From the CLI, `oss-transfer-cli agent invite` prints the same commands; see [CLI
 
 <p align="center"><img src="images/join-command.en.png" width="720" alt="Add node dialog with the join command and the copy button highlighted"></p>
 
+### Switch an Agent to another Master
+
+Keep the existing installation, directories and service name. For a software upgrade only, use `--upgrade` without an invitation.
+
+1. Check that the old tasks on this node have finished or stopped. A new cluster cannot resume them.
+2. On the destination Master, open **Execution nodes → Add node** and generate a join command. Run it on the original host using the same installation method, account and any custom paths.
+3. The installer checks the registration first. If asked to switch clusters, verify the addresses and enter `y`. Press Enter to cancel. Check that the node is online under **Execution nodes** on the destination Master.
+
+| Registration | Installer action |
+| --- | --- |
+| The original Master still recognizes the node | Keep the identity and data. If the address changed, verify the original registration before updating the connection. |
+| The original Master previously removed this node | Rejoin with a fresh invitation and keep the local data. |
+| The destination Master has no record of the node | Require confirmation even at the same address. Preserve the old data and join with a new identity. If you expected the original cluster, cancel and check the Master database. |
+
+The installer renames the database, key and related state within the data directory into `.oss-transfer-switch-<id>/previous` and prints the path. The old data still occupies disk space. The switch avoids a second copy of the database. The new Agent uses the same service name and paths. A Master on the same host and files already transferred stay in place. If the native service fails to start, the installer attempts to restore the previous service and data. Generate a fresh command if the invitation was used.
+
+Neither `--yes` nor `-Yes` authorizes a cluster change. For unattended operation, first check that the old tasks can stop, then explicitly supply `--switch-master` or `-SwitchMaster` on Windows with a new invitation. If the installer reports that the version is too old, update the destination Master and package first. For manual deployments, use the [run script](../README.md). For containers, see [Docker Compose](docker-compose.md#the-linux-compose-installer).
+
 ## Other systems
 
 ### Linux without systemd

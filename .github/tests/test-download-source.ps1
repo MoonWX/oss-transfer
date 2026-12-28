@@ -6,7 +6,7 @@ $installer = Join-Path $PSScriptRoot '../../deploy/native/Install.ps1'
 $tokens=$null; $parseErrors=$null
 $ast = [Management.Automation.Language.Parser]::ParseFile($installer,[ref]$tokens,[ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$names = @('Resolve-InstallLanguage','Get-InstallText','Test-OlderRelease','Get-RecordedVersion','Get-MasterAccessUrl','Show-MasterAccess','Show-InstallationSummary','Show-InitialCredentials','Normalize-ReleaseVersion','Normalize-ReleaseUrl','Test-MasterPackageUrl','Test-ReleaseDownloadUrl','Invoke-SourceRequest','Get-PublicIPCountry','Get-SourceMetadata','Resolve-DownloadSource','Get-RegularZipEntry','Read-ZipEntryText','Get-ZipEntryHash','New-ArchiveManifest','Add-InstallerAsset','New-GitHubPackage','Test-LocalReleaseFile','Find-LocalPackageDirectory','New-LocalPackage','Fetch','Prepare-MasterPackages','Assert-BackupSpace','Maintain-Backups','Commit-Start','Write-UTF8','Assert-DirectoryPath','Assert-RegularFile','Read-PublishedMasterOrigin','Read-InstallationRoot','Resolve-LocalAgentRoot','Protect-File','Protect-Directory','Resolve-BackupDirectory','Prepare-BackupDirectory','New-TemporaryBackup','Remove-TemporaryBackup','Finish-TemporaryBackup')
+$names = @('Get-AgentPlan','Resolve-InstallLanguage','Get-InstallText','Test-OlderRelease','Get-RecordedVersion','Get-MasterAccessUrl','Show-MasterAccess','Show-InstallationSummary','Show-InitialCredentials','Normalize-ReleaseVersion','Normalize-ReleaseUrl','Test-MasterPackageUrl','Test-ReleaseDownloadUrl','Invoke-SourceRequest','Get-PublicIPCountry','Get-SourceMetadata','Resolve-DownloadSource','Get-RegularZipEntry','Read-ZipEntryText','Get-ZipEntryHash','New-ArchiveManifest','Add-InstallerAsset','New-GitHubPackage','Test-LocalReleaseFile','Find-LocalPackageDirectory','New-LocalPackage','Fetch','Prepare-MasterPackages','Assert-BackupSpace','Maintain-Backups','Commit-Start','Write-UTF8','Assert-DirectoryPath','Assert-RegularFile','Read-PublishedMasterOrigin','Read-InstallationRoot','Resolve-LocalAgentRoot','Protect-File','Protect-Directory','Resolve-BackupDirectory','Prepare-BackupDirectory','New-TemporaryBackup','Remove-TemporaryBackup','Finish-TemporaryBackup')
 $names += @('Remove-InstalledFile','Assert-RequestedRelease','New-LocalAgentCheck','Get-LocalAgentMembership')
 foreach ($definition in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $names},$true)) {
     . ([ScriptBlock]::Create($definition.Extent.Text))
@@ -75,6 +75,8 @@ $freshConfig=Join-Path $work 'fresh.json'; Copy-Item $config $freshConfig
 $ServiceName='FixtureAgent'; $service=$true; $hadBinary=$true; $hadCli=$true; $hadCliSidecars=$false; $hadDataCLIConnections=$false
 $cliChanged=$false; $changed=$false; $installationSucceeded=$false; $agentMaintenanceStarted=$false; $script:agentWaitingForMaster=$false; $enrollmentAttempted=$false
 $enrollmentJoined=$false; $script:enrollmentOutput=''
+$enrollmentPlan=if($Scenario -like '*-switch-*'){'switch'}else{''}
+$switchStarted=$false; $switchToken=''
 $backup=$null; $hadDatabaseBackup=$false; $wasRunning=$false; $oldService=$null; $script:logFile=Join-Path $DataDir 'service.log'
 $script:events=[Collections.Generic.List[string]]::new(); $script:readyCalls=0
 $MasterUrl=if($Scenario -eq 'missing-master'){''}else{'http://master.invalid:1688'}
@@ -112,6 +114,17 @@ function Invoke-Native($Executable,[string[]]$Arguments) {
         $script:events.Add('restore')
         $source=$Arguments[[Array]::IndexOf($Arguments,'--restore-state')+1]
         Copy-Item (Join-Path $source 'agent.db') $database -Force
+    } elseif($Arguments -contains '--switch-master') {
+        $script:events.Add('switch')
+        if($env:OSS_TRANSFER_JOIN_TOKEN -cne 'fixture-invitation'){throw 'Switch credential missing.'}
+        Move-Item -LiteralPath $database -Destination ($database+'.previous')
+        [IO.File]::WriteAllText($database,'new-cluster')
+        return ($database+'.previous')
+    } elseif($Arguments -contains '--rollback-master-switch') {
+        $script:events.Add('undo-switch')
+        if($env:OSS_TRANSFER_JOIN_TOKEN -cne 'fixture-invitation'){throw 'Rollback credential missing.'}
+        Move-Item -LiteralPath $database -Destination ($database+'.incoming')
+        Move-Item -LiteralPath ($database+'.previous') -Destination $database
     } elseif($Arguments -contains '--enroll-only') {
         $script:events.Add('enroll')
         if($env:OSS_TRANSFER_JOIN_TOKEN -cne 'fixture-invitation'){throw 'Join credential was not forwarded.'}
@@ -337,6 +350,52 @@ $script:logFile=$masterLog; $script:startupLogLines=1
             $env:ProgramFiles=$savedProgramFiles
             $env:NO_PROXY=$previousNoProxy
             Remove-Item Env:OSS_TRANSFER_FIXTURE_AGENT_FAIL -ErrorAction SilentlyContinue
+        }
+    }
+    Check 'Agent switch preflight keeps credentials private and protects pending enrollment' {
+        $candidate = 'fixture.exe'
+        $sourceConfig = 'fixture.json'
+        $Lang = 'en'
+        $MasterUrl = 'http://master.invalid:1685'
+        $Yes = $true
+        $SwitchMaster = $true
+        function Invoke-Enrollment($Driver,$Arguments) {
+            Assert ($env:OSS_TRANSFER_JOIN_TOKEN -ceq 'fixture-invitation') 'The invitation was not available to the Agent.'
+            Assert ($Arguments -notcontains 'fixture-invitation' -and $Arguments -contains '--plan-enrollment') 'The invitation appeared on the command line.'
+            if ($reply -eq 'failure') { $script:enrollmentOutput='HTTP 403'; throw 'failed' }
+            return $reply
+        }
+        $originalToken = $env:TRANSFER_JOIN_TOKEN
+        try {
+            $env:TRANSFER_JOIN_TOKEN='fixture-invitation'
+            $reply="switch`t$MasterUrl"
+            Assert ((Get-AgentPlan 'check') -eq 'switch') 'A rebuilt Master at the original address was ignored.'
+            Assert ($script:enrollmentOrigin -eq $MasterUrl) 'The old Master origin was lost.'
+            $reply="inspect`t"
+            Assert ((Get-AgentPlan 'check') -eq 'inspect') 'Missing local grant must defer to offline inspection.'
+            Reject { Get-AgentPlan 'offline' } 'Invalid Agent enrollment plan'
+            $reply="pending`t$MasterUrl"
+            Reject { Get-AgentPlan 'check' } 'Finish the first enrollment'
+            $reply="legacy`t$MasterUrl"
+            Reject { Get-AgentPlan 'check' } 'Update the Master'
+            $reply='failure'
+            Reject { Get-AgentPlan 'check' } 'Invalid or expired'
+            Assert (-not $env:OSS_TRANSFER_JOIN_TOKEN) 'An invitation leaked after failed preflight.'
+        } finally {
+            $env:TRANSFER_JOIN_TOKEN=$originalToken
+        }
+    }
+    Check 'Agent switch avoids copying the old database and rolls back a failed start' {
+        foreach ($mode in @('existing','adopt')) {
+            $result=Invoke-AgentInstallFixture ($mode+'-switch-success')
+            Assert (-not $result.failure) "Switch failed: $($result.failure)"
+            Assert (($result.events -join ',') -eq 'stop,switch,start,success,finish') "Unexpected switch sequence: $($result.events)"
+            Assert ($result.database -ceq 'new-cluster') 'The switch reused the old database.'
+            $result=Invoke-AgentInstallFixture ($mode+'-switch-ready-failure')
+            Assert ($result.failure -eq 'fixture startup failure') 'A failed first start was hidden.'
+            Assert ($result.database -ceq 'old-identity|retained-task') 'Rollback did not restore the original Agent.'
+            Assert ($result.events -contains 'undo-switch' -and $result.events -notcontains 'backup') 'Expected a reversible switch without copying the database.'
+            Assert ($result.binary -ceq 'old-binary' -and $result.cli -ceq 'old-cli') 'Rollback did not restore programs.'
         }
     }
     Check 'Agent rejoin replaces revoked identity after backup and preserves task data' {

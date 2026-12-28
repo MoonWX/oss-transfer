@@ -19,6 +19,8 @@ param(
     [string]$ServiceName,
     [string]$Listen = '0.0.0.0:1685',
     [string]$MasterUrl,
+    [string]$JoinUrl,
+    [switch]$SwitchMaster,
     [switch]$Upgrade,
     [switch]$Uninstall,
     [switch]$KeepData,
@@ -613,7 +615,7 @@ if (-not $RootDir) { $RootDir = Join-Path $env:ProgramData 'OSS Transfer' }
 if (($KeepData -or $DryRun) -and -not $Uninstall) { throw '-KeepData and -DryRun require -Uninstall.' }
 if (-not $Yes -and -not $Uninstall -and -not $Upgrade -and -not $Role -and
     @($PSBoundParameters.Keys | Where-Object { $_ -notin @('Lang','RootDir') }).Count -eq 0) {
-    $choice = Read-Host (Get-InstallText '1 Install or repair / 2 Uninstall [1]' '1 安装或修复 / 2 卸载 [1]')
+    $choice = Read-Host (Get-InstallText '1 Install or repair / 2 Uninstall / 3 Join or switch Master [1]' '1 安装或修复 / 2 卸载 / 3 加入或切换集群 [1]')
     if ($choice -eq '2') {
         $choice = Read-Host (Get-InstallText '1 Master / 2 Agent / 3 Both' '1 主节点 / 2 执行节点 / 3 两者')
         switch ($choice) { '1' { $Role='master' } '2' { $Role='agent' } '3' { $Role='' } default { throw 'Choose 1, 2 or 3.' } }
@@ -621,7 +623,23 @@ if (-not $Yes -and -not $Uninstall -and -not $Upgrade -and -not $Role -and
         if ($choice -notin @('','1','2')) { throw 'Choose 1 or 2.' }
         $KeepData = $choice -ne '2'
         $Uninstall = $true
-    } elseif ($choice -notin @('','1')) { throw 'Choose 1 or 2.' }
+    } elseif ($choice -eq '3') {
+        $secret = Read-Host (Get-InstallText 'Paste the Agent invitation link' '粘贴 Agent 邀请链接') -AsSecureString
+        $JoinUrl = [Net.NetworkCredential]::new('', $secret).Password
+        if (-not $JoinUrl) { throw (Get-InstallText 'No invitation entered.' '未输入邀请链接。') }
+    } elseif ($choice -notin @('','1')) { throw 'Choose 1, 2 or 3.' }
+}
+if ($JoinUrl) {
+    if ($MasterUrl -or $env:TRANSFER_JOIN_TOKEN -or ($Role -and $Role -ne 'agent') -or $Upgrade -or $Uninstall -or
+        $WithAgent -or $WithoutAgent -or $JoinUrl -cnotmatch '^(https?://[^/?#@\s\\]+)/api/agents/bootstrap/([A-Za-z0-9_-]+)(?:\?(?:lang|platform|method|source)=[\w-]+(?:&(?:lang|platform|method|source)=[\w-]+)*)?$') {
+        throw (Get-InstallText 'Use only the Agent invitation link from Nodes > Add node.' '请使用“执行节点 → 添加节点”中的邀请链接。')
+    }
+    $Role = 'agent'
+    $MasterUrl = $Matches[1]
+    $env:TRANSFER_JOIN_TOKEN = $Matches[2]
+}
+if ($SwitchMaster -and ($Role -ne 'agent' -or -not $MasterUrl -or -not $env:TRANSFER_JOIN_TOKEN -or $Upgrade -or $Force -or $Uninstall)) {
+    throw (Get-InstallText 'Use -SwitchMaster with a new Agent invitation, without -Upgrade or -Force.' '请使用新 Agent 邀请切换集群，去掉 -Upgrade 和 -Force。')
 }
 if ($Uninstall) {
     foreach ($key in $PSBoundParameters.Keys) {
@@ -944,6 +962,9 @@ $agentMaintenanceStarted = $false
 $script:agentWaitingForMaster = $false
 $enrollmentAttempted = $false
 $enrollmentJoined = $false
+$enrollmentPlan = ''
+$switchStarted = $false
+$switchToken = ''
 $script:enrollmentOutput = ''
 $backup = $null
 $script:ownedBackup = $null
@@ -992,6 +1013,42 @@ function Invoke-Enrollment([string]$Executable,[string[]]$Arguments) {
     $script:enrollmentOutput = $messages -join "`n"
     foreach ($message in $messages) { Write-Host $message }
     if ($null -eq $exitCode -or $exitCode -ne 0) { throw "Native command failed (exit $exitCode)." }
+    return @($streams | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
+}
+function Get-AgentPlan([string]$Mode) {
+    $env:OSS_TRANSFER_JOIN_TOKEN = $env:TRANSFER_JOIN_TOKEN
+    try {
+        $result = @(Invoke-Enrollment $candidate @('--config',$sourceConfig,'--master-url',$MasterUrl,'--plan-enrollment',$Mode))
+    } catch {
+        if ($script:enrollmentOutput -match 'HTTP 403') { throw (Get-InstallText 'Invalid or expired invitation. Generate a new command in Nodes > Add node.' '邀请无效或已过期，请在“执行节点 → 添加节点”生成新命令。') }
+        if ($script:enrollmentOutput -match 'HTTP 409') { throw (Get-InstallText 'The address is already taken. Use a different node address.' '节点地址已被占用，请换一个地址。') }
+        throw (Get-InstallText 'Cannot check the invitation. Check the Master address and version.' '无法核验邀请，请检查 Master 地址和版本。')
+    } finally { Remove-Item Env:OSS_TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue }
+    if ($result.Count -ne 1) { throw 'Invalid Agent enrollment plan.' }
+    $pair = $result[0] -split "`t",2
+    if ($pair.Count -ne 2 -or $pair[0] -notin @('current','rejoin','legacy','inspect','switch','pending') -or ($Mode -eq 'offline' -and $pair[0] -eq 'inspect')) {
+        throw 'Invalid Agent enrollment plan.'
+    }
+    $script:enrollmentOrigin = $pair[1]
+    if ($pair[0] -eq 'pending' -and $SwitchMaster) {
+        throw (Get-InstallText 'Finish the first enrollment without -SwitchMaster.' '请去掉 -SwitchMaster，先完成首次加入。')
+    }
+    if ($pair[0] -eq 'legacy' -and $SwitchMaster) {
+        throw (Get-InstallText 'Update the Master before switching.' '切换前请先更新目标 Master。')
+    }
+    if ($pair[0] -eq 'switch') {
+        if ($pair[1] -ceq $MasterUrl) {
+            Write-Host ((Get-InstallText 'Same address ({0}), but this Master has no record of the original node.' '地址仍是 {0}，但此 Master 没有原节点的注册记录。') -f $MasterUrl)
+        } else {
+            Write-Host ((Get-InstallText 'Switch Agent  {0} → {1}' '切换 Agent  {0} → {1}') -f $pair[1],$MasterUrl)
+        }
+        Write-Warning (Get-InstallText 'Stop old tasks first. Old data stays on this disk. The new cluster starts without the old tasks or progress.' '请先停止旧任务。旧数据将保留在本机，新集群不会继承任务和进度。')
+        if (-not $SwitchMaster) {
+            if ([Console]::IsInputRedirected) { throw (Get-InstallText 'Confirm from a terminal or explicitly use -SwitchMaster.' '请在终端运行并确认切换。无人值守时需明确指定 -SwitchMaster。') }
+            if ((Read-Host (Get-InstallText 'Switch to this Master? [y/N]' '确认切换？[y/N]')) -notmatch '^(y|yes|是)$') { return 'cancel' }
+        }
+    }
+    return $pair[0]
 }
 function Prepare-MasterPackages {
     if ($Role -ne 'master') { return }
@@ -1070,6 +1127,7 @@ function Assert-BackupSpace([long]$Required,[long]$Available) {
 function Test-BackupSpace {
     $required = [long](64MB)
     foreach ($path in @($database,($database+'.key'),$binary,$CliPath,($CliPath+'.cluster.json'),($CliPath+'.local-auth.json'),(Join-Path $DataDir 'cli-cluster.json'),(Join-Path $DataDir 'cli-local-auth.json'))) {
+        if ($enrollmentPlan -in @('switch','inspect','pending') -and $path -in @($database,($database+'.key'))) { continue }
         if (Test-Path -LiteralPath $path -PathType Leaf) { $required += (Get-Item -LiteralPath $path).Length }
     }
     $driveRoot = [IO.Path]::GetPathRoot($BackupDir)
@@ -1103,7 +1161,7 @@ function New-TemporaryBackup {
     Write-Host ((Get-InstallText 'Temporary backup: {0}' '临时备份：{0}') -f $path)
     return $path
 }
-function Remove-TemporaryBackup {
+function Remove-TemporaryBackup([switch]$AfterCancellation) {
     try {
         if (-not $backup -or $backup -cne $script:ownedBackup -or -not (Split-Path $backup -Parent).Equals($BackupDir,[StringComparison]::OrdinalIgnoreCase)) {
             throw 'Temporary backup does not belong to this installation attempt.'
@@ -1112,7 +1170,8 @@ function Remove-TemporaryBackup {
         # First-time CLI replacement and adoption do not have complete managed
         # installation metadata. Only remove their exact, newly created files.
         foreach ($file in @(Get-ChildItem -LiteralPath $backup -Force)) {
-            if ($file.Name -notin @('database','database.key','service.json','binary.exe','cli.exe','cli.cluster.json','cli.local-auth.json','data-cli.cluster.json','data-cli.local-auth.json')) { throw 'Unexpected temporary backup contents.' }
+            if ($file.Name -notin @('database','database.key','service.json','binary.exe','cli.exe','cli.cluster.json','cli.local-auth.json','data-cli.cluster.json','data-cli.local-auth.json') -and
+                -not ($AfterCancellation -and $file.Name -in @('install.json','service-record.json'))) { throw 'Unexpected temporary backup contents.' }
             Assert-RegularFile $file.FullName
         }
         Remove-Item -LiteralPath $backup -Recurse -Force
@@ -1129,6 +1188,10 @@ function Finish-TemporaryBackup {
         return
     }
     if (-not $backup) { return }
+    if ((Get-Variable switchStarted -ValueOnly -ErrorAction SilentlyContinue) -or (Get-Variable enrollmentPlan -ValueOnly -ErrorAction SilentlyContinue) -eq 'pending') {
+        Write-Host ((Get-InstallText 'Previous configuration: {0}' '原配置备份：{0}') -f $backup)
+        return
+    }
     if ($existing) {
         Maintain-Backups 'complete'
         if ($script:backupMaintenanceSucceeded -and -not $script:agentWaitingForMaster) { Maintain-Backups 'prune' }
@@ -1426,6 +1489,12 @@ try {
         if ($fields.serviceName -ne $ServiceName -or $fields.dataDirectory -ne $DataDir) { throw 'Configured service/data paths differ; use matching installer arguments.' }
         $script:readyFile = $fields.readyFile
         $script:logFile = $fields.logFile
+        if ($Role -eq 'agent' -and (Test-Path -LiteralPath (Join-Path $DataDir '.oss-transfer-switching'))) {
+            if ($fields['enrollmentPlan'] -ne '1') { throw (Get-InstallText 'Use the current Agent package to recover an interrupted switch.' '上次切换中断，请用新版 Agent 安装包恢复。') }
+            Write-Host (Get-InstallText 'Restoring files from an interrupted Agent switch...' '上次切换中断，正在恢复原 Agent 文件…')
+            Remove-Item Env:OSS_TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
+            Invoke-Native $candidate @('--config',$sourceConfig,'--rollback-master-switch') | Out-Null
+        }
         Assert-RegularFile $database
         if ((Get-Item -LiteralPath $database).Length -eq 0) { throw 'Existing Go database is empty; refusing to initialize a replacement.' }
         if ($AdoptConfig) {
@@ -1444,10 +1513,31 @@ try {
     }
     if ((Test-Path (Join-Path $DataDir 'CURRENT')) -or (Test-Path (Join-Path $DataDir 'rocksdb\CURRENT'))) { throw 'RocksDB requires an explicit migration.' }
     $confirmation = if ($recordedVersion) { (Get-InstallText 'Install {0} {1}, replacing {2}? [y/N]' '安装 {0} {1}，替换当前的 {2}？[y/N]') -f $Role,$version,$recordedVersion } else { (Get-InstallText 'Install {0} {1}? [y/N]' '安装 {0} {1}？[y/N]') -f $Role,$version }
-    if (-not $Yes -and (Read-Host $confirmation) -notmatch '^[yY]$') { return }
+    if ($SwitchMaster -and -not ($existing -or $AdoptConfig)) {
+        throw (Get-InstallText 'Switching requires an existing Agent.' '未找到需要切换的 Agent。')
+    }
+    if (($existing -or $AdoptConfig) -and $enrollmentRequested) {
+        if ($fields['enrollmentPlan'] -eq '1') {
+            $enrollmentPlan = Get-AgentPlan 'check'
+            if ($enrollmentPlan -eq 'cancel') { Write-Host (Get-InstallText 'Switch cancelled.' '已取消切换。'); return }
+            if ($enrollmentPlan -eq 'current' -and $script:enrollmentOrigin -ceq $MasterUrl -and $existing -and
+                $service -and $service.Status -eq 'Running' -and $hadBinary -and $hadCli -and -not $Force -and
+                (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -eq $record[5] -and
+                (Get-FileHash -LiteralPath $CliPath -Algorithm SHA256).Hash -eq $cliRecord[5]) {
+                Write-Host (Get-InstallText 'Agent already joined this Master.' 'Agent 已加入此 Master。')
+                return
+            }
+        } else {
+            $connection = Join-Path $DataDir 'cli-cluster.json'
+            if ($SwitchMaster -or ((Test-Path -LiteralPath $connection) -and (Get-Content -LiteralPath $connection -Raw | ConvertFrom-Json).masterUrl -cne $MasterUrl)) {
+                throw (Get-InstallText 'This package cannot switch Masters. Update the Master and use its new invitation.' '此安装包不支持切换集群。请先更新 Master，再使用新邀请。')
+            }
+        }
+    }
+    if (-not $Yes -and $enrollmentPlan -notin @('switch','inspect') -and (Read-Host $confirmation) -notmatch '^[yY]$') { return }
     if ($existing -or $AdoptConfig -or $hadCli -or $hadCliSidecars -or $hadDataCLIConnections) {
         Prepare-BackupDirectory
-        if ($existing) { Maintain-Backups 'prune' }
+        if ($existing -and $enrollmentPlan -notin @('switch','inspect')) { Maintain-Backups 'prune' }
         Test-BackupSpace
     }
     foreach ($path in $directories) { Protect-Directory $path }
@@ -1473,10 +1563,8 @@ try {
             }
         }
         $changed = $true
-        Write-Host ((Get-InstallText 'Stopping {0} before the database backup...' '正在停止 {0}，随后备份数据库...') -f $ServiceName)
+        Write-Host ((Get-InstallText 'Stopping {0}...' '正在停止 {0}...') -f $ServiceName)
         Stop-OwnedService
-        Invoke-Native $candidate @('--config',(Join-Path $backup 'service.json'),'--backup-state',(Join-Path $backup 'database')) | Out-Null
-        $hadDatabaseBackup = $true
     } elseif ($AdoptConfig) {
         $backup = New-TemporaryBackup
         Copy-Item -LiteralPath $freshConfig -Destination (Join-Path $backup 'service.json')
@@ -1487,8 +1575,23 @@ try {
             $changed = $true
             Stop-OwnedService
         }
-        Invoke-Native $candidate @('--config',$freshConfig,'--backup-state',(Join-Path $backup 'database')) | Out-Null
-        $hadDatabaseBackup = $true
+    }
+    if ($existing -or $AdoptConfig) {
+        if ($enrollmentPlan -eq 'inspect') {
+            $enrollmentPlan = Get-AgentPlan 'offline'
+            if ($enrollmentPlan -eq 'cancel') {
+                if ($wasRunning) { Prepare-Start; Start-Service -Name $ServiceName; Wait-Ready }
+                $changed = $false
+                if ($backup) { Remove-TemporaryBackup -AfterCancellation }
+                Write-Host (Get-InstallText 'Switch cancelled.' '已取消切换。')
+                return
+            }
+            if ($enrollmentPlan -ne 'switch') { Test-BackupSpace }
+        }
+        if ($enrollmentPlan -notin @('switch','pending')) {
+            Invoke-Native $candidate @('--config',(Join-Path $backup 'service.json'),'--backup-state',(Join-Path $backup 'database')) | Out-Null
+            $hadDatabaseBackup = $true
+        }
     }
     if ($hadCli -or $hadCliSidecars -or $hadDataCLIConnections) {
         if (-not $backup) {
@@ -1513,13 +1616,26 @@ try {
         $installationRecord.rootDir = $RootDir
     }
     Write-UTF8 $metadata ($installationRecord | ConvertTo-Json)
-    if ($enrollmentRequested) {
+    if ($enrollmentPlan -eq 'switch') {
+        $switchToken = $env:TRANSFER_JOIN_TOKEN
+        $env:OSS_TRANSFER_JOIN_TOKEN = $switchToken
+        $switchStarted = $true
+        Write-Host (Get-InstallText 'Joining the new Master...' '正在加入新集群...')
+        $archive = Invoke-Enrollment $candidate @('--config',$config,'--master-url',$MasterUrl,'--switch-master')
+        Write-Host ((Get-InstallText 'Previous Agent data: {0}' '原 Agent 数据：{0}') -f $archive)
+        foreach ($suffix in @('.cluster.json','.local-auth.json')) {
+            if (Test-Path -LiteralPath ($CliPath+$suffix)) { Remove-InstalledFile ($CliPath+$suffix) }
+        }
+    } elseif ($enrollmentRequested) {
         if ($existing -or $AdoptConfig) { Write-Host (Get-InstallText 'Rejoining this Agent to the cluster...' '正在将本机 Agent 重新加入集群...') }
         $env:OSS_TRANSFER_JOIN_TOKEN = $env:TRANSFER_JOIN_TOKEN
         # Join may have reached the Master even if its response is lost. Keep the
         # new or pending identity if any later installation step needs rollback.
-        $enrollmentAttempted = $true
-        Invoke-Enrollment $binary @('--config',$config,'--master-url',$MasterUrl,'--enroll-only')
+        $enrollmentAttempted = $enrollmentPlan -ne 'current'
+        $joinArgs = @('--config',$config,'--master-url',$MasterUrl)
+        if ($enrollmentPlan -in @('current','rejoin')) { $joinArgs += @('--reconnect-master',$enrollmentPlan) }
+        else { $joinArgs += '--enroll-only' }
+        Invoke-Enrollment $binary $joinArgs | Out-Null
         $enrollmentJoined = $true
     }
     Remove-Item Env:TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
@@ -1565,6 +1681,12 @@ try {
         Write-Warning (Get-InstallText 'Installation failed; restoring the previous installation.' '安装失败，正在恢复原有安装。')
         try {
             Stop-OwnedService
+            if ($switchStarted) {
+                $env:OSS_TRANSFER_JOIN_TOKEN = $switchToken
+                Invoke-Native $candidate @('--config',$config,'--master-url',$MasterUrl,'--rollback-master-switch') | Out-Null
+                Remove-Item Env:OSS_TRANSFER_JOIN_TOKEN -ErrorAction SilentlyContinue
+                Write-Host (Get-InstallText 'Previous Agent data restored. Generate a fresh command if the invitation was used.' '已恢复原 Agent 数据。邀请已使用时，请从新 Master 重新生成加入指令。')
+            }
             if ($cliChanged) {
                 if ($hadCli) { Copy-Item -LiteralPath (Join-Path $backup 'cli.exe') -Destination $CliPath -Force }
                 else { Remove-Item -LiteralPath $CliPath -Force }
@@ -1661,12 +1783,12 @@ if ($installationSucceeded -and $Role -eq 'master' -and $WithAgent) {
             $agentData = $agentSettings.dataDirectory
             $agentService = $agentSettings.serviceName
             $grantPath = Join-Path $agentData 'cli-local-auth.json'
-            Assert-RegularFile $grantPath
-            $grant = Get-Content -LiteralPath $grantPath -Raw | ConvertFrom-Json
             try {
+                Assert-RegularFile $grantPath
+                $grant = Get-Content -LiteralPath $grantPath -Raw | ConvertFrom-Json
                 $membership = Get-LocalAgentMembership $localMaster $grant.token
                 if (-not $membership.success -or $membership.user.username -notlike 'local:agent:*') { throw 'Agent identity not recognized.' }
-            } catch { throw 'The existing local Agent could not be verified as a member of this Master. Its data was left unchanged.' }
+            } catch { throw (Get-InstallText 'The existing local Agent could not be verified as a member of this Master. Its data was left unchanged. Run a new join command from Nodes > Add node, or use -WithoutAgent for a standalone Master.' '无法确认本机 Agent 属于此集群，已保留数据。请在“执行节点 → 添加节点”生成新命令并运行。仅安装 Master 请用 -WithoutAgent。') }
         }
         $agentArguments = @{Role='agent'; RootDir=$agentRoot; InstallDir=$agentInstall; ConfigDir=(Split-Path $agentConfig -Parent); DataDir=$agentData; ServiceName=$agentService; MasterUrl=$localMaster; Lang=$Lang; Yes=$true; StartupTimeout=$StartupTimeout}
         $cached = Join-Path $DataDir 'packages'

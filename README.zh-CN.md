@@ -95,6 +95,8 @@ curl -fsSL https://github.com/MoonWX/oss-transfer/releases/latest/download/insta
 
 点击 **复制指令**，到执行节点的主机上运行。原生命令的形式是 `curl -fsSL '…' | bash`，以 root 运行，或者用可以 `sudo` 的账号运行。Windows 在管理员 PowerShell 中运行。窗口中的 **下载来源** 默认是 Master 本身，也可以改为公网；位于京东云华北-北京地域的主机可以选择 **京东云内网（华北-北京）**。指令只能使用一次，30 分钟后过期。
 
+已有 Agent 需要[更换 Master](docs/install.zh-CN.md#更换-agent-所属的-master) 时，先停止旧任务，再在原主机运行新 Master 生成的加入指令。核对地址并确认切换后，安装器会保留原数据，新节点沿用原服务名和目录。新集群无法继承旧任务和进度。
+
 安装器最后输出 `=== agent <版本号> · 安装成功 ===`。回到 **执行节点** 页面，几秒内该节点会显示为在线。如果未出现，先确认执行节点能访问 Master 地址（尝试 `curl http://10.0.0.5:1685/`）。指令过期或已使用过，重新生成即可。
 
 ### 4. 添加存储连接
@@ -196,7 +198,7 @@ docker compose logs master
    bash install.sh run agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<令牌>'
    ```
 
-   控制台的 **手动运行** 页签直接给出这条命令和直接运行程序的命令，**复制邀请链接** 只复制链接本身。加入成功后，再次启动时不需要 `--join-url`。再次传入 `--join-url` 会执行新的加入，这也可以用于重新加入已在 Master 上移除的节点。已注册的节点会被拒绝（HTTP 409），应不带 `--join-url` 启动。运行中的 Agent 不使用该链接，请用 `restart --join-url`。
+   控制台的 **手动运行** 页签提供脚本和直接运行程序的命令，**复制邀请链接** 只复制链接。日常启动无需 `--join-url`。重新加入或更换 Master 时，用 `bash install.sh run agent restart --join-url '<新邀请链接>'`。脚本先核对节点身份，切换集群前需要单独确认。直接运行二进制程序不会自动切换集群。
 
 运行 `bash install.sh run --help` 查看手动运行命令。
 

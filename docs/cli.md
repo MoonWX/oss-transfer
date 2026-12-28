@@ -346,6 +346,8 @@ oss-transfer-cli agent invite-status INVITATION_ID
 
 Run the corresponding command on the new host. The Agent connects to the Master address in the command, which defaults to the address the CLI is currently using. If that address is `localhost` or another loopback address, the CLI warns you: use `--master-url` to specify an address the Agent can reach, such as a LAN address. A Docker Agent on the same host as the Master can use `http://host.docker.internal:1685`. `agent invite-status` shows whether the Agent has joined.
 
+For an existing Agent, use the destination Master’s join command to [check the registration or switch clusters](install.md#switch-an-agent-to-another-master). Routine upgrades need no invitation. If only the address changed, issue an invitation for the new address with `--master-url`. The installer verifies the original registration.
+
 ```sh
 oss-transfer-cli agent update storage-01 --child-concurrency 32 --object-concurrency 4
 oss-transfer-cli agent update storage-01 --scan-concurrency 4

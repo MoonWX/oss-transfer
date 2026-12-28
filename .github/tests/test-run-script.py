@@ -33,7 +33,7 @@ sleep 3600 & trap 'kill $! 2>/dev/null; exit 0' TERM; wait
 
 FAKE_AGENT = r'''#!/usr/bin/env bash
 data='' join='' enroll=0
-while (($#)); do case "$1" in --data-dir) data=$2; shift 2;; --join-url) join=$2; shift 2;; --enroll-only) enroll=1; shift;; *) shift;; esac; done
+while (($#)); do case "$1" in --data-dir) data=$2; shift 2;; --join-url) join=$2; shift 2;; --enroll-only) enroll=1; shift;; --plan-enrollment) printf 'legacy\thttp://master:1685\n'; exit 0;; *) shift;; esac; done
 if ((enroll)); then
   printf '%s\n' "$join" >> "$data/join-calls"
   : > "$data/agent.db"

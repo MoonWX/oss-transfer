@@ -94,6 +94,8 @@ If it did not succeed, consult the following table:
 
 The **Linux Docker Compose** variant requires running the installer as root (`curl … | bash`). When the current user is not root, the installer re-executes itself through `sudo`. The installer writes a Compose project to `/opt/oss-transfer-compose/agent/docker-compose.yml` with its data in `/var/lib/oss-transfer-compose/agent`. On Debian and Ubuntu, if Docker Engine is not yet installed on the host, the installer asks whether to install it.
 
+Before [switching Masters](install.md#switch-an-agent-to-another-master), stop old tasks. Run the new Master’s Linux Compose join command on the same host. The installer verifies the project, container, network and data mount. After confirmation it preserves the previous data separately and reuses the container. This requires a single managed Agent, a single network and an image that supports the switch. A plain `docker run` command creates a separate container and volume. Avoid concurrent writes by two nodes to the same directory.
+
 If the installation fails, the installer cleans up what it created. Fix the problem and run the same command again. The installer runs on Linux only. On macOS it stops and directs you to use the Docker command instead.
 
 ## Mount host directories for local transfers

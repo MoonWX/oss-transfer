@@ -115,6 +115,7 @@ func installAgentRoutes(s *Server) error {
 	s.mux.HandleFunc("POST /api/master/nodes", s.adminOnly(agentNodeEditingUnavailable))
 	s.mux.HandleFunc("PUT /api/master/nodes/{address}", s.adminOnly(s.updateAgentNode))
 	s.mux.HandleFunc("POST /api/agents/join", s.joinAgent)
+	s.mux.HandleFunc("POST /api/agents/join/preview", s.previewAgentEnrollment)
 	s.mux.HandleFunc("POST /api/agents/cli-access", s.cliAccess)
 	s.mux.HandleFunc("POST /api/master/agents/maintenance", s.adminOnly(s.agentMaintenanceHTTP))
 	s.mux.HandleFunc("GET /api/agents/bootstrap/{token}", s.agentBootstrap)
@@ -214,6 +215,25 @@ func (s *Server) createAgentInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"success": true, "data": s.agentInvitationData(masterURL, invite, requestInstallerLanguage(r))})
+}
+
+func (s *Server) previewAgentEnrollment(w http.ResponseWriter, r *http.Request) {
+	var request cluster.EnrollmentProbe
+	if !readJSON(w, r, &request) {
+		return
+	}
+	result, err := s.agents.registry.PreviewEnrollment(request)
+	switch {
+	case errors.Is(err, cluster.ErrInvitation):
+		fail(w, 403, "Invalid or expired Agent invitation")
+	case errors.Is(err, cluster.ErrConflict):
+		fail(w, 409, "Agent address is already registered")
+	case err != nil:
+		fail(w, 500, "Cannot check Agent invitation")
+	default:
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, result)
+	}
 }
 
 func (s *Server) joinAgent(w http.ResponseWriter, r *http.Request) {

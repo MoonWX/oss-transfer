@@ -94,6 +94,8 @@ TRANSFER_PORT=1685
 
 **Linux Docker Compose** 方式需要以 root 运行安装器（`curl … | bash`）。当前用户不是 root 时，安装器会自动通过 `sudo` 重新执行。安装器把 Compose 项目写到 `/opt/oss-transfer-compose/agent/docker-compose.yml`，数据放在 `/var/lib/oss-transfer-compose/agent`。在 Debian 和 Ubuntu 上，如果主机尚未安装 Docker Engine，安装器会询问是否安装。
 
+[更换 Master](install.zh-CN.md#更换-agent-所属的-master) 前先停止旧任务。在同一主机上使用新 Master 的 Linux Compose 加入指令。安装器会核对项目、容器、网络和数据挂载，确认切换后复用原容器，旧数据单独保留。此流程要求安装器管理的单个 Agent、单个网络和支持切换的镜像。普通 `docker run` 指令会创建独立容器和数据卷，请避免让两个节点同时写入同一目录。
+
 安装失败时，安装器会自动清理本次创建的内容，解决问题后重新运行同一条命令即可。该安装器只能在 Linux 上运行。在 macOS 上它会停止，并提示改用 Docker 指令。
 
 ## 为本地迁移挂载主机目录

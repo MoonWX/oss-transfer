@@ -346,6 +346,8 @@ oss-transfer-cli agent invite-status 邀请ID
 
 在新主机上运行对应的命令即可。执行节点通过命令中的 Master 地址连接 Master，默认使用 CLI 当前连接的地址。如果该地址是 `localhost` 或其他回环地址，CLI 会警告：请使用 `--master-url` 指定执行节点能访问的地址，例如局域网地址。与 Master 在同一台主机上的 Docker 执行节点可用 `http://host.docker.internal:1685`。`agent invite-status` 显示执行节点是否已加入。
 
+原主机已有 Agent 时，使用目标 Master 的加入指令即可[核对节点或切换集群](install.zh-CN.md#更换-agent-所属的-master)。普通升级无需生成邀请。仅连接地址发生变化时，请使用 `--master-url` 为新地址生成邀请，安装器会验证原节点身份。
+
 ```sh
 oss-transfer-cli agent update storage-01 --child-concurrency 32 --object-concurrency 4
 oss-transfer-cli node update 10.0.0.2 --scan-concurrency 4

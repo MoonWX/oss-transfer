@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MoonWX/oss-transfer/internal/agent"
+	"github.com/MoonWX/oss-transfer/internal/agentinstall"
 	"github.com/MoonWX/oss-transfer/internal/agentservice"
 	"github.com/MoonWX/oss-transfer/internal/mountguard"
 	"github.com/MoonWX/oss-transfer/internal/servicehost"
@@ -53,8 +54,29 @@ func run() error {
 	expectPID := flag.Int("expect-pid", 0, "Service manager PID for readiness verification")
 	expectLaunch := flag.String("expect-launch-id", "", "Installer startup ID for readiness verification")
 	enrollOnly := flag.Bool("enroll-only", false, "Enroll durably and exit without starting transfers")
+	plan := flag.String("plan-enrollment", "", "Check an existing Agent invitation without consuming it: check or offline")
+	switchMaster := flag.Bool("switch-master", false, "Archive stopped Agent state and join a new Master with a fresh identity")
+	undoSwitch := flag.Bool("rollback-master-switch", false, "Restore a failed switch with the same invitation, or recover an interrupted file move without an invitation")
+	reconnect := flag.String("reconnect-master", "", "Reconnect a verified Agent: current or rejoin")
 	showVersion := flag.Bool("version", false, "Print build version")
 	flag.Parse()
+	installerOperation := *plan != "" || *switchMaster || *undoSwitch || *reconnect != ""
+	if installerOperation {
+		operations := 0
+		invalid := flag.NArg() != 0
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "plan-enrollment", "switch-master", "rollback-master-switch", "reconnect-master":
+				operations++
+			case "config", "data-dir", "master-url", "join-url", "join-token", "address", "label":
+			default:
+				invalid = true
+			}
+		})
+		if invalid || operations != 1 {
+			return errors.New("choose one Agent installation operation and an invitation")
+		}
+	}
 	if *showVersion {
 		fmt.Printf("oss-transfer-agent %s (%s, built %s)\n", version, commit, builtAt)
 		return nil
@@ -137,6 +159,9 @@ func run() error {
 			return err
 		}
 	}
+	if installerOperation {
+		return runEnrollmentInstaller(config.DataDirectory, options, *plan, *switchMaster, *undoSwitch, *reconnect)
+	}
 	if *checkWaiting {
 		if *configPath == "" || *checkConfig || *checkReady || *enrollOnly || *backupState != "" || *restoreState != "" || *compactState != "" {
 			return errors.New("--check-waiting-for-master requires --config without other operations")
@@ -159,10 +184,17 @@ func run() error {
 		if *configPath == "" {
 			return errors.New("--check-config requires --config")
 		}
-		return servicehost.InspectConfig(os.Stdout, config)
+		if err := servicehost.InspectConfig(os.Stdout, config); err != nil {
+			return err
+		}
+		fmt.Println("enrollmentPlan\t1")
+		return nil
 	}
 	if *checkReady {
 		return servicehost.CheckReady(config.ReadyFile, *expectLaunch, "agent", version, *expectPID)
+	}
+	if err := agentinstall.RecoverInterrupted(config.DataDirectory); err != nil {
+		return err
 	}
 	if *enrollOnly {
 		db, err := state.Open(filepath.Join(config.DataDirectory, "agent.db"))
@@ -228,8 +260,16 @@ func serve(ctx context.Context, config servicehost.Config, options agent.Options
 		_ = service.Close(stop)
 	}()
 	options.Executor = service
-	options.OnReady = ready
-	var clusterOrigin string
+	var clusterOrigin, instanceID string
+	options.OnReady = func() error {
+		if err := agentinstall.ConfirmConnection(config.DataDirectory, instanceID); err != nil {
+			return err
+		}
+		if ready != nil {
+			return ready()
+		}
+		return nil
+	}
 	options.OnCLIAuth = func(token string) error {
 		if err := servicehost.PublishCLILocalAuth("agent", clusterOrigin, token, config); err != nil {
 			fmt.Fprintf(os.Stderr, "CLI local access publication: %v\n", err)
@@ -242,6 +282,7 @@ func serve(ctx context.Context, config servicehost.Config, options agent.Options
 		return err
 	}
 	clusterOrigin = runner.MasterURL()
+	instanceID = runner.Session().NodeID
 	if err := servicehost.PublishCLIConnection("agent", runner.MasterURL(), config); err != nil {
 		fmt.Fprintf(os.Stderr, "CLI connection discovery: %v\n", err)
 	}

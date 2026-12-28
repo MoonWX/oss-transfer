@@ -77,6 +77,8 @@ The command downloads the installer and package from the Master, starts the Agen
 
 When the Master is online, it fetches packages for other platforms as needed. To have the Agent download from the public internet instead, select **Public (automatic)** under **Download source** in the Add node dialog.
 
+To [switch an existing Agent to another Master](install.md#switch-an-agent-to-another-master), stop the old tasks and use the new Master’s join command. If the host cannot download the script, place the matching installer, checksum manifest and platform package together. Run `bash install.sh`, choose the option to rejoin or switch clusters and paste the invitation link. In background mode, select **More** first. On Windows, select the corresponding option in `Install.ps1`. The package can be offline, but the Agent must reach the destination Master to check registration and join. A confirmed switch preserves the old data. The new cluster cannot resume old tasks.
+
 ## Upgrade and reinstall
 
 Offline hosts cannot use **Software updates** in the console, because it downloads from GitHub or JD Cloud OSS. The upgrade procedure is similar to the initial installation: prepare a folder with the new version following step 1 and copy it to each host that needs upgrading.

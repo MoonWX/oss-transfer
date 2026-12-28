@@ -164,6 +164,8 @@ func backupSize(size int64) string {
 	return fmt.Sprintf("%.1f MiB", float64(size)/(1<<20))
 }
 
+var errIncompleteEnrollment = errors.New("existing Agent must have a completed enrollment")
+
 func validateOfflineTransaction(raw *bolt.Tx, role, path string) error {
 	tx := &Tx{tx: raw}
 	var metadata databaseFormat
@@ -198,7 +200,7 @@ func validateOfflineTransaction(raw *bolt.Tx, role, path string) error {
 			return err
 		}
 		if !found || identity.InstanceID == "" || identity.Credential == "" || identity.EnrollmentID == "" || identity.MasterURL == "" {
-			return errors.New("existing Agent must have a completed enrollment")
+			return errIncompleteEnrollment
 		}
 	}
 	return nil

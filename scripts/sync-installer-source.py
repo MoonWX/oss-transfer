@@ -48,6 +48,15 @@ def sync(check=False):
             updated[name] = prefix + replace_block(NATIVE_END + source, begin, end, cleanup, anchor)
         else:
             updated[name] = replace_block(source, begin, end, cleanup, anchor)
+    start_switch = '# BEGIN embedded Agent switch\n'
+    end_switch = '# END embedded Agent switch\n'
+    switch = start_switch + (ROOT / 'deploy/native/agent-switch.sh').read_text() + end_switch
+    for name, source in updated.items():
+        prefix = ''
+        if name == 'install.sh':
+            prefix, source = source.split(NATIVE_END, 1)
+            prefix += NATIVE_END
+        updated[name] = prefix + replace_block(source, start_switch, end_switch, switch, end)
     native = updated['deploy/native/install.sh']
     if DELIMITER in native or not native.endswith('\n'):
         raise SystemExit('deploy/native/install.sh cannot be embedded in install.sh')

@@ -96,6 +96,8 @@ Enter a node name and fill in the **Master address (reachable from the Agent)** 
 
 Choose **Copy command** and run it on the Agent host. The native command has the form `curl -fsSL '…' | bash`; run it as root, or as a user that can `sudo`. On Windows, run the command in Administrator PowerShell. The **Download source** in the dialog defaults to the Master itself, but can be changed to the public sources. Hosts in the JD Cloud cn-north-1 (Beijing) region can select **JD Cloud internal (Beijing)**. The command can be used only once and expires after 30 minutes.
 
+To [switch an existing Agent to another Master](docs/install.md#switch-an-agent-to-another-master), stop its old tasks, then run the new Master’s join command on the original host. Verify the addresses and confirm. The installer preserves the old data and reuses the existing service name and paths. The new cluster cannot inherit old tasks or progress.
+
 The installer prints `=== agent <version> · Installed successfully ===` at the end. Return to the **Execution nodes** page; within a few seconds the node appears as online. If it does not appear, first confirm that the Agent host can reach the Master address (try `curl http://10.0.0.5:1685/`). If the command has expired or has already been used, generate a new one.
 
 ### 4. Add storage connections
@@ -197,7 +199,7 @@ Use `install.sh run` to manage the extracted programs without systemd or Docker.
    bash install.sh run agent start --join-url 'http://<Master IP>:1685/api/agents/bootstrap/<token>'
    ```
 
-   The **Run manually** tab in the web console provides this command and the command for running the program directly. **Copy invitation link** copies the link alone. After the initial join, subsequent starts do not need `--join-url`. Passing `--join-url` again performs a new join, which also rejoins a node that was removed on the Master. A node that is still registered is refused (HTTP 409) and should be started without `--join-url`. A running Agent does not use the link; use `restart --join-url`.
+   The **Run manually** tab provides both the script and direct program commands. **Copy invitation link** copies only the link. Ordinary starts need no `--join-url`. To rejoin or switch Masters, use `bash install.sh run agent restart --join-url '<new invitation link>'`. The script checks the registration and asks for separate confirmation before switching clusters. Running the binary directly does not switch clusters automatically.
 
 Run `bash install.sh run --help` to see the available commands.
 

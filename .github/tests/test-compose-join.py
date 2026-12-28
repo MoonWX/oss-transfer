@@ -20,8 +20,33 @@ state=$DOCKER_STATE
 case "$1" in
   info|pull) exit 0;;
   image) printf '%s\n' "$EXPECTED_COMMIT"; exit 0;;
-  inspect) echo running; exit 0;;
-  ps) [[ -f "$state/project" ]] && echo existing-container; exit 0;;
+  inspect)
+    case "$3" in
+      *Mounts*) echo "bind:${MOUNT_DIR:-$AGENT_DATA}";;
+      *Networks*) echo qa_default;;
+      '{{.Image}}') printf 'sha256:%064d\n' 1;;
+      *) if [[ -e "$state/stopped" ]]; then echo exited; else echo running; fi;;
+    esac
+    exit 0;;
+  ps)
+    if [[ -f "$state/project" ]]; then
+      if [[ "$*" == *--no-trunc* ]]; then printf '%064d\n' 2; else echo existing-container; fi
+    fi
+    exit 0;;
+  stop) touch "$state/stopped"; exit 0;;
+  start)
+    if [[ "$UP" == fail && -e "$state/switched" ]]; then exit 8; fi
+    if [[ "$UP" == disconnected && -e "$state/switched" ]]; then exit 0; fi
+    rm -f "$state/stopped" "$AGENT_DATA/.oss-transfer-awaiting-master"; exit 0;;
+  run)
+    [[ "$OSS_TRANSFER_JOIN_TOKEN" == join-token ]] || exit 9
+    case "$*" in
+      *--plan-enrollment*) printf '%s\t%s\n' "${PLAN:-switch}" "${ORIGIN:-http://10.0.0.2:1685}";;
+      *--rollback-master-switch*) rm -f "$state/switched" "$AGENT_DATA/.oss-transfer-awaiting-master";;
+      *--switch-master*) touch "$state/switched"; echo pending > "$AGENT_DATA/.oss-transfer-awaiting-master"; echo /data/.oss-transfer-switch-example/previous;;
+      *) exit 8;;
+    esac
+    exit 0;;
   compose)
     [[ "$2" == version ]] && exit 0
     case "$*" in
@@ -84,6 +109,7 @@ class ComposeJoin(unittest.TestCase):
              "--version", DOWNLOAD.TAG, "--yes", "--no-deps", *enrollment,
              "--install-dir", str(self.service), "--data-dir", str(self.data), *args],
             input="join-token\n" if invitation else "", env=environment, text=True, capture_output=True,
+            start_new_session=True,  # Never read confirmation from the developer's terminal.
         )
 
     def calls(self):
@@ -209,6 +235,66 @@ else touch "$DOCKER_STATE/probed"; printf '%s' "$PROBE_STATUS"; fi
                 self.assertNotIn(" pull", result.stderr)
                 self.assertEqual((self.service / "docker-compose.yml").read_text(), original)
                 docker.write_text(DOCKER)
+
+    def installed_agent(self):
+        result = self.join(offline=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.data / "cli-cluster.json").write_text('{"role":"agent","masterUrl":"http://10.0.0.2:1685"}')
+        self.log.write_text("")
+        return (self.service / "docker-compose.yml").read_bytes()
+
+    def test_switch_uses_only_verified_existing_container_and_requires_consent(self):
+        config = self.installed_agent()
+        result = self.join(offline=True, PLAN="current", ORIGIN="http://10.0.0.1:1685")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already joined", result.stdout)
+        result = self.join(offline=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--switch-master", result.stderr)
+        self.assertNotIn("stop ", self.calls())
+        self.assertNotIn("join-token", self.calls() + result.stderr)
+        result = self.join(offline=True, args=("--switch-master",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(self.data / ".oss-transfer-switch-example/previous"), result.stdout)
+        self.assertEqual((self.service / "docker-compose.yml").read_bytes(), config)
+        self.assertTrue((self.state / "switched").exists())
+        self.assertFalse((self.state / "stopped").exists())
+        self.assertIn("stop --time 45", self.calls())
+        self.assertIn("--network qa_default", self.calls())
+        self.assertIn("--pull never", self.calls())
+        self.assertNotIn("down ", self.calls())
+        self.assertNotIn("join-token", self.calls())
+
+    def test_switch_refuses_foreign_mount_and_wrong_offline_image(self):
+        self.installed_agent()
+        result = self.join(offline=True, args=("--switch-master",), MOUNT_DIR="/other/data")
+        self.assertNotEqual(result.returncode, 0)
+        docker = self.bin / "docker"
+        docker.write_text(DOCKER.replace('"$EXPECTED_COMMIT"', '"wrong"'))
+        result = self.join(offline=True, args=("--switch-master",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("docker load", result.stderr)
+        self.assertNotIn("stop ", self.calls())
+        self.assertNotIn("--plan-enrollment", self.calls())
+
+    def test_switch_reverts_if_master_never_acknowledges_connection(self):
+        self.installed_agent()
+        result = self.join(offline=True, args=("--switch-master",), up="disconnected")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No connection to the new Master", result.stderr)
+        self.assertIn("--rollback-master-switch", self.calls())
+        self.assertFalse((self.state / "switched").exists())
+        self.assertFalse((self.state / "stopped").exists())
+
+    def test_switch_restores_running_container_on_failure(self):
+        config = self.installed_agent()
+        result = self.join(offline=True, args=("--switch-master",), up="fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--rollback-master-switch", self.calls())
+        self.assertEqual((self.service / "docker-compose.yml").read_bytes(), config)
+        self.assertFalse((self.state / "switched").exists())
+        self.assertFalse((self.state / "stopped").exists())
+        self.assertIn("start ", self.calls().split("--rollback-master-switch")[-1])
 
     def test_failed_enrollment_cleans_up_and_the_same_command_succeeds_again(self):
         result = self.join(enroll="denied")

@@ -77,6 +77,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -Role mast
 
 Master 能联网时会按需补齐其他平台的包。如果需要执行节点自行从公网下载，在添加节点窗口的 **下载来源** 中选择 **公网（自动选择）**。
 
+已有 Agent 要[更换 Master](install.zh-CN.md#更换-agent-所属的-master) 时，先停止旧任务，使用新 Master 提供的加入指令。无法直接下载安装脚本时，将与新 Master 配套的安装脚本、校验清单和平台包放在同一目录，运行 `bash install.sh`，选择“重新加入或切换集群”，粘贴邀请链接。后台模式先选择“更多”。Windows 运行 `Install.ps1` 选择对应菜单。安装包可离线获取，核对节点和加入集群仍需访问新 Master。确认切换后保留原数据，新集群无法接续旧任务。
+
 ## 升级和重装
 
 离线主机无法使用控制台中的 **版本更新**，因为它需要从 GitHub 或京东云 OSS 下载。升级方法与安装时类似：按第 1 步准备新版本的文件夹，拷贝到需要升级的每台主机上。

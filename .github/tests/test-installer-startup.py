@@ -1252,6 +1252,70 @@ metadata_field() { awk -F '\\t' -v key="$2" '$1==key {print $2}' "$1"; }
                 self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
 
+class AgentSwitchTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory(prefix='agent-switch-')
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        driver = self.work / 'candidate'
+        driver.write_text(r'''#!/bin/bash
+set -eu
+[[ "$OSS_TRANSFER_JOIN_TOKEN" == invitation-fixture && "$*" != *invitation-fixture* ]] || exit 8
+[[ "$5" == --plan-enrollment ]] || exit 7
+if [[ "$PLAN" == refused ]]; then echo 'enroll Agent: HTTP 403' >&2; exit 1; fi
+printf '%s\t%s\n' "$PLAN" "$PREVIOUS"
+''')
+        driver.chmod(0o700)
+        source = INSTALLER.read_text()
+        self.body = installer_say(source) + r'''set -euo pipefail
+work=$1; filename=candidate; switch_master=$2; lang=zh; yes=1; switch_from=''
+master_url=http://new:1685; TRANSFER_JOIN_TOKEN=invitation-fixture
+''' + (ROOT/'deploy/native/agent-switch.sh').read_text()
+        self.body += source[source.index('enrollment_advice() {'):source.index('# END Agent enrollment preflight')]
+        self.body += '\ncheck_enrollment check\nprintf "plan=%s\\n" "$enrollment_plan"\n'
+
+    def run_plan(self, plan, allow=False, previous='http://old:1685'):
+        result = subprocess.run(['bash','-c',self.body,'test',str(self.work),str(int(allow))],
+                                env=dict(os.environ,PLAN=plan,PREVIOUS=previous),start_new_session=True,
+                                stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=10)
+        self.assertNotIn('invitation-fixture', result.stdout + result.stderr)
+        return result
+
+    def test_generated_yes_does_not_authorize_switch(self):
+        result = self.run_plan('switch')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--switch-master', result.stderr)
+        self.assertIn('http://old:1685', result.stderr)
+        self.assertIn('http://new:1685', result.stderr)
+        self.assertIn('不会继承任务和进度', result.stderr)
+        result = self.run_plan('switch', True, 'http://new:1685')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('没有原节点的注册记录', result.stderr)
+        self.assertIn('plan=switch', result.stdout)
+
+    def test_unknown_pending_and_refused_are_never_a_switch(self):
+        for action in ('legacy','pending','unknown','refused'):
+            with self.subTest(action=action):
+                result = self.run_plan(action, True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('plan=switch', result.stdout)
+        self.assertIn('重新生成', result.stderr)
+        for action in ('inspect','current','pending','rejoin','legacy'):
+            with self.subTest(action=action):
+                result = self.run_plan(action)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('plan='+action, result.stdout)
+                self.assertNotIn('切换 Agent', result.stderr)
+
+    def test_ownership_is_checked_before_the_first_backup_or_stop(self):
+        source = INSTALLER.read_text()
+        begin = source.index('\ncheck_listener\n')
+        decision = source.index('check_enrollment check', begin)
+        for step in ('maintain_backups prune', 'check_backup_space\n', 'stop_service\n', '--backup-state "$backup/database"'):
+            self.assertLess(decision, source.index(step, begin))
+        self.assertIn('check_enrollment offline',source[decision:source.index('--backup-state "$backup/database"', decision)])
+
+
 class BackupSpaceTests(unittest.TestCase):
     def test_directory_and_write_probe_failures_happen_before_service_stop(self):
         source = INSTALLER.read_text()

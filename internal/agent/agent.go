@@ -88,7 +88,7 @@ func New(store *state.Store, options Options) (*Agent, error) {
 			}
 			identity.MasterURL = strings.TrimRight(options.MasterURL, "/")
 		} else if options.MasterURL != "" && strings.TrimRight(options.MasterURL, "/") != identity.MasterURL {
-			return errors.New("Agent is enrolled with another Master; use a separate data directory")
+			return errors.New("Agent is enrolled with another Master. Use install.sh with the new invitation to switch safely. Keep the existing Agent data.")
 		}
 		u, err := url.Parse(identity.MasterURL)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {

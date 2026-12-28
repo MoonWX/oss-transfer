@@ -84,6 +84,10 @@ Steps to investigate:
 3. If `systemctl status` shows `failed` with `status=78`, the Agent was removed on the Master and stopped by design (see [Remove a node](#remove-a-node)). Run a new join command from **Execution nodes → Add node** to rejoin it, or [uninstall](install.md#uninstall) it.
 4. For a Docker Agent, use `docker ps -a` and `docker logs CONTAINER`.
 
+If an older installer reports `Agent is enrolled with another Master`, keep the Agent database and key. For a software upgrade, use `--upgrade`. If the Master moved or was rebuilt, generate a fresh command on the destination Master and follow [Switch an Agent to another Master](install.md#switch-an-agent-to-another-master). If you expect to retain tasks but see a cluster switch prompt, cancel and verify that the destination Master has the original database and key.
+
+If file moves were interrupted, rerun the native installer or start the updated Agent. It attempts to restore the original files from the local journal. Keep hidden files and directories in the data directory. If the journal or file layout does not match, stop retrying and preserve both sets of files. Keep each database with its own key.
+
 While an Agent is offline, child tasks assigned to it wait. In a task with several nodes, its unfinished child tasks move to the other nodes after about 70 seconds, provided the nodes support it (see [Disconnected nodes](#disconnected-nodes) for details).
 
 ### A task is stuck or slow

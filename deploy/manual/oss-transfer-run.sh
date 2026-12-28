@@ -91,13 +91,51 @@ transfer_prune_state() {
   rmdir -- "$dir" 2>/dev/null || true
 }
 # END embedded data cleanup
+# BEGIN embedded Agent switch
+# shellcheck shell=bash
+# Only a new-cluster enrollment needs this extra confirmation. Console
+# commands pipe the invitation on stdin and already supply --yes.
+transfer_confirm_switch() {
+  local locale=$1 previous=$2 target=$3 allow=$4 response='' question absent cancelled
+  if [[ "$locale" == zh ]]; then
+    if [[ "$previous" == "$target" ]]; then
+      printf '地址仍是 %s，但此 Master 没有原节点的注册记录。\n' "$target" >&2
+    else
+      printf '切换 Agent  %s → %s\n' "$previous" "$target" >&2
+    fi
+    printf '请先停止旧任务。旧数据将保留在本机，新集群不会继承任务和进度。\n' >&2
+    question='确认切换？'
+    absent='请在终端运行并确认切换。无人值守时需明确指定 --switch-master。'
+    cancelled='已取消切换。'
+  else
+    if [[ "$previous" == "$target" ]]; then
+      printf 'Same address (%s), but this Master has no record of the original node.\n' "$target" >&2
+    else
+      printf 'Switch Agent  %s → %s\n' "$previous" "$target" >&2
+    fi
+    printf 'Stop old tasks first. Old data stays on this disk. The new cluster starts without the old tasks or progress.\n' >&2
+    question='Switch to this Master?'
+    absent='Run in a terminal to confirm, or explicitly use --switch-master.'
+    cancelled='Switch cancelled.'
+  fi
+  [[ "$allow" == 1 ]] && return 0
+  if ! { : </dev/tty; } 2>/dev/null; then printf '%s\n' "$absent" >&2; return 1; fi
+  printf '%s [y/N] ' "$question" >&2
+  IFS= read -r response </dev/tty || response=''
+  case "$response" in
+    y|Y|yes|YES|是) return 0;;
+    *) printf '%s\n' "$cancelled" >&2; return 2;;
+  esac
+}
+# END embedded Agent switch
 
 manual_command=$0
 # BEGIN manual commands
 usage() {
   cat <<EOF
 Usage: bash $manual_command master start [--listen HOST:PORT] [--data DIR]
-       bash $manual_command agent start [--join-url URL] [--data DIR]
+       bash $manual_command agent start|restart [--join-url URL] [--data DIR] [--switch-master]
+       --switch-master  Confirm a new cluster and keep the previous Agent data
        bash $manual_command master|agent stop|restart|status|logs [--data DIR]
        bash $manual_command master|agent uninstall [--data DIR] [--keep-data] [--dry-run] [--yes]
 EOF
@@ -111,7 +149,7 @@ fi
 role=$1 action=$2; shift 2
 [[ "$role" == master || "$role" == agent ]] || usage
 dir=$(cd "$(dirname "$0")" && pwd)
-yes=0 dry_run=0 keep_data=0
+yes=0 dry_run=0 keep_data=0 switch_master=0
 [[ "$action" != --uninstall ]] || action=uninstall
 case "$action" in start|stop|restart|status|logs|uninstall) ;; *) usage;; esac
 data="$dir/data/$role" listen="" join_url=""
@@ -129,6 +167,7 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2;;
     --keep-data) keep_data=1; shift;;
+    --switch-master) switch_master=1; shift;;
     --dry-run) dry_run=1; shift;;
     --yes) yes=1; shift;;
     *) echo "未知选项 / unknown option: $1" >&2; usage;;
@@ -142,6 +181,10 @@ if [[ -n "$listen" && ( "$role" != master || ( "$action" != start && "$action" !
 fi
 if [[ -n "$join_url" && ( "$role" != agent || ( "$action" != start && "$action" != restart ) ) ]]; then
   echo "--join-url 仅用于启动或重启 Agent / use --join-url with agent start or restart" >&2
+  exit 2
+fi
+if ((switch_master)) && [[ "$role" != agent || -z "$join_url" ]]; then
+  echo '--switch-master 需要新 Agent 邀请 / supply a new Agent invitation' >&2
   exit 2
 fi
 # The invitation link must not carry the installer's query (?lang=zh …).
@@ -248,6 +291,57 @@ join_advice() {
   fi
 }
 
+# Check an invitation before stopping the supervisor. Older Agents may
+# have no local grant, so the definitive check can require the DB lock.
+enrollment_plan='' switched=0 was_running=0 previous_digest=''
+manual_agent_plan() {
+  local result previous code
+  if ! result=$("$binary" --data-dir "$data" --join-url "$join_url" --plan-enrollment "$1" 2>&1); then
+    printf '%s\n' "$(printf '%s\n' "$result" | head -n 1)" >&2
+    join_advice "$result" >&2
+    return 1
+  fi
+  IFS=$'\t' read -r enrollment_plan previous <<< "$result"
+  case "$enrollment_plan" in
+    switch)
+      transfer_confirm_switch "${OSS_TRANSFER_INSTALL_LANG:-zh}" "$previous" "${join_url%/api/agents/bootstrap/*}" "$switch_master" || {
+        code=$?
+        if [[ "$code" == 2 && "$1" == check ]]; then exit 0; fi
+        return 1
+      };;
+    inspect) [[ "$1" == check ]] || return 1;;
+    pending)
+      if ((switch_master)); then
+        echo '请去掉 --switch-master，先完成首次加入。 / Finish the first enrollment without --switch-master.' >&2
+        return 1
+      fi;;
+    rejoin|current) ;;
+    legacy)
+      if ((switch_master)); then
+        echo '切换前请先更新目标 Master。 / Update the destination Master before switching.' >&2
+        return 1
+      fi;;
+    *) return 1;;
+  esac
+}
+manual_restore() {
+  local result=$?
+  trap - EXIT
+  if ((result != 0)); then
+    if ((switched)); then
+      if running; then stop; fi
+      "$binary" --data-dir "$data" --join-url "$join_url" --rollback-master-switch || exit 1
+      switched=0
+      if [[ -n "$previous_digest" ]]; then printf '%s\n' "$previous_digest" > "$joinfile"; else rm -f "$joinfile"; fi
+    fi
+    if ((was_running)) && ! running; then
+      join_url=''
+      start
+    fi
+  fi
+  exit "$result"
+}
+
 start() {
   if running; then
     if [[ -n "$join_url" ]]; then
@@ -271,10 +365,18 @@ start() {
   # Whatever these files name is not running as ours any more.
   rm -f "$pidfile" "$childfile"
   if [[ "$role" == agent && -n "$join_url" ]]; then
-    # A join link always joins: the program reuses an existing identity,
-    # rejoins after the node was removed, and refuses another Master's link.
+    local operation=(--enroll-only)
+    if [[ "$enrollment_plan" == inspect ]]; then manual_agent_plan offline; fi
+    case "$enrollment_plan" in
+      switch) switched=1; operation=(--switch-master);;
+      current|rejoin) operation=(--reconnect-master "$enrollment_plan");;
+    esac
     echo "正在加入 Master… / joining the Master…"
-    if output=$("$binary" --join-url "$join_url" --data-dir "$data" --enroll-only 2>&1); then
+    if output=$("$binary" --join-url "$join_url" --data-dir "$data" "${operation[@]}" 2>&1); then
+      if ((switched)); then
+        [[ -s "$data/.oss-transfer-awaiting-master" ]] || exit 1
+        printf '原 Agent 数据 / Previous Agent data: %s\n' "$output"
+      fi
       printf '%s\n' "$output" >> "$log"
       link_digest "$join_url" > "$joinfile" || rm -f "$joinfile"
     else
@@ -344,7 +446,21 @@ start() {
       sleep 1; segment=$(tail -c +"$((offset + 1))" "$log" 2>/dev/null) || segment=
     fi
   else
-    sleep 4
+    if ((switched)); then
+      echo '正在等待新 Master 确认连接… / Waiting for the new Master…'
+      for _ in $(seq 1 60); do
+        [[ -e "$data/.oss-transfer-awaiting-master" ]] || break
+        kill -0 "$supervisor" 2>/dev/null || break
+        sleep 1
+      done
+      if [[ -e "$data/.oss-transfer-awaiting-master" ]]; then
+        echo '新 Master 未确认连接，正在恢复原 Agent。 / No connection to the new Master. Restoring the previous Agent.' >&2
+        stop >/dev/null
+        exit 1
+      fi
+    else
+      sleep 4
+    fi
     if program_up; then state=ready; else state=failed; fi
   fi
   if [[ "$state" == failed ]] || ! program_up; then
@@ -472,6 +588,26 @@ uninstall_role() {
   echo '如有手动添加的自启动项，请移除 / remove any manually added startup entry'
 }
 
+if [[ "$role" == agent && ( "$action" == start || "$action" == restart ) &&
+      ( -e "$data/.oss-transfer-switching" || -L "$data/.oss-transfer-switching" ) ]]; then
+  echo '上次切换中断，正在恢复原 Agent 文件… / Restoring files from an interrupted Agent switch…'
+  OSS_TRANSFER_JOIN_TOKEN='' "$binary" --data-dir "$data" --rollback-master-switch
+fi
+if ((switch_master)) && [[ ! -s "$data/agent.db" ]]; then
+  echo '未找到原 Agent / no existing Agent to switch' >&2
+  exit 1
+fi
+if [[ "$role" == agent && -n "$join_url" && -s "$data/agent.db" ]] && ! joined_with "$join_url"; then
+  manual_agent_plan check
+  if [[ "$enrollment_plan" == switch || "$enrollment_plan" == inspect ]]; then
+    if running; then was_running=1; action=restart; fi
+    if [[ -f "$joinfile" && ! -L "$joinfile" ]]; then previous_digest=$(head -n 1 "$joinfile"); fi
+    trap manual_restore EXIT
+  elif [[ "$enrollment_plan" == current && "$action" == start ]] && running; then
+    echo 'Agent 已加入此集群 / already joined this Master'
+    exit 0
+  fi
+fi
 case "$action" in
   uninstall) uninstall_role;;
   start) start;;

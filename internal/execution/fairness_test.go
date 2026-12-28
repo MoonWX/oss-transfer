@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/MoonWX/oss-transfer/internal/transferstore"
@@ -163,7 +164,7 @@ func TestYieldWakesOnlyUnstartedProducerUnderNodeLimit(t *testing.T) {
 	if first.yieldTo != 0 || queued.yieldTo != 2 || last.yieldTo != 0 || e.transferQueue.Len() != 0 || e.activeObjects.Load() != 2 {
 		t.Fatal("duplicate request or an open transfer was disturbed")
 	}
-	// Never take the last child, nor mark one with nothing left to issue.
+	// A child with nothing left to issue cannot hand off its slot.
 	e.YieldFor(3)
 	e.YieldFor(4)
 	if first.yieldTo != 3 || last.yieldTo != 0 {
@@ -173,5 +174,53 @@ func TestYieldWakesOnlyUnstartedProducerUnderNodeLimit(t *testing.T) {
 	e.releaseObject(last)
 	if err := e.acquireObject(bg, first); err != errYield || e.activeObjects.Load() != 0 {
 		t.Fatalf("yield did not stop the next transfer: %v", err)
+	}
+}
+
+// A write-only store treats every old receipt as unconfirmed when
+// overwriting. Repeatedly handing off after the same prefix would keep
+// rewriting that prefix without ever reaching the end of the job.
+func TestWriteOnlyRepairFinishesUnderContention(t *testing.T) {
+	const count = 37
+	f := newFixture(t, count)
+	var writes atomic.Int64
+	f.startEngine(StoreFactoryFunc(func(ctx context.Context, j Job) (transferstore.Store, transferstore.Store, error) {
+		f.engine.YieldFor(500)
+		src, dst, err := f.factory().Open(ctx, j)
+		return src, writeOnlyTarget{Store: dst, writes: &writes}, err
+	}), Options{MaxConcurrentJobs: 1, WorkersPerJob: 1})
+	f.acceptStart()
+	first := f.wait()
+	if first.Status != Waiting || first.Counters.Succeeded != 16 {
+		t.Fatalf("first turn: %s %+v", first.Status, first.Counters)
+	}
+	if started, _, err := f.engine.TryStartChild(bg, f.job.ChildID, f.job.Generation, false); err != nil || !started {
+		t.Fatal(started, err)
+	}
+	if r := f.wait(); r.Status != Completed || r.Counters.Succeeded != count || writes.Load() != count+first.Counters.Succeeded {
+		t.Fatalf("repair: %s %+v writes=%d %s", r.Status, r.Counters, writes.Load(), r.Error)
+	}
+	f.assertFiles()
+}
+
+func TestTurnBudgetCountsOnlyPendingFiles(t *testing.T) {
+	var a activeAttempt
+	r := Record{Job: Job{Items: make([]Item, 20)}, Results: make([]ItemResult, 20)}
+	for i := range r.Job.Items {
+		r.Job.Items[i].Source.Size = 8 << 20
+		r.Results[i].Status = ItemPending
+	}
+	r.Results[0].Status = ItemSucceeded
+	r.Job.Items[0].Source.Size = 64 << 20
+	r.Counters.Total, r.Counters.Succeeded = 20, 1
+	a.beginTurn(r)
+	if a.unissued != 19 || a.turnLeft != 4 || !a.preparing {
+		t.Fatalf("bad budget %#v", a)
+	}
+	r.Job.Items[1].Source.Size = 64 << 20
+	var large activeAttempt
+	large.beginTurn(r)
+	if large.turnLeft != 1 {
+		t.Fatal("one large file should consume a turn")
 	}
 }

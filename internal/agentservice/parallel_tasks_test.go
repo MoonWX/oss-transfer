@@ -150,3 +150,95 @@ func TestLateTasksShareFullNodeAtObjectBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// When the ready set outnumbers the node limit, even a single slot
+// rotates. A resumed job must get another turn of real work: verifying
+// the previous receipts must not spend that turn.
+func TestOneSlotRotatesBeforeBatchesEnd(t *testing.T) {
+	f := newScheduleFixture(t, 1, Options{scheduleEvery: -1})
+	const parents, count = 4, 37
+	for p := int64(1); p <= parents; p++ {
+		f.acceptBatch(p, 1, 1, count)
+	}
+	var writes sync.Map
+	f.stores.wrapTarget = func(target transferstore.Store) transferstore.Store {
+		return gatedBatchTarget{target, func(_ context.Context, key string) error {
+			if _, repeated := writes.LoadOrStore(key, true); repeated {
+				t.Errorf("repeated transfer %s", key)
+			}
+			return nil
+		}}
+	}
+	for turn, want := range []int64{16, 32, count} {
+		for p := 1; p <= parents; p++ {
+			f.round()
+			child := f.opened()
+			if child != fmt.Sprintf("%d-1", p) {
+				t.Fatalf("turn %d: parent %d was next, got %s", turn, p, child)
+			}
+			f.stores.release(child)
+			r, err := f.service.Engine.Wait(f.ctx, child)
+			f.stores.mu.Lock()
+			delete(f.stores.gates, child)
+			f.stores.mu.Unlock()
+			status := execution.Waiting
+			if want == count {
+				status = execution.Completed
+			}
+			if err != nil || r.Status != status || r.Error != "" || r.Counters.Succeeded != want || r.Counters.Failed != 0 {
+				t.Fatalf("turn %d, child %s: %s %+v %s, %v", turn, child, r.Status, r.Counters, r.Error, err)
+			}
+			f.noneOpened()
+		}
+	}
+}
+
+// Shrinking a live node should drain excess children, not give them all
+// another full batch at the new, lower object rate.
+func TestLateTaskAfterLiveLimitReduction(t *testing.T) {
+	const slots = 4
+	f := newScheduleFixture(t, slots, Options{scheduleEvery: -1})
+	e := f.service.Engine
+	for n := 1; n <= slots; n++ {
+		f.acceptBatch(1, n, 1, 32)
+	}
+	f.round()
+	var running []string
+	for range slots {
+		running = append(running, f.opened())
+	}
+	if err := e.SetConcurrency(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	f.accept(2, 1, 1)
+	f.round()
+	f.noneOpened()
+	var issued int64
+	for _, child := range running {
+		f.stores.release(child)
+		r, err := e.Wait(f.ctx, child)
+		if err != nil || r.Status != execution.Waiting || r.Error != "" || r.Counters.Failed != 0 {
+			t.Fatalf("%s: %s %+v %s, %v", child, r.Status, r.Counters, r.Error, err)
+		}
+		issued += r.Counters.Succeeded
+	}
+	if issued != 16 {
+		t.Fatalf("first parent issued %d objects during reduction", issued)
+	}
+	f.round()
+	if id := f.opened(); id != "2-1" {
+		t.Fatalf("expected late task, got %s", id)
+	}
+	f.finish("2-1")
+	if err := e.SetConcurrency(slots, 2); err != nil {
+		t.Fatal(err)
+	}
+	f.round()
+	for range slots {
+		id := f.opened()
+		r, err := e.Wait(f.ctx, id)
+		if err != nil || r.Status != execution.Completed || r.Counters.Succeeded != 32 {
+			t.Fatalf("%s: %s %+v, %v", id, r.Status, r.Counters, err)
+		}
+	}
+}

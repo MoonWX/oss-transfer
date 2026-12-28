@@ -90,8 +90,11 @@ func (e *Engine) capacityLocked() bool {
 }
 
 func (e *Engine) grantTransferLocked(attempt *activeAttempt) {
-	if attempt.unissued > 0 {
+	if !attempt.preparing && attempt.unissued > 0 {
 		attempt.unissued--
+		if attempt.turnLeft > 0 {
+			attempt.turnLeft--
+		}
 	}
 	if e.transferShares == nil {
 		e.transferShares = make(map[int64]transferShare)
@@ -129,7 +132,7 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 			e.mu.Unlock()
 			return ErrClosed
 		}
-		if attempt.yieldTo != 0 {
+		if attempt.shouldYield() {
 			e.mu.Unlock()
 			return errYield
 		}

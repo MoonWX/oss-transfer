@@ -22,12 +22,14 @@ type activeAttempt struct {
 	done           chan struct{}
 	objects        int
 	objectsChanged chan struct{}
-	// unissued counts copies that have yet to acquire a permit, after
-	// recovery verification. A yield stops the producer, never its workers.
-	unissued int
-	yieldTo  int64
-	progress *attemptProgress
-	local    localPaths
+	// Only copies spend a turn. A yield stops the producer, never
+	// verification, transfers or confirmations already in progress.
+	unissued  int
+	turnLeft  int
+	preparing bool
+	yieldTo   int64
+	progress  *attemptProgress
+	local     localPaths
 	// probe marks the one attempt a probing task runs (see backoff.go).
 	probe bool
 }
@@ -322,6 +324,7 @@ func (e *Engine) launch(record Record, parentCtx context.Context) {
 	}
 	cancel := func(cause error) { stopLease(); cancelIO(cause) }
 	attempt := &activeAttempt{parentID: record.Job.ParentID, generation: generation, cancel: cancel, done: make(chan struct{}), objectsChanged: make(chan struct{}), probe: e.probing(record.Job.ParentID)}
+	attempt.beginTurn(record)
 	attempt.local = pathsFor(record.Job)
 	// Retain identifiers only, not the full manifest. Count the same
 	// destination bytes as the chart, even across a mode change mid-file.
@@ -655,7 +658,12 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 	attempt.progress.initialize(record.Counters.SucceededBytes, reportsProgress(target))
 	pending := record.Counters.Total - record.Counters.Succeeded - record.Counters.Skipped - record.Counters.Failed
 	e.mu.Lock()
-	attempt.unissued = int(pending)
+	attempt.preparing = false
+	if len(invalid) > 0 {
+		// A write-only destination can invalidate every receipt on
+		// every resume. Finish this repair without another handoff.
+		attempt.unissued, attempt.yieldTo = 0, 0
+	}
 	e.mu.Unlock()
 	results := make(chan ItemResult, e.opts.QueueSize)
 	var failures atomic.Int64

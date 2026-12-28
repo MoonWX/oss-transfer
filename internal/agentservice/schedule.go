@@ -137,16 +137,10 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	}
 	active, capacity := s.Engine.Concurrency()
 	free := capacity - active
-	if free < 0 || free == 0 && capacity == 1 {
-		return false, false
-	}
 	running := s.Engine.RunningByParent()
 	largest := 0
 	for _, n := range running {
 		largest = max(largest, n)
-	}
-	if free == 0 && largest < 2 {
-		return false, false
 	}
 	from := sch.after
 	parents, complete, err := s.Jobs.ReadyParents(s.ctx, from, maxScheduledParents)
@@ -169,13 +163,13 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	started, busy := false, false
 	// Only the first few eligible contenders could take a freed slot.
 	// Bound the extra child reads on full nodes with a large ready set.
-	handoffs := min(capacity-1, execution.DefaultChildConcurrency)
+	handoffs := min(capacity, execution.DefaultChildConcurrency)
 	for ranked.Len() > 0 {
 		next := heap.Pop(&ranked).(rankedParent)
 		// In a full round only inspect candidates that could use a
 		// handoff. Keep all normal admission checks, including leases,
 		// shared storage, retry holds and the software update fence.
-		if free == 0 && (next.saturated || next.running+1 >= largest) {
+		if free <= 0 && (next.saturated || next.running > 0 && next.running+1 >= largest) {
 			break
 		}
 		switch s.startFrom(next.ReadyParent) {
@@ -187,10 +181,11 @@ func (s *Service) scheduleRound() (idle, done bool) {
 				sch.lastStart = map[int64]uint64{}
 			}
 			sch.lastStart[next.ParentID] = sch.seq
-			if free <= 0 {
+			if free < 0 {
 				return false, false
 			}
 			next.running++
+			largest = max(largest, next.running)
 			next.last = sch.seq
 			heap.Push(&ranked, next)
 		case busyChild:

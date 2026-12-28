@@ -67,7 +67,13 @@ func originalAgent(t *testing.T) (fixture, string, agent.Identity) {
 
 func fileInfo(t *testing.T, path string) os.FileInfo {
 	t.Helper()
-	info, err := os.Stat(path)
+	// On Windows os.Stat may defer looking up the file ID until
+	// SameFile, when a different Agent already owns the original path.
+	// Capture it on the handle and close before renaming the file.
+	f, err := os.Open(path)
+	requireOK(t, err)
+	info, err := f.Stat()
+	requireOK(t, f.Close())
 	requireOK(t, err)
 	return info
 }

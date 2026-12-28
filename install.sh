@@ -1078,6 +1078,37 @@ systemd_limits() {
   printf 'LimitNOFILE=1048576\n'
   if (( $(systemd_version) >= 227 )); then printf 'TasksMax=4096\n'; fi
 }
+# A managed Agent may have a mount guard even when its shared disk is
+# offline. Accept only this one, literal setting, never a general override.
+# Compare the bytes to systemd's effective value instead of sourcing the file.
+systemd_mount_guard() {
+  local LC_ALL=C path env name rule spec point seen=:
+  local -a mounts
+  path=$(systemd_property "$service_name" DropInPaths) || return 1
+  [[ -n "$path" ]] || return 0
+  [[ "$role" == agent && "$upgrade" == 1 && "$user_service" == 0 && -f "$metadata" ]] || return 1
+  name=${path##*/}
+  [[ "$path" == "$unit.d/$name" && "$name" =~ ^[a-zA-Z0-9_-]+[.]conf$ ]] || return 1
+  transfer_trusted_file "$path" || return 1
+  [[ $(systemd_property "$service_name" FragmentPath) == "$unit" &&
+     $(systemd_property "$service_name" NeedDaemonReload) == no ]] || return 1
+  env=$(systemd_property "$service_name" Environment) || return 1
+  rule='(/[a-zA-Z0-9_.+-]+)+=[a-zA-Z0-9_.+-]+'
+  [[ "$env" =~ ^OSS_TRANSFER_REQUIRED_MOUNTS=$rule(:$rule)*$ ]] || return 1
+  IFS=: read -r -a mounts <<< "${env#*=}"
+  for spec in "${mounts[@]}"; do
+    point=${spec%=*}
+    [[ "$point/" != */./* && "$point/" != */../* && "$seen" != *":$point:"* ]] || return 1
+    seen+="$point:"
+  done
+  cmp -s "$path" <(printf '[Service]\nEnvironment=%s\n' "$env") || return 1
+  printf '%s\n%s\n' "$path" "$env"
+}
+verify_mount_guard() {
+  local current
+  current=$(systemd_mount_guard) || return 1
+  [[ "$current" == "$mount_guard" ]]
+}
 default_root() {
   if [[ "$platform" == linux && "${user_service:-0}" == 1 ]]; then printf '%s/.local/share/oss-transfer\n' "$HOME"
   elif [[ "$platform" == linux ]]; then printf '/opt/oss-transfer\n'
@@ -1519,6 +1550,7 @@ start_service() {
     background_start "$unit" "$binary" "$config" "$data_dir" || return 1
   elif [[ "$platform" == linux ]]; then
     systemctl daemon-reload || return 1
+    if [[ -n "${mount_guard:-}" ]]; then verify_mount_guard || return 1; fi
     systemctl start "$service_name" || return 1
   elif [[ "$platform" == freebsd ]]; then
     "$unit" onestart || return 1
@@ -2738,11 +2770,14 @@ if ((existed)); then
   fi
 fi
 [[ ! -L "$unit" ]] || fail 'Service definition is a symlink'
+mount_guard=
 if [[ "$platform" == linux && "$background" == 0 ]]; then
   # A failed query must not be reported as an existing unmanaged service.
   load_state=$(systemd_property "$service_name" LoadState) || fail "Cannot query systemd for $service_name; check that systemd is running"
   if ((existed == 0)) && [[ "$load_state" != not-found ]]; then fail 'An unmanaged service already exists'; fi
-  if ((existed)) && [[ -n $(systemd_property "$service_name" DropInPaths) ]]; then fail 'Review and remove service overrides before upgrading'; fi
+  if ((existed)); then
+    mount_guard=$(systemd_mount_guard) || fail "$(say 'Review service overrides before upgrading. Only a single Agent mount guard is supported.' '请检查服务附加配置。仅支持单独设置 Agent 挂载保护。')"
+  fi
 elif [[ "$platform" == darwin ]]; then
   if ((existed == 0)) && launchctl print "$domain/$service_name" >/dev/null 2>&1; then fail 'An unmanaged launchd service already exists'; fi
 fi
@@ -3343,6 +3378,9 @@ if ((enrollment_requested)) && [[ -s "$database" ]]; then
   elif ((switch_master)) || { [[ -f "$data_dir/cli-cluster.json" ]] && [[ $(config_field "$data_dir/cli-cluster.json" masterUrl) != "$master_url" ]]; }; then
     fail "$(say 'This package cannot switch Masters. Update the Master and use its new invitation.' '此安装包不支持切换集群。请先更新 Master，再使用新邀请。')"
   fi
+fi
+if [[ -n "$mount_guard" ]]; then
+  verify_mount_guard || fail "$(say 'Agent mount guard changed. Check it before retrying.' 'Agent 挂载保护已变化，请核对后重试。')"
 fi
 if ((existed)) && [[ "${enrollment_plan:-}" != switch && "${enrollment_plan:-}" != inspect ]]; then
   maintain_backups prune || true

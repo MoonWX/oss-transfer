@@ -611,6 +611,83 @@ class SystemdCompatibilityTests(unittest.TestCase):
                 self.assertEqual(result.stdout, expected)
         self.assertEqual(self.property('LoadState=loaded\n', 'LoadState', status=1).returncode, 1)
 
+    def check_mount_guard(self, *, rules='/mnt/jpfs=jdufs', text=None, mode=0o644,
+                          extra='', startup=False, after='', **settings):
+        unit = self.root.resolve() / 'oss-agent.service'
+        unit.touch()
+        folder = Path(str(unit) + '.d')
+        folder.mkdir(exist_ok=True)
+        guard = folder / '90-oss-transfer-jpfs.conf'
+        env = 'OSS_TRANSFER_REQUIRED_MOUNTS=' + rules
+        guard.write_text(text if text is not None else f'[Service]\nEnvironment={env}\n')
+        guard.chmod(mode)
+        record = self.root / 'install.tsv'
+        record.touch()
+        source = self.source
+        trusted = source[source.index('transfer_trusted_file() {'):source.index('\ntransfer_source_error()')]
+        start = source[source.index('start_service() {'):source.index('\nservice_pid() {')]
+        options = dict(unit=str(unit), metadata=str(record), platform='linux', role='agent', service_name='oss-agent',
+                       upgrade='1', user_service='0', QA_GUARD=str(guard), QA_ENV=env,
+                       QA_OVERRIDES=str(guard)+extra, QA_RELOAD='no', QA_FRAGMENT=str(unit))
+        options.update(settings)
+        checked = r'''
+systemctl() {
+  case "$1" in
+    show)
+      case "$4" in
+        DropInPaths) [[ -z "${QA_QUERY_FAIL:-}" ]] || return 1; echo "DropInPaths=$QA_OVERRIDES";;
+        FragmentPath) echo "FragmentPath=$QA_FRAGMENT";;
+        NeedDaemonReload) echo "NeedDaemonReload=$QA_RELOAD";;
+        Environment) echo "Environment=$QA_ENV";;
+        *) return 1;;
+      esac;;
+    daemon-reload) ''' + (after or ':') + r''';;
+    start) echo started;;
+    *) return 1;;
+  esac
+}
+mount_guard=$(systemd_mount_guard) || exit 41
+'''
+        checked += 'start_service\n' if startup else 'printf "%s" "$mount_guard"\n'
+        script = '\n'.join(('set -euo pipefail', trusted, self.helper, start, checked))
+        return subprocess.run(['bash', '-c', script],
+                              env=dict(os.environ, **options), capture_output=True, text=True, timeout=5)
+
+    def test_systemd_mount_guard_survives_upgrade(self):
+        for rules in ('/mnt/jpfs=jdufs', '/mnt/jpfs=jdufs:/mnt/shared-data=nfs4'):
+            with self.subTest(rules=rules):
+                result = self.check_mount_guard(rules=rules, startup=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, 'started\n')
+        empty = self.check_mount_guard(QA_OVERRIDES='')
+        self.assertEqual((empty.returncode, empty.stdout), (0, ''))
+
+    def test_systemd_mount_guard_rejects_unrelated_or_untrusted_changes(self):
+        valid = '[Service]\nEnvironment=OSS_TRANSFER_REQUIRED_MOUNTS=/mnt/jpfs=jdufs\n'
+        for opts in (
+            dict(role='master'), dict(user_service='1'), dict(upgrade='0'), dict(metadata='/missing/metadata'),
+            dict(QA_FRAGMENT='/another/service'), dict(QA_RELOAD='yes'), dict(QA_QUERY_FAIL='1'),
+            dict(QA_ENV='OSS_TRANSFER_REQUIRED_MOUNTS=/other=nfs'), dict(mode=0o666),
+            dict(extra=' /etc/systemd/system/another.conf'), dict(text=valid+'ExecStart=/bin/false\n'),
+            dict(text=valid+'Environment=X=Y\n'), dict(text=valid+'\0'), dict(text='[Service]\n'),
+            dict(rules='/mnt/../jpfs=nfs'), dict(rules='/mnt/jpfs=jdufs:/mnt/jpfs=nfs'),
+            dict(rules='/=nfs'), dict(rules='/mnt/jpfs=jdufs OTHER=x'), dict(rules='/mnt/%i=jdufs'),
+        ):
+            with self.subTest(opts=opts):
+                self.assertEqual(self.check_mount_guard(**opts).returncode, 41)
+        folder = self.root.resolve() / 'oss-agent.service.d'
+        link = folder / 'alias.conf'
+        link.symlink_to(folder / '90-oss-transfer-jpfs.conf')
+        self.assertEqual(self.check_mount_guard(QA_OVERRIDES=str(link)).returncode, 41)
+
+    def test_systemd_mount_guard_rechecked_before_service_start(self):
+        for change in ('QA_OVERRIDES=', 'QA_ENV=', 'echo ExecStart=/bin/false >> "$QA_GUARD"',
+                       'QA_RELOAD=yes', 'chmod 666 "$QA_GUARD"'):
+            with self.subTest(change=change):
+                result = self.check_mount_guard(startup=True, after=change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('started', result.stdout)
+
     def test_unix_installers_avoid_options_newer_than_systemd_219(self):
         for path in (INSTALLER, PUBLIC_INSTALLER):
             source = path.read_text()

@@ -64,13 +64,14 @@ func (c *countingDatabase) Update(fn func(*state.Tx) error) error {
 // until the test releases that child. A child in failOnce fails its next
 // Open, a child in failing every Open, and with failAll every child fails.
 type heldStores struct {
-	base     execution.StoreFactory
-	opened   chan string
-	mu       sync.Mutex
-	gates    map[string]chan struct{}
-	failOnce map[string]bool
-	failing  map[string]bool
-	failAll  bool
+	base       execution.StoreFactory
+	wrapTarget func(transferstore.Store) transferstore.Store
+	opened     chan string
+	mu         sync.Mutex
+	gates      map[string]chan struct{}
+	failOnce   map[string]bool
+	failing    map[string]bool
+	failAll    bool
 }
 
 func (h *heldStores) gate(child string) chan struct{} {
@@ -117,7 +118,11 @@ func (h *heldStores) Open(ctx context.Context, job execution.Job) (transferstore
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
-	return h.base.Open(ctx, job)
+	source, target, err := h.base.Open(ctx, job)
+	if err == nil && h.wrapTarget != nil {
+		target = h.wrapTarget(target)
+	}
+	return source, target, err
 }
 
 type scheduleFixture struct {
@@ -195,6 +200,11 @@ func newScheduleFixture(t *testing.T, slots int, options Options) *scheduleFixtu
 
 func (f *scheduleFixture) accept(parent int64, number int, generation uint64) {
 	f.t.Helper()
+	f.acceptBatch(parent, number, generation, 1)
+}
+
+func (f *scheduleFixture) acceptBatch(parent int64, number int, generation uint64, count int) {
+	f.t.Helper()
 	if !f.limits[[2]uint64{uint64(parent), generation}] {
 		if err := f.service.Limits.ApplyParent(f.ctx, ratelimit.ParentLimit{ParentID: parent, Generation: generation, Revision: generation}); err != nil {
 			f.t.Fatal(err)
@@ -203,6 +213,10 @@ func (f *scheduleFixture) accept(parent int64, number int, generation uint64) {
 	}
 	child := fmt.Sprintf("%d-%d", parent, number)
 	job := execution.Job{ChildID: child, ParentID: parent, Number: number, Generation: generation, Source: execution.Endpoint{Kind: "LOCAL", Root: f.source}, Destination: execution.Endpoint{Kind: "LOCAL", Root: f.target}, ConflictPolicy: "OVERWRITE", DiscoveryComplete: true, Items: []execution.Item{{ID: "data", Source: f.object, DestinationKey: child}}}
+	for i := 1; i < count; i++ {
+		key := fmt.Sprintf("%s.%d", child, i)
+		job.Items = append(job.Items, execution.Item{ID: key, Source: f.object, DestinationKey: key})
+	}
 	if _, err := f.service.Engine.Accept(f.ctx, job); err != nil {
 		f.t.Fatal(err)
 	}

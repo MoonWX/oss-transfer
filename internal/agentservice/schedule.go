@@ -55,7 +55,7 @@ const (
 	busyChild
 	// sharedWaiting: a child waits for its shared directory to be verified.
 	sharedWaiting
-	// slotsFull ends the round: every run slot is taken.
+	// slotsFull: every run slot is taken.
 	slotsFull
 	// updating ends the round: a software update or backup cleanup fences
 	// new attempts.
@@ -110,7 +110,9 @@ func (s *Service) schedule() {
 	}
 }
 
-// scheduleRound fills the free run slots one child at a time. Each slot goes
+// scheduleRound fills the free run slots one child at a time. When all
+// slots are taken, an eligible task may ask a peer to yield at an object
+// boundary instead of waiting for a whole batch. Each slot goes
 // to a task that its own bandwidth or request limits do not hold back, if any
 // can take it; among those, to the task running the fewest children on this
 // node; on a tie, to the task that started a child least recently, so tasks
@@ -135,7 +137,15 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	}
 	active, capacity := s.Engine.Concurrency()
 	free := capacity - active
-	if free <= 0 {
+	if free < 0 || free == 0 && capacity == 1 {
+		return false, false
+	}
+	running := s.Engine.RunningByParent()
+	largest := 0
+	for _, n := range running {
+		largest = max(largest, n)
+	}
+	if free == 0 && largest < 2 {
 		return false, false
 	}
 	from := sch.after
@@ -147,7 +157,6 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	if !complete {
 		sch.after = parents[len(parents)-1].ParentID
 	}
-	running := s.Engine.RunningByParent()
 	if from == 0 && complete {
 		sch.forget(parents, running)
 	}
@@ -158,8 +167,17 @@ func (s *Service) scheduleRound() (idle, done bool) {
 	}
 	heap.Init(&ranked)
 	started, busy := false, false
-	for free > 0 && ranked.Len() > 0 {
+	// Only the first few eligible contenders could take a freed slot.
+	// Bound the extra child reads on full nodes with a large ready set.
+	handoffs := min(capacity-1, execution.DefaultChildConcurrency)
+	for ranked.Len() > 0 {
 		next := heap.Pop(&ranked).(rankedParent)
+		// In a full round only inspect candidates that could use a
+		// handoff. Keep all normal admission checks, including leases,
+		// shared storage, retry holds and the software update fence.
+		if free == 0 && (next.saturated || next.running+1 >= largest) {
+			break
+		}
 		switch s.startFrom(next.ReadyParent) {
 		case startedChild:
 			started = true
@@ -169,12 +187,24 @@ func (s *Service) scheduleRound() (idle, done bool) {
 				sch.lastStart = map[int64]uint64{}
 			}
 			sch.lastStart[next.ParentID] = sch.seq
+			if free <= 0 {
+				return false, false
+			}
 			next.running++
 			next.last = sch.seq
 			heap.Push(&ranked, next)
 		case busyChild:
 			busy = true
-		case slotsFull, updating:
+		case slotsFull:
+			if free > 0 {
+				return false, false
+			}
+			s.Engine.YieldFor(next.ParentID)
+			handoffs--
+			if handoffs == 0 {
+				return false, false
+			}
+		case updating:
 			return false, false
 		case closing:
 			return false, true

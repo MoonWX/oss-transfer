@@ -155,6 +155,9 @@ type Options struct {
 	// ParentContext is a durable parent lease's lifetime, never an HTTP request.
 	ParentContext      func(int64, uint64) (context.Context, error)
 	MaxConcurrentScans int
-	MaxBatchObjects    int
-	MaxBatchBytes      int64
+	// ShareScanSlots makes paged scans take turns when an Agent has
+	// more work than scan slots. Direct callers can keep hard admission.
+	ShareScanSlots  bool
+	MaxBatchObjects int
+	MaxBatchBytes   int64
 }

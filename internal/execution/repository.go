@@ -672,6 +672,15 @@ func (r *Repository) finish(ctx context.Context, child string, generation, attem
 		if err := checkAttempt(tx, *j, generation, attempt); err != nil {
 			return err
 		}
+		if runErr == errYield {
+			// All issued objects have drained, including confirmations. Publish
+			// their results and make the rest runnable in the same transaction.
+			if err := applyResults(j, finalResults); err != nil {
+				return err
+			}
+			j.Status, j.Error = Waiting, ""
+			return nil
+		}
 		if runErr != nil {
 			// An interrupted attempt, such as one a shutdown or a lease
 			// change quiesced, still records the objects it completed.

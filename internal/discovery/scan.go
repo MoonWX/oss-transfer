@@ -285,7 +285,8 @@ func (s *Scanner) committedThisPass(attempt State, queued *queuedKeys) func([]st
 	}
 }
 
-func (s *Scanner) scan(ctx context.Context, attempt State, activity *transferstore.ScanActivity) {
+func (s *Scanner) scan(ctx context.Context, attempt State, run *running) {
+	activity := run.activity
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = nodecontrol.WithRequestContext(ctx, nodecontrol.RequestContext{TaskID: attempt.Spec.ParentID, Generation: attempt.Generation})
@@ -421,7 +422,10 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 		}
 		progress := *attempt.Checkpoint
 		progress.Cursor, progress.SourceDone = cursor, done
-		return commit(pendingBatch{checkpoint: &progress, streamed: streamed})
+		if err := commit(pendingBatch{checkpoint: &progress, streamed: streamed}); err != nil || done {
+			return err
+		}
+		return s.rotate(ctx, run)
 	}
 	checkpoint := func(cursor string, done bool) error { return pageCheckpoint(cursor, done, false) }
 	if attempt.Checkpoint != nil && attempt.Checkpoint.SourceDone {
@@ -490,7 +494,10 @@ func (s *Scanner) scan(ctx context.Context, attempt State, activity *transfersto
 				progress := *attempt.Checkpoint
 				progress.Cursor, progress.SourceDone = "", true
 				progress.LegacyAfter, progress.LegacyDone = after, done
-				return commit(pendingBatch{checkpoint: &progress})
+				if err := commit(pendingBatch{checkpoint: &progress}); err != nil || done {
+					return err
+				}
+				return s.rotate(ctx, run)
 			})
 		}
 	}

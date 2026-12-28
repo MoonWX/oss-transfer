@@ -22,8 +22,12 @@ type activeAttempt struct {
 	done           chan struct{}
 	objects        int
 	objectsChanged chan struct{}
-	progress       *attemptProgress
-	local          localPaths
+	// unissued counts copies that have yet to acquire a permit, after
+	// recovery verification. A yield stops the producer, never its workers.
+	unissued int
+	yieldTo  int64
+	progress *attemptProgress
+	local    localPaths
 	// probe marks the one attempt a probing task runs (see backoff.go).
 	probe bool
 }
@@ -40,6 +44,8 @@ type Engine struct {
 	mu                        sync.Mutex
 	finalize                  finalizationQueue
 	transferQueue             list.List
+	transferShares            map[int64]transferShare
+	transferTurn              uint64
 	adaptive                  adaptiveState
 	sourceBytes               atomic.Int64
 	transferBytes, localBytes atomic.Int64
@@ -362,6 +368,9 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 		// shutdown, not the attempt's own failure.
 		interrupted := ctx.Err() != nil
 		ended, finishErr := e.repo.finish(context.Background(), record.Job.ChildID, record.Job.Generation, record.Attempt, runErr, finalResults...)
+		if runErr == errYield {
+			runErr = nil
+		}
 		recorded := finishErr == nil
 		completed := completedOnly(finalResults)
 		if (errors.Is(finishErr, ErrStopped) || errors.Is(finishErr, ErrAttempt)) && len(completed) > 0 {
@@ -409,6 +418,7 @@ func (e *Engine) runAttempt(ctx context.Context, record Record, attempt *activeA
 		delete(e.active, record.Job.ChildID)
 		if e.running[attempt.parentID]--; e.running[attempt.parentID] <= 0 {
 			delete(e.running, attempt.parentID)
+			delete(e.transferShares, attempt.parentID)
 		}
 		e.noteOutcome(attempt, record, ended, recorded, interrupted)
 		e.wakeConcurrency()
@@ -643,6 +653,10 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 		}
 	}
 	attempt.progress.initialize(record.Counters.SucceededBytes, reportsProgress(target))
+	pending := record.Counters.Total - record.Counters.Succeeded - record.Counters.Skipped - record.Counters.Failed
+	e.mu.Lock()
+	attempt.unissued = int(pending)
+	e.mu.Unlock()
 	results := make(chan ItemResult, e.opts.QueueSize)
 	var failures atomic.Int64
 	defer func() {
@@ -650,6 +664,7 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 			e.logf("%s: %d more object failures not logged; the task's exception records list them all", childName(record.Job), unlogged)
 		}
 	}()
+	var yielded bool // The producer sets this before workers.Wait closes results.
 	var workers sync.WaitGroup
 	workers.Add(1)
 	go func() {
@@ -659,6 +674,7 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 				continue
 			}
 			if err := e.acquireObject(ctx, attempt); err != nil {
+				yielded = err == errYield
 				return
 			}
 			workers.Add(1)
@@ -693,7 +709,6 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 	ticker := time.NewTicker(e.opts.CommitInterval)
 	defer ticker.Stop()
 	batch := make([]ItemResult, 0, e.opts.CommitBatchSize)
-	pending := record.Counters.Total - record.Counters.Succeeded - record.Counters.Skipped - record.Counters.Failed
 	var received int64
 	var commitErr error
 	fenced := false
@@ -729,6 +744,9 @@ func (e *Engine) run(parentCtx context.Context, record Record, attempt *activeAt
 						return completedOnly(batch), err
 					}
 					return nil, err
+				}
+				if yielded {
+					return batch, errYield
 				}
 				return batch, nil
 			}

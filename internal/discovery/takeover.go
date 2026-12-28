@@ -331,7 +331,7 @@ func (s *Scanner) FinalizeTakeover(ctx context.Context, parentID int64, generati
 	if s.isActiveLocked(parentID) {
 		return State{}, ErrRunning
 	}
-	if len(s.active) >= s.options.MaxConcurrentScans {
+	if s.fullLocked() {
 		return State{}, ErrCapacity
 	}
 	if current.Spec.InventoryID != "" {

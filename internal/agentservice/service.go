@@ -212,7 +212,10 @@ func New(store *state.Store, options Options) (*Service, error) {
 	partLender.SetIdle(engine.IdleObjectSlots)
 	// The node setting decides the scan concurrency: its saved value, else
 	// the default, which is what node_config reports.
-	scanner, err := discovery.New(store, factory, discovery.Options{ParentContext: leases.ParentContext, SpecContext: leases.SpecContext, MaxConcurrentScans: nodes.Config().MaxConcurrentScans})
+	scanner, err := discovery.New(store, factory, discovery.Options{
+		ParentContext: leases.ParentContext, SpecContext: leases.SpecContext,
+		MaxConcurrentScans: nodes.Config().MaxConcurrentScans, ShareScanSlots: true,
+	})
 	if err != nil {
 		_ = engine.Close(context.Background())
 		temporary.Close()

@@ -27,6 +27,7 @@ const objects = "discovery-objects"
 type running struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	turn   chan struct{} // non-nil while awaiting a scan slot, under Scanner.mu
 	// The attempt's live progress. It never enters State: it is neither
 	// persisted nor carried to another run.
 	attempt  string
@@ -39,6 +40,7 @@ type Scanner struct {
 	options       Options
 	mu            sync.Mutex
 	active        map[int64]*running
+	waiting       []*running
 	faults        sync.Map // parent ID -> terminal-state persistence error; requires recovery.
 	closed        bool
 	cleanupCancel context.CancelFunc
@@ -49,7 +51,7 @@ type Scanner struct {
 func (s *Scanner) Concurrency() (active, capacity int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.active), s.options.MaxConcurrentScans
+	return s.scanningLocked(), s.options.MaxConcurrentScans
 }
 
 func New(store *state.Store, factory EndpointFactory, options Options) (*Scanner, error) {
@@ -230,7 +232,7 @@ func (s *Scanner) Start(ctx context.Context, spec Spec) (State, error) {
 			return State{}, ErrConflict
 		}
 		if current.Status == Recoverable && !s.isActiveLocked(spec.ParentID) {
-			if len(s.active) >= s.options.MaxConcurrentScans {
+			if s.fullLocked() {
 				return State{}, ErrCapacity
 			}
 			return s.launchLocked(current)
@@ -241,7 +243,7 @@ func (s *Scanner) Start(ctx context.Context, spec Spec) (State, error) {
 	if !errors.Is(err, ErrNotFound) {
 		return State{}, err
 	}
-	if len(s.active) >= s.options.MaxConcurrentScans {
+	if s.fullLocked() {
 		return State{}, ErrCapacity
 	}
 	return s.launchLocked(State{Spec: spec, Generation: spec.Generation, Epoch: spec.Epoch})
@@ -252,17 +254,7 @@ func emptyFence(current State) bool {
 }
 
 func (s *Scanner) isActiveLocked(parentID int64) bool {
-	run := s.active[parentID]
-	if run == nil {
-		return false
-	}
-	select {
-	case <-run.done:
-		delete(s.active, parentID)
-		return false
-	default:
-		return true
-	}
+	return s.active[parentID] != nil
 }
 
 // launchLocked publishes the attempt before spawning it. Its context belongs to
@@ -308,18 +300,26 @@ func (s *Scanner) launchLocked(current State) (State, error) {
 	stopLease := context.AfterFunc(parent, cancel)
 	run := &running{cancel: cancel, done: make(chan struct{}), attempt: current.Attempt, activity: transferstore.NewScanActivity()}
 	s.active[current.Spec.ParentID] = run
+	var turn <-chan struct{}
+	if s.scanningLocked() > s.options.MaxConcurrentScans {
+		turn = s.enqueueLocked(run)
+	}
 	go func() {
 		defer func() {
 			stopLease()
 			cancel()
-			close(run.done)
 			s.mu.Lock()
-			if s.active[current.Spec.ParentID] == run {
-				delete(s.active, current.Spec.ParentID)
-			}
+			s.releaseLocked(current.Spec.ParentID, run)
+			close(run.done)
 			s.mu.Unlock()
 		}()
-		s.scan(ctx, current, run.activity)
+		if turn != nil {
+			if err := waitForTurn(ctx, turn); err != nil {
+				s.finish(current, err)
+				return
+			}
+		}
+		s.scan(ctx, current, run)
 	}()
 	return current, nil
 }
@@ -478,8 +478,12 @@ func (s *Scanner) Resume(ctx context.Context, parentID int64, generation uint64,
 		}
 		return latest, nil
 	}
-	s.isActiveLocked(parentID)
-	if len(s.active) >= s.options.MaxConcurrentScans && s.active[parentID] == nil {
+	// A concurrent Start may have recovered the old generation while
+	// Resume waited. Its turn and its slot still belong to that run.
+	if s.isActiveLocked(parentID) {
+		return State{}, ErrRunning
+	}
+	if s.fullLocked() {
 		return State{}, ErrCapacity
 	}
 	return s.launchLocked(latest)

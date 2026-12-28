@@ -74,8 +74,8 @@ func (e *Engine) wakeConcurrency() {
 	e.changed = make(chan struct{})
 }
 
-// Each child has at most one producer waiting for a transfer slot. Grant
-// slots in arrival order instead of waking every child after each object.
+// Each child has at most one producer waiting for a transfer slot.
+// Wake only the selected producer after each object.
 type transferWaiter struct {
 	attempt *activeAttempt
 	ctx     context.Context
@@ -90,13 +90,24 @@ func (e *Engine) capacityLocked() bool {
 }
 
 func (e *Engine) grantTransferLocked(attempt *activeAttempt) {
+	if attempt.unissued > 0 {
+		attempt.unissued--
+	}
+	if e.transferShares == nil {
+		e.transferShares = make(map[int64]transferShare)
+	}
+	e.transferTurn++
+	share := e.transferShares[attempt.parentID]
+	share.active++
+	share.last = e.transferTurn
+	e.transferShares[attempt.parentID] = share
 	attempt.objects++
 	e.activeObjects.Add(1)
 }
 
 func (e *Engine) dispatchTransfersLocked() {
 	for !e.closed && e.transferQueue.Len() > 0 && e.capacityLocked() {
-		w := e.transferQueue.Remove(e.transferQueue.Front()).(*transferWaiter)
+		w := e.transferQueue.Remove(e.nextTransferLocked()).(*transferWaiter)
 		// A concurrent configuration edit can lower a per-child limit.
 		// Let that child wait on its own counter without blocking others.
 		if w.ctx.Err() == nil && w.attempt.objects < e.opts.WorkersPerJob {
@@ -117,6 +128,10 @@ func (e *Engine) acquireObject(ctx context.Context, attempt *activeAttempt) erro
 		if e.closed {
 			e.mu.Unlock()
 			return ErrClosed
+		}
+		if attempt.yieldTo != 0 {
+			e.mu.Unlock()
+			return errYield
 		}
 		if attempt.objects >= e.opts.WorkersPerJob {
 			changed := attempt.objectsChanged
@@ -161,6 +176,9 @@ func (e *Engine) releaseObject(attempt *activeAttempt) {
 	e.mu.Unlock()
 }
 func (e *Engine) releaseTransferLocked(attempt *activeAttempt) {
+	share := e.transferShares[attempt.parentID]
+	share.active--
+	e.transferShares[attempt.parentID] = share
 	attempt.objects--
 	e.activeObjects.Add(-1)
 	attempt.wakeObjects()

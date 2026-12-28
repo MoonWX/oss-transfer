@@ -108,9 +108,6 @@ func waitLimitScanEnded(t *testing.T, scanner *Scanner, parentID int64) {
 			t.Fatalf("the scan of parent %d did not end", parentID)
 		}
 	}
-	scanner.mu.Lock()
-	scanner.isActiveLocked(parentID)
-	scanner.mu.Unlock()
 }
 
 func assertLimitScanCompleted(t *testing.T, scanner *Scanner, parentID int64) {

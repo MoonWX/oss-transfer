@@ -190,6 +190,62 @@ test("zoom stays local and longer ranges request minute summaries only on demand
   expect(reads).toHaveLength(1);
 });
 
+test("a short completed run keeps the full timeline when the minute rollup only covers its tail", async ({
+  page,
+}) => {
+  const chart = await arrange(page, { status: "COMPLETED" });
+  const graph = chart.getByRole("slider");
+  const range = chart.getByRole("combobox", { name: "时间范围" });
+  // The final sample and the aggregate can share the same clock label.
+  // The longer range must still be used when it adds earlier history.
+  for (const [hours, offset, expectedLast] of [
+    [24, 506, 4],
+    [6, 1500, 4],
+    [1, 60_000, 1],
+  ] as const) {
+    let release!: () => void;
+    const pending = new Promise<void>((done) => (release = done));
+    await page.route(
+      `**/api/master/tasks/1048?historyMinutes=${hours * 60}`,
+      async (route) => {
+        await pending;
+        await route.fulfill({
+          json: {
+            data: {
+              taskIndex: 1048,
+              generation: 1,
+              transferHistory: [
+                { at: start + 4000 - offset, objects: 5, bytesPerSecond: 900 },
+                { at: start + 4000, objects: 8 },
+              ],
+            },
+          },
+        });
+      },
+    );
+    await range.click();
+    await page
+      .getByRole("option", { name: `结束前 ${hours} 小时`, exact: true })
+      .click();
+    try {
+      await expect(chart.locator('[aria-busy="true"]')).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(chart.locator('[aria-busy="false"]')).toBeVisible();
+    await expect(graph).toHaveAttribute("aria-valuemax", String(expectedLast));
+    if (expectedLast === 4) {
+      await expect(graph).toHaveAccessibleName("传输速度");
+      await graph.press("Home");
+      await expect(chart.getByTestId("transfer-reading")).toContainText(
+        "0 B/s",
+      );
+    } else {
+      await expect(graph).toHaveAccessibleName("已迁移对象");
+    }
+  }
+});
+
 test("task rows show real zero and a reliable ETA without polling each detail", async ({
   page,
 }) => {

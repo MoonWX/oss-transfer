@@ -208,11 +208,18 @@ function Trends({
     (generation == null || generation === series.generation)
       ? series.transferHistory
       : undefined;
-  // A short run may fit in one minute bucket. Keep the finer history
-  // visible when a longer window has no usable series.
+  // A short run can collapse to one rollup plus the final object count.
+  // Keep the detailed samples unless those two points extend the timeline.
+  const collapsedTail =
+    !running &&
+    archived?.length === 2 &&
+    (archived[1].at - archived[0].at < 1000 ||
+      (archived[0].at >= raw[0].at &&
+        archived[1].at <= raw[raw.length - 1].at));
   const usable =
     archived &&
     archived.length >= 2 &&
+    !collapsedTail &&
     archived[0].at < archived[archived.length - 1].at;
   const minutes = minuteOnly || !!usable;
   const source = usable ? archived : raw;

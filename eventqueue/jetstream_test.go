@@ -11,11 +11,63 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
+
+type recoveringJetStream struct {
+	jetstream.Consumer
+	pending, queries int
+	err              error
+}
+
+func (s *recoveringJetStream) CachedInfo() *jetstream.ConsumerInfo {
+	return &jetstream.ConsumerInfo{NumAckPending: s.pending}
+}
+
+func (s *recoveringJetStream) Info(context.Context) (*jetstream.ConsumerInfo, error) {
+	s.queries++
+	return s.CachedInfo(), s.err
+}
+
+func TestJetStreamRecoveryWaitsForEarlierReceipt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		sub := &recoveringJetStream{pending: 1}
+		health := &consumerHealth{changes: make(chan q.Availability, 1)}
+		progress := jetStreamProgress(ctx, sub, health)
+		if len(health.changes) != 1 || (<-health.changes).Online {
+			t.Fatal("previous unacknowledged delivery hidden")
+		}
+		progress() // B acknowledged while A still pending
+		progress()
+		if sub.queries != 1 || len(health.changes) != 0 {
+			t.Fatal("retried metadata for every delivery or cleared A")
+		}
+		sub.pending = 0
+		sub.err = errors.New("unavailable")
+		time.Sleep(2 * time.Second)
+		progress()
+		if len(health.changes) != 0 {
+			t.Fatal("failed status query erased pending delivery")
+		}
+		sub.err = nil
+		time.Sleep(2 * time.Second)
+		progress()
+		if len(health.changes) != 1 || !(<-health.changes).Online {
+			t.Fatal("not recovered after server confirmed no more pending receipts")
+		}
+		time.Sleep(3 * time.Second)
+		progress()
+		if sub.queries != 3 || len(health.changes) != 0 {
+			t.Fatal("normal pulls must not recheck consumer metadata")
+		}
+	})
+}
 
 func TestJetStreamRetentionChecks(t *testing.T) {
 	for _, c := range []jetstream.StreamConfig{
@@ -104,6 +156,58 @@ func startTestJetStream(t *testing.T) (jetstream.JetStream, string) {
 		t.Fatal(err)
 	}
 	return js, url
+}
+
+func TestJetStreamReportsIdlePullWithoutTraffic(t *testing.T) {
+	js, url := startTestJetStream(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const topic = "IDLE"
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: topic, Subjects: []string{topic}, Storage: jetstream.FileStorage,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: "idle", FilterSubject: topic, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(natsSettings{URL: url, Stream: topic, Subject: topic, Durable: "idle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := natsDriver(raw, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.consumer.changes = make(chan q.Availability, 1)
+	d.consumer.report(false)
+	<-d.consumer.changes
+	done := make(chan error, 1)
+	go func() {
+		done <- d.consume(ctx, func(context.Context, []byte) error {
+			return errors.New("idle recovery must not publish a probe")
+		})
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("consumer exited before an empty pull", err)
+	case state := <-d.consumer.changes:
+		if !state.Online {
+			t.Fatal("consumer did not recover")
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	info, err := sub.Info(t.Context())
+	if err != nil || info.Delivered.Consumer != 0 || info.AckFloor.Consumer != 0 {
+		t.Fatal(info, err)
+	}
 }
 
 func TestJetStreamPublicationAndRecovery(t *testing.T) {

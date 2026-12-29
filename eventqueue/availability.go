@@ -7,6 +7,36 @@ import (
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
+// The relay runs one consumer at a time, including across reconnects.
+// The single writer replaces stale, unread transitions without blocking the
+// consumer or mixing advisory status with deliveries that require receipts.
+type consumerHealth struct {
+	changes   chan q.Availability
+	known     bool
+	retrying  bool
+	unsettled bool
+}
+
+func (c *consumerHealth) report(online bool) {
+	retrying := !online
+	if c.changes == nil || c.known && c.retrying == retrying || online && c.unsettled {
+		return
+	}
+	c.known = true
+	c.retrying = retrying
+	select {
+	case <-c.changes:
+	default:
+	}
+	c.changes <- q.Availability{Online: online}
+}
+
+// A new connection or an empty poll cannot settle a failed handoff.
+func (c *consumerHealth) settled() {
+	c.unsettled = false
+	c.report(true)
+}
+
 // Keep connectivity separate from rejected bodies, failed settlements and
 // rebalance warnings. None of those alone should cost a full source listing.
 // Only use probes that do not create resources or require account-wide access.

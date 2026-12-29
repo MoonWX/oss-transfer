@@ -36,6 +36,9 @@ type queueWorker struct {
 	mu     sync.Mutex
 	client *queuebridge.Client
 	status string
+	// These operations can recover in any order. Only the corresponding
+	// success may clear an error, particularly for a pending publication.
+	brokerOffline, consumerRetrying, publishRetrying bool
 }
 
 func newQueueRuntime(s *Server) *queueRuntime {
@@ -111,7 +114,32 @@ func (w *queueWorker) problem(name string) { w.mu.Lock(); w.status = name; w.mu.
 func (w *queueWorker) snapshot() (*queuebridge.Client, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.status == "waiting" && (w.brokerOffline || w.consumerRetrying || w.publishRetrying) {
+		return w.client, "retrying"
+	}
 	return w.client, w.status
+}
+
+func (w *queueWorker) brokerStatus(online bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.brokerOffline = !online
+	// Older drivers send an untyped problem and no consumer transitions.
+	if online && w.status == "retrying" {
+		w.status = "waiting"
+	}
+}
+
+func (w *queueWorker) consumerStatus(online bool) {
+	w.mu.Lock()
+	w.consumerRetrying = !online
+	w.mu.Unlock()
+}
+
+func (w *queueWorker) publicationResult(err error) {
+	w.mu.Lock()
+	w.publishRetrying = err != nil
+	w.mu.Unlock()
 }
 
 func (w *queueWorker) run(rt *queueRuntime) {
@@ -132,6 +160,11 @@ func (w *queueWorker) run(rt *queueRuntime) {
 		w.client = client
 		w.status = "unavailable"
 		if err == nil {
+			// Opening the private RPC pipe says nothing about the broker.
+			// A supporting driver sends an initial consumer observation.
+			if !client.ConsumerHealth {
+				w.consumerRetrying = false
+			}
 			w.status = "waiting"
 		}
 		w.mu.Unlock()
@@ -146,19 +179,14 @@ func (w *queueWorker) run(rt *queueRuntime) {
 					break
 				}
 				if msg.Broker != nil {
-					if msg.Sequence != 0 || msg.Problem != "" || msg.Gap != nil || len(msg.Body) != 0 || msg.CallbackID != "" ||
-						w.observe(rt, task.BrokerIngress, msg.Broker.Online) != nil {
+					if w.observe(rt, task.BrokerIngress, msg.Broker.Online) != nil {
 						break
 					}
-					if !msg.Broker.Online {
-						w.problem("retrying")
-					} else {
-						w.mu.Lock()
-						if w.status == "retrying" {
-							w.status = "waiting"
-						}
-						w.mu.Unlock()
-					}
+					w.brokerStatus(msg.Broker.Online)
+					continue
+				}
+				if msg.Consumer != nil {
+					w.consumerStatus(msg.Consumer.Online)
 					continue
 				}
 				if msg.Problem != "" && msg.Sequence == 0 {
@@ -232,12 +260,11 @@ func (w *queueWorker) sendPublication(ctx context.Context, batch [][]byte) error
 	}
 	client, _ := w.snapshot()
 	if client == nil {
+		w.publicationResult(q.ErrUnavailable)
 		return q.ErrUnavailable
 	}
 	err := client.Publish(ctx, event)
-	if err != nil {
-		w.problem("retrying")
-	}
+	w.publicationResult(err)
 	return err
 }
 

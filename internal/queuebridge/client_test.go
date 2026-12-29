@@ -16,6 +16,32 @@ import (
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
+func TestConsumerStatusIsNotAReceipt(t *testing.T) {
+	for _, online := range []bool{false, true} {
+		control := &q.Availability{Online: online}
+		if !validMessage(q.Message{Consumer: control}) || !validMessage(q.Message{Broker: control}) {
+			t.Fatal("valid status rejected")
+		}
+		for _, msg := range []q.Message{
+			{Consumer: control, Broker: control},
+			{Consumer: control, Body: []byte("event")},
+			{Consumer: control, Gap: &q.QueueGap{}},
+			{Consumer: control, Problem: "delivery failed"},
+			{Consumer: control, Sequence: 1},
+			{Consumer: control, CallbackID: "other"},
+			{Broker: control, Sequence: 1},
+			{Problem: "warning", Body: []byte("unexpected")},
+			{Problem: "warning", Gap: &q.QueueGap{}},
+			{Problem: "warning", Sequence: 1},
+			{},
+		} {
+			if validMessage(msg) {
+				t.Fatalf("accepted ambiguous control message: %+v", msg)
+			}
+		}
+	}
+}
+
 func TestKafkaCancellationClosesInputBeforeKillingConsumer(t *testing.T) {
 	const childFlag = "OSS_TRANSFER_TEST_KAFKA_PIPE"
 	if os.Getenv(childFlag) == "1" {

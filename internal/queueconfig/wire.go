@@ -7,17 +7,19 @@ const Protocol = 1
 type Launch struct {
 	// Opt in so a newer companion never sends control messages to an
 	// older Master which only understands object notifications.
-	ReportGaps         bool
-	ReportAvailability bool
-	Version            int
-	Connection         Connection
-	Route              Route
-	Probe              bool
+	ReportGaps           bool
+	ReportAvailability   bool
+	ReportConsumerHealth bool
+	Version              int
+	Connection           Connection
+	Route                Route
+	Probe                bool
 }
 type Result struct {
-	Version       int
-	OK            bool
-	TransportOnly bool
+	Version        int
+	OK             bool
+	TransportOnly  bool
+	ConsumerHealth bool
 }
 
 // QueueGap is the broker's evidence that a previously unread position
@@ -34,7 +36,10 @@ type QueueGap struct {
 type Availability struct{ Online bool }
 
 type Message struct {
-	Broker     *Availability
+	Broker *Availability
+	// Consumer is advisory only. A successful pull is not a broker
+	// transition, a delivery receipt or evidence of a missed event.
+	Consumer   *Availability
 	Gap        *QueueGap
 	Sequence   uint64
 	CallbackID string

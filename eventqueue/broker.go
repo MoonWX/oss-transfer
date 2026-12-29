@@ -23,6 +23,9 @@ type sender struct {
 type driver struct {
 	name, identity string
 	groupCommits   bool
+	// Set only by drivers that can distinguish a successful idle read
+	// from a local timeout without a broker response.
+	consumer *consumerHealth
 	// Registered once during managed startup, before the consumer starts.
 	watchGaps func(gapReporter)
 	probe     func(context.Context) error

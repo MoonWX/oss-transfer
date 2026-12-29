@@ -70,6 +70,36 @@ func jetStreamRecoveryRisk(c jetstream.ConsumerConfig) string {
 	return ""
 }
 
+// A reconnect can deliver B while A is still awaiting redelivery. In that
+// case B's DoubleAck proves nothing about A. Consult the durable consumer
+// only while recovering outstanding deliveries, after a successful pull.
+func jetStreamProgress(ctx context.Context, c jetstream.Consumer, health *consumerHealth) func() {
+	pending := health.changes != nil && c.CachedInfo().NumAckPending > 0
+	if pending {
+		health.report(false)
+	}
+	var retryAt time.Time
+	return func() {
+		if ctx.Err() != nil || health.changes == nil {
+			return
+		}
+		if pending {
+			if time.Now().Before(retryAt) {
+				return
+			}
+			query, cancel := context.WithTimeout(ctx, 2*time.Second)
+			info, err := c.Info(query)
+			cancel()
+			if err != nil || info.NumAckPending != 0 {
+				retryAt = time.Now().Add(2 * time.Second)
+				return
+			}
+			pending = false
+		}
+		health.settled()
+	}
+}
+
 func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	var o natsSettings
 	if !strict(raw, &o) || o.Stream == "" || o.Subject == "" || strings.ContainsAny(o.Subject, "* >\t\r\n") || read && o.Durable == "" {
@@ -143,7 +173,8 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		}
 		return js, c.Close, nil
 	}
-	return driver{identity: u.Host + "/" + o.Stream + "/" + o.Subject,
+	var health consumerHealth
+	return driver{identity: u.Host + "/" + o.Stream + "/" + o.Subject, consumer: &health,
 		observe: func(ctx context.Context, grants []q.Grant, _ string) map[string]q.QueueSample {
 			js, close, err := connect(ctx, false)
 			if err != nil {
@@ -233,9 +264,18 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			if risk := jetStreamRecoveryRisk(cfg); risk != "" {
 				slog.Warn("JetStream redelivery is limited", "reason", risk)
 			}
+			// Next maps both an empty pull and the SDK's local expiry to
+			// ErrTimeout. With heartbeats a silent server fails the pull
+			// instead, even when stream metadata remains reachable.
+			opts := []jetstream.FetchOpt{jetstream.FetchMaxWait(2 * time.Second)}
+			if health.changes != nil {
+				opts = append(opts, jetstream.FetchHeartbeat(750*time.Millisecond))
+			}
+			progress := jetStreamProgress(ctx, c, &health)
 			for ctx.Err() == nil {
-				m, err := c.Next(jetstream.FetchMaxWait(2 * time.Second))
+				m, err := c.Next(opts...)
 				if errors.Is(err, nats.ErrTimeout) {
+					progress()
 					continue
 				}
 				if err != nil {
@@ -255,6 +295,7 @@ func natsDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if err != nil {
 					return err
 				}
+				progress()
 			}
 			return ctx.Err()
 		},

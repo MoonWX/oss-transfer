@@ -77,7 +77,8 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 		}
 		return ch, closeConn, nil
 	}
-	return driver{identity: u.Host + u.Path + "/" + o.Queue,
+	var health consumerHealth
+	return driver{identity: u.Host + u.Path + "/" + o.Queue, consumer: &health,
 		observe: queueDepth(func(ctx context.Context) (int64, error) {
 			c, err := connect()
 			if err != nil {
@@ -133,6 +134,8 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 			if err != nil {
 				return err
 			}
+			// noWait is false: the server confirmed this subscription.
+			health.report(true)
 			for {
 				select {
 				case <-ctx.Done():
@@ -142,12 +145,14 @@ func rabbitDriver(raw json.RawMessage, read, write bool) (driver, error) {
 						return errUnconfirmed
 					}
 					// Closing the channel requeues any delivery not acknowledged here.
+					health.unsettled = true
 					if err := accept(ctx, m.Body); err != nil {
 						return err
 					}
 					if err := m.Ack(false); err != nil {
 						return err
 					}
+					health.settled()
 				}
 			}
 		},

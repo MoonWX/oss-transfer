@@ -23,6 +23,7 @@ type managedQueue struct {
 
 	check        chan struct{}
 	availability chan q.Availability
+	consumer     *consumerHealth
 	ctx          context.Context
 	opened       atomic.Bool
 	service      *service
@@ -148,6 +149,11 @@ func (m *managedQueue) Open(in q.Launch, res *q.Result) error {
 	}
 	m.service = s
 	m.route = r
+	if in.ReportConsumerHealth && d.consumer != nil {
+		m.consumer = d.consumer
+		m.consumer.changes = make(chan q.Availability, 1)
+		res.ConsumerHealth = true
+	}
 	if probe := brokerCheck(d); in.ReportAvailability && probe != nil {
 		m.check = make(chan struct{}, 1)
 		m.availability = make(chan q.Availability)
@@ -204,11 +210,17 @@ func (m *managedQueue) Publish(input q.Envelope, ok *bool) error {
 func (m *managedQueue) Next(_ struct{}, out *q.Message) error {
 	m.mu.Lock()
 	availability := m.availability
+	var changes <-chan q.Availability
+	if m.consumer != nil {
+		changes = m.consumer.changes
+	}
 	m.mu.Unlock()
 	select {
 	case *out = <-m.messages:
 	case status := <-availability:
 		out.Broker = &status
+	case status := <-changes:
+		out.Consumer = &status
 	case out.Problem = <-m.problems:
 	case <-m.ctx.Done():
 		return m.ctx.Err()
@@ -217,6 +229,10 @@ func (m *managedQueue) Next(_ struct{}, out *q.Message) error {
 }
 func (m *managedQueue) problem(what string) {
 	m.checkSoon()
+	if m.consumer != nil {
+		m.consumer.report(false)
+		return
+	}
 	select {
 	case m.problems <- what:
 	default:

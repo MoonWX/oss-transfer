@@ -12,6 +12,62 @@ import (
 	q "github.com/MoonWX/oss-transfer/internal/queueconfig"
 )
 
+func TestManagedConsumerRecoveryWhileIdle(t *testing.T) {
+	c := &consumerHealth{changes: make(chan q.Availability, 1)}
+	m := &managedQueue{ctx: t.Context(), consumer: c, problems: make(chan string, 1)}
+	want := func(online bool) {
+		t.Helper()
+		if len(c.changes) != 1 || len(m.problems) != 0 {
+			t.Fatalf("expected one consumer state, got %d changes, %d warnings", len(c.changes), len(m.problems))
+		}
+		var msg q.Message
+		if err := m.Next(struct{}{}, &msg); err != nil || msg.Consumer == nil || msg.Consumer.Online != online ||
+			msg.Sequence != 0 || msg.Problem != "" || msg.Broker != nil || msg.Gap != nil || len(msg.Body) != 0 {
+			t.Fatal(msg, err)
+		}
+	}
+	c.report(true)
+	want(true) // a new companion must confirm its first successful read
+	c.report(true)
+	if len(c.changes) != 0 {
+		t.Fatal("idle poll generated an unsolicited update")
+	}
+	m.problem("reader disconnected")
+	want(false)
+	m.problem("still disconnected")
+	c.report(true)
+	want(true)
+	// The last transition must win when the Master has not read the previous one.
+	m.problem("short disconnect")
+	c.report(true)
+	want(true)
+	m.problem("lost")
+	c.report(true)
+	m.problem("lost again")
+	want(false)
+	c.unsettled = true
+	m.problem("quarantine refused")
+	c.report(true)
+	if len(c.changes) > 0 {
+		t.Fatal("idle read erased unresolved work")
+	}
+	c.settled()
+	want(true)
+	c.settled()
+	if len(c.changes) > 0 {
+		t.Fatal("duplicate settlement produced a status update")
+	}
+}
+
+func TestManagedConsumerLegacyProblem(t *testing.T) {
+	m := &managedQueue{ctx: t.Context(), problems: make(chan string, 1)}
+	m.problem("consumer unavailable")
+	var msg q.Message
+	if err := m.Next(struct{}{}, &msg); err != nil || msg.Problem == "" || msg.Consumer != nil || msg.Broker != nil {
+		t.Fatal("unnegotiated consumer status", msg, err)
+	}
+}
+
 func TestManagedProducerRefusedWhileBrokerIsReachable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

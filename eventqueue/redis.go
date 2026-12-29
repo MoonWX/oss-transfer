@@ -55,7 +55,8 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	// its deleted IDs from Redis's PEL. Keep one unreported batch across relay
 	// reconnects. A process loss in this window still needs periodic repair.
 	var unreported []string
-	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true,
+	var health consumerHealth
+	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true, consumer: &health,
 		watchGaps: func(fn gapReporter) { report = fn },
 		observe: func(ctx context.Context, grants []q.Grant, dlq string) map[string]q.QueueSample {
 			c := client()
@@ -165,6 +166,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				}
 			}
 			handle := func(m redis.XMessage) error {
+				health.unsettled = true
 				payload, ok := m.Values[o.Field].(string)
 				if !ok {
 					return errMalformed
@@ -182,6 +184,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					if len(replies) != 1 || (replies[0] != int64(1) && replies[0] != int64(2)) {
 						return errUnconfirmed
 					}
+					health.settled()
 					return nil
 				}
 				n, err := c.XAck(ctx, o.Stream, o.Group, m.ID).Result()
@@ -191,6 +194,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if n != 1 {
 					return errUnconfirmed
 				}
+				health.settled()
 				return nil
 			}
 			// Replay this consumer's own pending entries immediately after a
@@ -250,6 +254,9 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if len(streams) == 0 || len(streams[0].Messages) == 0 {
 					if err := flushPending(); err != nil {
 						return err
+					}
+					if !pending {
+						health.report(true)
 					}
 					pending = false
 					continue

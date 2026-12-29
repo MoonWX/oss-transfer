@@ -347,19 +347,30 @@ func (s *Server) saveStorage(w http.ResponseWriter, r *http.Request) {
 		}
 		warning, validationNode = outcome.warning, outcome.node
 	}
-	var snapshot storageconfig.Snapshot
-	var err error
-	if r.Method == "POST" {
-		snapshot, err = configs.Create(request.Config)
-	} else {
-		snapshot, err = configs.UpdateAtRevision(r.PathValue("alias"), request.Config, revision)
-	}
+	snapshot, err := s.saveCheckedStorage(configs, request.Config, r.PathValue("alias"), revision)
 	if err != nil {
 		storageError(w, err)
 		return
 	}
 	s.storageSaved(w, r, snapshot, warning, validationNode, false)
 }
+
+func (s *Server) saveCheckedStorage(configs *storageconfig.Master, config storageconfig.Config, alias string, revision uint64) (storageconfig.Snapshot, error) {
+	s.topologyMu.Lock()
+	defer s.topologyMu.Unlock()
+	snapshot, err := configs.Snapshot()
+	if err == nil {
+		err = s.checkActiveBucketScopes(snapshot, config)
+	}
+	if err != nil {
+		return storageconfig.Snapshot{}, err
+	}
+	if alias == "" {
+		return configs.Create(config)
+	}
+	return configs.UpdateAtRevision(alias, config, revision)
+}
+
 func storageError(w http.ResponseWriter, err error) {
 	status := 500
 	switch {
@@ -367,7 +378,7 @@ func storageError(w http.ResponseWriter, err error) {
 		status = 404
 	case errors.Is(err, storageconfig.ErrExists):
 		status = 409
-	case errors.Is(err, storageconfig.ErrRevisionConflict):
+	case errors.Is(err, storageconfig.ErrRevisionConflict), errors.Is(err, errTaskKeyOverlap), errors.Is(err, errSyncSameBucket):
 		status = 409
 	case errors.Is(err, storageconfig.ErrInvalid):
 		status = 400

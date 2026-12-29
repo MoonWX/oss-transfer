@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -269,7 +268,6 @@ func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.
 	if err != nil {
 		return spec, err
 	}
-	var sourceOrigin *url.URL
 	for _, endpoint := range []execution.Endpoint{spec.Source, spec.Destination} {
 		if endpoint.Kind == "S3" {
 			found := false
@@ -277,18 +275,6 @@ func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.
 				if config.Alias == endpoint.Ref {
 					if _, err := config.S3Config(endpoint.Bucket); err != nil {
 						return spec, err
-					}
-					if spec.Sync != nil && spec.Direction == "OSS_TO_OSS" && spec.Source.Bucket == spec.Destination.Bucket {
-						// Connection aliases can refer to the same host. Do not
-						// feed writes back into the source event stream.
-						origin, err := url.Parse(config.Endpoint)
-						if err != nil {
-							return spec, err
-						}
-						if sourceOrigin != nil && sameSyncOrigin(sourceOrigin, origin) {
-							return spec, errors.New(localizeContext(ctx, "Continuous sync cannot use the same bucket at both ends"))
-						}
-						sourceOrigin = origin
 					}
 					found = true
 					break
@@ -298,6 +284,9 @@ func (s *Server) checkTaskDefinition(ctx context.Context, spec task.Spec) (task.
 				return spec, fmt.Errorf(localizeContext(ctx, "storage connection %s does not exist"), endpoint.Ref)
 			}
 		}
+	}
+	if err := checkTaskBucketScope(spec, snapshot); err != nil {
+		return spec, err
 	}
 	return spec, task.Validate(spec)
 }
@@ -374,6 +363,15 @@ func (s *Server) requestTaskResume(ctx context.Context, id int64, expected *uint
 	}
 	if err = s.checkTaskEnrollments(p); err != nil {
 		return p, false, err
+	}
+	if sameBucketName(p.Spec) {
+		snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
+		if err != nil {
+			return p, false, err
+		}
+		if err := checkTaskBucketScope(p.Spec, snapshot); err != nil {
+			return p, false, err
+		}
 	}
 	if legacyRecovery {
 		resolved, err := s.resolveLegacySource(ctx, p)
@@ -755,6 +753,10 @@ func (t *taskRuntime) step(ctx context.Context, id int64) (resultErr error) {
 	defer t.takeNoRoom(p.ID)
 	snapshot, err := storageconfig.NewMaster(s.store).Snapshot()
 	if err != nil {
+		return err
+	}
+	// Recheck jobs persisted by older Masters before any new scan or dispatch.
+	if err := checkTaskBucketScope(p.Spec, snapshot); err != nil {
 		return err
 	}
 	available, problems := t.prepareMemberProblems(ctx, p, snapshot)

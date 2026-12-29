@@ -138,6 +138,9 @@ func (s *Server) recoverChild(ctx context.Context, id int64, number int) (parent
 		err = readErr
 		return
 	}
+	if err = checkTaskBucketScope(parent.Spec, snapshot); err != nil {
+		return
+	}
 	for _, node := range parent.ActiveNodes() {
 		if err = s.syncStorage(ctx, cluster.Member{ID: node.ID, EnrollmentID: node.EnrollmentID}, snapshot); err != nil {
 			return

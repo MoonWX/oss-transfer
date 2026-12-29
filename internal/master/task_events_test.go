@@ -436,6 +436,9 @@ func TestSyncOriginAccountsForAliasesAndIndependentPorts(t *testing.T) {
 		{"http://oss.example.org", "https://OSS.Example.org.:443", true},
 		{"http://oss.example.org:80", "https://oss.example.org", true},
 		{"http://oss.example.org:9000", "http://oss.example.org:9000", true},
+		{"http://oss.example.org:09000", "http://oss.example.org:9000", true},
+		{"http://[::1]:80", "https://[0:0:0:0:0:0:0:1]:0443", true},
+		{"https://[::ffff:127.0.0.1]:9000", "http://127.0.0.1:9000", true},
 		{"http://oss.example.org:9000", "http://oss.example.org:9001", false},
 		{"http://north.example.org", "http://south.example.org", false},
 	} {

@@ -3,6 +3,7 @@ package master
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -13,11 +14,15 @@ import (
 // Treat the default HTTP and HTTPS listeners of the same host as one
 // service. Distinct custom ports can be independent S3-compatible stores.
 func storageOrigin(u *url.URL) string {
-	port := u.Port()
+	port := strings.TrimLeft(u.Port(), "0")
 	if u.Scheme == "http" && port == "80" || u.Scheme == "https" && port == "443" {
 		port = ""
 	}
-	return strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) + "\x00" + port
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	}
+	return host + "\x00" + port
 }
 
 func sameSyncOrigin(a, b *url.URL) bool { return storageOrigin(a) == storageOrigin(b) }

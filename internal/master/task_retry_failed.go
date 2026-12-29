@@ -207,6 +207,9 @@ func (s *Server) retryFailedInPlace(ctx context.Context, id int64, expected *uin
 	if err != nil {
 		return result, err
 	}
+	if err := checkTaskBucketScope(p.Spec, snapshot); err != nil {
+		return result, err
+	}
 	displays := s.nodeDisplaySnapshot()
 	var order []string
 	groups := map[string][]task.Child{}

@@ -41,6 +41,7 @@ var apiMessages = map[string]struct{ en, zh, ja string }{
 	"Specify only the task and comparison mode":                            {"Specify only the task and comparison mode", "只需指定任务和比对方式", "タスクと比較方式のみを指定してください"},
 	"No failed objects need a new check":                                   {"No failed objects need a new check", "没有待复查的失败对象", "再確認が必要なオブジェクトはありません"},
 	"Continuous sync cannot use the same bucket at both ends":              {"Continuous sync cannot use the same bucket at both ends", "持续同步的源桶和目标桶不能相同", "継続同期の転送元と転送先には異なるバケットを選択してください"},
+	"Source and destination key ranges overlap in the same bucket":         {"Source and destination key ranges overlap in the same bucket", "同一存储桶内，源和目标的对象范围不能重叠", "同じバケット内で転送元と転送先のオブジェクト範囲が重複しています"},
 	"Backup maintenance is unavailable":                                    {"Backup maintenance is unavailable", "此节点暂不支持备份清理", "このノードではバックアップの整理を利用できません"},
 	"Backup cleanup could not finish; refresh and try again":               {"Backup cleanup could not finish; refresh and try again", "备份清理未完成，请刷新后重试", "バックアップの整理が完了しませんでした。更新してから再試行してください"},
 	"Expected generations must match the selected tasks":                   {"Expected generations must match the selected tasks", "任务状态已变化，请刷新后重试", "タスクの状態が変更されました。更新してから再試行してください"},

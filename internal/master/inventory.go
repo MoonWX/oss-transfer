@@ -80,6 +80,9 @@ func (s *Server) inventoryBinding(id string) (b inventoryBinding, err error) {
 	return
 }
 func inventorySnapshot(snapshot storageconfig.Snapshot, spec task.Spec) (string, error) {
+	if err := checkTaskBucketScope(spec, snapshot); err != nil {
+		return "", err
+	}
 	configs := make([]storageconfig.Config, 0, 2)
 	for _, endpoint := range []execution.Endpoint{spec.Source, spec.Destination} {
 		if endpoint.Kind == "LOCAL" {

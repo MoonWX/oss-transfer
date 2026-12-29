@@ -1641,7 +1641,7 @@ func (s *Server) controlTaskHTTP(action string) http.HandlerFunc {
 			}
 			if err != nil {
 				failed++
-				item["message"] = err.Error()
+				item["message"] = localize(w, err.Error())
 			} else if !admitted {
 				ignored++
 			} else {

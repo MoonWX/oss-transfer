@@ -370,7 +370,15 @@ func runStorageAdmin(client *ApiClient, action string, args []string) (map[strin
 				return nil, cliUsageErrorf("--prefix 不能超过 512 字节，且不能包含控制字符")
 			}
 			if o.Has("bucket") {
-				return storagePermissions(client, alias, o.Value("bucket"), o.Has("write"), o.Value("prefix"), result)
+				// Only the first check has run so far. Listing objects does not
+				// prove read/write access, and a named bucket need not be first.
+				checked, err := storagePermissions(client, alias, o.Value("bucket"), o.Has("write"), o.Value("prefix"), result)
+				if err != nil {
+					checked["message"] = localizedCLIError(client.locale, err)
+				} else if getString(checked, "bucketCheckFailed") != "" {
+					delete(checked, "message")
+				}
+				return checked, err
 			}
 		}
 		return result, nil

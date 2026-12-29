@@ -7,6 +7,45 @@ import (
 	"testing"
 )
 
+// A successful ListObjects check does not grant GET/PUT. A failed check
+// of an explicitly named bucket is not a failure of the first bucket listed.
+func TestNamedBucketTestReportsTheFinalPermissionOutcome(t *testing.T) {
+	for _, locale := range []string{"zh", "en", "ja"} {
+		for _, op := range []string{"LIST", "GET", "PUT"} {
+			t.Run(locale+"/"+op, func(t *testing.T) {
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/permissions") {
+						adminTestJSON(t, w, map[string]interface{}{
+							"success": true, "bucket": "target", "write": true,
+							"results": []interface{}{map[string]interface{}{"operation": op, "status": "FAILED", "message": "AccessDenied"}},
+						})
+						return
+					}
+					reply := map[string]interface{}{"success": true, "buckets": []string{"first", "target"}, "pathStyle": true}
+					if op == "LIST" {
+						reply["bucketCheckFailed"], reply["warning"] = "target", "Wrong Endpoint"
+					} else {
+						reply["checkedBucket"] = "target"
+					}
+					adminTestJSON(t, w, reply)
+				}
+				args := []string{"--lang", locale, "storage", "test", "src", "--bucket", "target", "--write"}
+				code, output, stderr := runMockCLI(t, append([]string{"--json"}, args...), handler)
+				var result map[string]interface{}
+				if code != 1 || json.Unmarshal([]byte(output), &result) != nil || result["success"] != false ||
+					result["error"] == "" || result["message"] != result["error"] || result["permissions"] == nil {
+					t.Fatalf("JSON outcome: %d %s %s", code, output, stderr)
+				}
+				code, output, stderr = runMockCLI(t, args, handler)
+				if code != 1 || !strings.Contains(stderr, "target") || !strings.Contains(output, "AccessDenied") ||
+					strings.Contains(output, "--bucket") || strings.Contains(output, getString(result, "error")) {
+					t.Fatalf("terminal outcome: %d %s %s", code, output, stderr)
+				}
+			})
+		}
+	}
+}
+
 func TestStorageListShowsResolvedAddressingAndSignature(t *testing.T) {
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		adminTestJSON(t, w, map[string]interface{}{"success": true, "configs": []interface{}{

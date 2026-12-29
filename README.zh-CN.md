@@ -297,6 +297,7 @@ Linux 需要 Bash 4.2 及以上版本。使用系统服务时需要 systemd 219 
 | [运维说明](docs/operations.zh-CN.md) | 并发、扫描并发、节点限速、任务限速分配、存储限流、大对象、对象比对、升级、预发布版本、故障转移、调整执行节点、断点续扫、重置密码 |
 | [数据库维护](docs/database-maintenance.zh-CN.md) | 回收数据库文件空间 |
 | [从 V4.0.x 升级](docs/migration.zh-CN.md) | 旧版本数据的离线转换 |
+| [关键问题回归测试](docs/development/regression-checklist.zh-CN.md) | 按改动选择用例，复现并行、补传、队列故障和升级问题，生成验收记录 |
 
 ## 从源码构建
 

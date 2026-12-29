@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+按改动范围选择[关键问题回归测试](../../docs/development/regression-checklist.zh-CN.md)，核对故障复现步骤、通过条件和跨机演练记录。
+
 CI 只构建一次发布压缩包，然后用其中的 Master、Agent 和 CLI 对 SeaweedFS 4.48 进行测试。一个独立的 S3 客户端读取目标端对象，将其键名、长度和 SHA-256 哈希与源端测试数据比对。发布流程直接发布这次 CI 运行产出的压缩包和镜像。
 
 ## 平台

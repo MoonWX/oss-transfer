@@ -298,6 +298,7 @@ Stable releases are available on [GitHub Releases](https://github.com/MoonWX/oss
 | [Operations](docs/operations.md) | Concurrency, scan concurrency, node limits, task limit distribution, storage throttling, large objects, object comparison, updates, prereleases, failover, execution node changes, scan resume and password reset |
 | [Database maintenance](docs/database-maintenance.md) | Reclaiming database file space |
 | [Upgrading from V4.0.x](docs/migration.md) | Offline conversion of older data |
+| [Regression checklist](docs/development/regression-checklist.md) | Select tests for parallel transfers, recovery, queue outages and upgrades, and generate a run sheet |
 
 ## Building from source
 

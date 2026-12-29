@@ -2,6 +2,8 @@
 
 [中文](README.zh-CN.md)
 
+Use the [regression checklist](../../docs/development/regression-checklist.md) to select cases by change, reproduce failures and record acceptance criteria and cross-host evidence.
+
 CI builds the release archives once, then runs their Master, Agent and CLI against SeaweedFS 4.48. A separate S3 client reads destination objects and compares their keys, lengths and SHA-256 hashes with the source fixture. Release publishes the archives and image from that CI run.
 
 ## Platforms

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -24,6 +25,64 @@ type redisSettings struct {
 	Consumer       string `json:"consumer"`
 	Field          string `json:"field"`
 	DeleteAfterAck bool   `json:"deleteAfterAck,omitempty"`
+}
+
+// One consumer serializes delivery, but a different consumer can claim a
+// pending ID during a reconnect. A later XACK for B cannot settle A.
+type redisConsumerHealth struct {
+	consumerHealth
+	failedID     string
+	checkPending bool
+	retryAt      time.Time
+}
+
+func (h *redisConsumerHealth) failed(id string, accepted bool, err error) {
+	if h.changes == nil {
+		return
+	}
+	var serverError redis.Error
+	// A transport failure after the handoff can lose the reply to a
+	// successful XACK or XACKDEL. A rejection is not such a reply.
+	unknown := accepted && !errors.Is(err, errUnconfirmed) && !errors.As(err, &serverError)
+	if h.unsettled && h.failedID != id {
+		// Multiple failures: bound memory and require an empty group.
+		h.failedID = ""
+		h.checkPending = h.checkPending && unknown
+	} else {
+		h.failedID, h.checkPending = id, unknown
+	}
+	h.unsettled = true
+}
+
+// Called after a confirmed ACK or a successful idle read. This is advisory:
+// it never acknowledges, deletes or claims a record, or advances the cursor.
+func (h *redisConsumerHealth) progress(ctx context.Context, c redis.StreamCmdable, o *redisSettings, acked string) {
+	if h.changes == nil || ctx.Err() != nil {
+		return
+	}
+	if !h.unsettled {
+		h.report(true)
+		return
+	}
+	if acked == "" || h.failedID != acked {
+		if acked != "" && h.failedID == "" {
+			h.checkPending = true
+		}
+		if !h.checkPending || time.Now().Before(h.retryAt) {
+			return
+		}
+		// A single bounded lookup includes claims by other consumers.
+		// Lack of permission must not block delivery or clear the warning.
+		query, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		rows, err := c.XPendingExt(query, &redis.XPendingExtArgs{Stream: o.Stream, Group: o.Group, Start: "-", End: "+", Count: 1}).Result()
+		cancel()
+		if err != nil || len(rows) != 0 || ctx.Err() != nil {
+			h.retryAt = time.Now().Add(2 * time.Second)
+			return
+		}
+	}
+	h.failedID, h.checkPending, h.retryAt = "", false, time.Time{}
+	h.settled()
 }
 
 func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
@@ -55,8 +114,8 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 	// its deleted IDs from Redis's PEL. Keep one unreported batch across relay
 	// reconnects. A process loss in this window still needs periodic repair.
 	var unreported []string
-	var health consumerHealth
-	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true, consumer: &health,
+	var health redisConsumerHealth
+	return driver{identity: u.Host + "/" + o.Stream, groupCommits: true, consumer: &health.consumerHealth,
 		watchGaps: func(fn gapReporter) { report = fn },
 		observe: func(ctx context.Context, grants []q.Grant, dlq string) map[string]q.QueueSample {
 			c := client()
@@ -165,8 +224,15 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					return err
 				}
 			}
-			handle := func(m redis.XMessage) error {
-				health.unsettled = true
+			handle := func(m redis.XMessage) (err error) {
+				accepted := false
+				defer func() {
+					if err != nil {
+						health.failed(m.ID, accepted, err)
+					} else {
+						health.progress(ctx, c, &o, m.ID)
+					}
+				}()
 				payload, ok := m.Values[o.Field].(string)
 				if !ok {
 					return errMalformed
@@ -174,6 +240,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if err := accept(ctx, []byte(payload)); err != nil {
 					return err
 				}
+				accepted = true
 				if o.DeleteAfterAck {
 					// Redis 8.2+ performs the check against all groups and
 					// deletion atomically. Never substitute XACK then XDEL.
@@ -184,7 +251,6 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 					if len(replies) != 1 || (replies[0] != int64(1) && replies[0] != int64(2)) {
 						return errUnconfirmed
 					}
-					health.settled()
 					return nil
 				}
 				n, err := c.XAck(ctx, o.Stream, o.Group, m.ID).Result()
@@ -194,7 +260,6 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 				if n != 1 {
 					return errUnconfirmed
 				}
-				health.settled()
 				return nil
 			}
 			// Replay this consumer's own pending entries immediately after a
@@ -256,7 +321,7 @@ func redisDriver(raw json.RawMessage, read, write bool) (driver, error) {
 						return err
 					}
 					if !pending {
-						health.report(true)
+						health.progress(ctx, c, &o, "")
 					}
 					pending = false
 					continue

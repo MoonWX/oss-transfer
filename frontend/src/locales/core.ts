@@ -110,6 +110,7 @@ export const coreMessages: Record<string, { en: string; ja: string }> =
       ["执行中", "Running", "実行中"],
       ["执行节点", "Execution nodes", "実行ノード"],
       ["扫描完成", "Scan complete", "スキャン完了"],
+      ["折叠", "Collapse", "折りたたむ"],
       ["折叠侧栏", "Collapse sidebar", "サイドバーを折りたたむ"],
       [
         "拖动调整宽度；方向键微调，双击恢复默认",

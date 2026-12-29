@@ -180,6 +180,47 @@ for (const [locale, label] of [
   });
 }
 
+test("Japanese sidebar and page size labels fit at the minimum sidebar width", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("oss-transfer-language", "ja-JP");
+    localStorage.setItem(
+      "oss-transfer-sidebar",
+      JSON.stringify({ width: 216, collapsed: false }),
+    );
+    localStorage.setItem("oss-transfer-task-page-size", "100");
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/tasks");
+  const name = "サイドバーを折りたたむ";
+  const collapse = page.getByRole("button", { name, exact: true });
+  const pages = page.locator("nav").filter({ has: page.getByRole("combobox") });
+  await expect(collapse).toBeVisible();
+  await expect(pages.getByRole("combobox")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  expect
+    .soft(await collapse.evaluate((el) => el.scrollWidth - el.clientWidth))
+    .toBeLessThanOrEqual(0);
+  await collapse.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(name);
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(pages.getByRole("combobox")).toBeVisible();
+    // The floating label is scaled. Its rounded scrollWidth can be equal
+    // to clientWidth even when the last character is replaced by an ellipsis.
+    const clipped = await pages.locator("label").evaluate((label) => {
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      return (
+        text.getBoundingClientRect().width - label.getBoundingClientRect().width
+      );
+    });
+    expect.soft(clipped).toBeLessThanOrEqual(0.1);
+  }
+});
+
 test("single-page tasks keep page size but have no unused page jump", async ({
   page,
 }) => {

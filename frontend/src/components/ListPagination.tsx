@@ -46,7 +46,7 @@ export default function ListPagination({
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
 }) {
-  useI18n();
+  const { locale } = useI18n();
   const pages = Math.max(1, Math.ceil(count / pageSize));
   const current = Math.min(page + 1, pages);
   const [jump, setJump] = useState(String(current));
@@ -86,7 +86,7 @@ export default function ListPagination({
           value={pageSize}
           onChange={(event) => onPageSizeChange(Number(event.target.value))}
           fullWidth={false}
-          sx={{ width: 96, flexShrink: 0 }}
+          sx={{ width: locale === "ja-JP" ? 116 : 96, flexShrink: 0 }}
         >
           {listPageSizes.map((size) => (
             <MenuItem key={size} value={size}>

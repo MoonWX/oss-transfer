@@ -429,7 +429,7 @@ function Workspace({
   preference: string;
   setPreference: (v: "light" | "dark" | "system") => void;
 }) {
-  useI18n();
+  const { locale } = useI18n();
   const { pathname } = useLocation();
   const pageTitle = t(
     pathname === "/nodes/adjustments"
@@ -679,7 +679,7 @@ function Workspace({
                 transition: "opacity 120ms ease",
               }}
             >
-              {t("折叠侧栏")}
+              {locale === "ja-JP" ? t("折叠") : t("折叠侧栏")}
             </Box>
           </Button>
         </Tooltip>

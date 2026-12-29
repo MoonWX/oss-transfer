@@ -570,7 +570,7 @@ installation_current
     def test_anything_requested_or_stale_runs_the_installation(self):
         for overrides in ({'force': '1'}, {'version': '4.2.1'}, {'SERVICE_ACTIVE': '0'}, {'existed': '0'},
                           {'TRANSFER_JOIN_TOKEN': 'invitation'}, {'token_stdin': '1'}, {'replace_cli': '1'},
-                          {'adopt_config': '/tmp/service.json'}):
+                          {'adopt_config': '/tmp/service.json'}, {'partial_backup': '1'}):
             with self.subTest(overrides=overrides):
                 self.assertFalse(self.current(**overrides))
         (self.base / 'data/packages/manifest.tsv').write_text('format\toss-transfer-go-v1\nversion\t4.1.41\n')

@@ -80,6 +80,21 @@ transfer_select_source() {
 # GitHub supplies an authenticated SHA-256 digest for each uploaded release asset:
 # https://docs.github.com/en/rest/releases/assets#get-a-release-asset
 
+# Check tools before a missing filter can masquerade as a bad manifest or
+# checksum. Minimal hosts can also have an unusable awk alternatives link.
+transfer_require_tools() {
+  local tool
+  for tool in "$@"; do
+    if [[ "$tool" == awk ]]; then
+      awk 'BEGIN {exit 0}' </dev/null >/dev/null 2>&1 ||
+        fail "$(say 'Cannot run awk. Install gawk or mawk, or check PATH and execute permissions, then retry.' '无法运行 awk。请安装 gawk 或 mawk，或检查 PATH 和执行权限后重试。')"
+    else
+      command -v "$tool" >/dev/null 2>&1 ||
+        fail "$(say "Missing command: ${tool}. Install coreutils or check PATH, then retry." "找不到命令 ${tool}。请安装 coreutils 或检查 PATH 后重试。")"
+    fi
+  done
+}
+
 transfer_source_sha256() (
   set -o pipefail
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
@@ -522,6 +537,21 @@ transfer_select_source() {
 # Shared by the standalone Unix installers. Keep this helper dependency-free.
 # GitHub supplies an authenticated SHA-256 digest for each uploaded release asset:
 # https://docs.github.com/en/rest/releases/assets#get-a-release-asset
+
+# Check tools before a missing filter can masquerade as a bad manifest or
+# checksum. Minimal hosts can also have an unusable awk alternatives link.
+transfer_require_tools() {
+  local tool
+  for tool in "$@"; do
+    if [[ "$tool" == awk ]]; then
+      awk 'BEGIN {exit 0}' </dev/null >/dev/null 2>&1 ||
+        fail "$(say 'Cannot run awk. Install gawk or mawk, or check PATH and execute permissions, then retry.' '无法运行 awk。请安装 gawk 或 mawk，或检查 PATH 和执行权限后重试。')"
+    else
+      command -v "$tool" >/dev/null 2>&1 ||
+        fail "$(say "Missing command: ${tool}. Install coreutils or check PATH, then retry." "找不到命令 ${tool}。请安装 coreutils 或检查 PATH 后重试。")"
+    fi
+  done
+}
 
 transfer_source_sha256() (
   set -o pipefail
@@ -1036,6 +1066,10 @@ case "$os" in
 esac
 case "$(uname -m)" in x86_64|amd64) arch=amd64;; arm64|aarch64) arch=arm64;; armv7l|armv7) arch=armv7;; riscv64) arch=riscv64;; loongarch64|loong64) arch=loong64;; *) fail 'Unsupported CPU architecture';; esac
 if ((user_service == 0)) && [[ $(id -u) != 0 ]]; then fail 'Run this installer as root'; fi
+if [[ -z "${background_action:-}" ]] && ((uninstall == 0 && install_queue == 0)); then
+  transfer_require_tools awk dirname mktemp wc tr
+  if [[ -n "$package_dir" ]]; then transfer_require_tools cp; fi
+fi
 safe_path() {
   local value=$1 part=$1 target
   [[ "$value" == /* && "$value" != / && "$value" != *'/../'* && "$value" != *'/./'* && "$value" != */ && "$value" != */. && "$value" != */.. && "$value" != *'//'* ]] || fail "Use a clean absolute path: $value"
@@ -2443,6 +2477,7 @@ if ((install_queue)); then
 fi
 if ((upgrade == 0)); then role=${role:-master}; fi
 safe_path "$root_dir"
+partial_backup=0
 # A normal rerun also recognizes an installation whose binary or service was
 # removed. Prefer saved paths; selecting a new root never moves existing data.
 if [[ -n "$role" && -z "$adopt_config" ]]; then
@@ -2595,9 +2630,17 @@ if ((upgrade)); then
   safe_path "$(dirname "$saved_config")"
   installed_binary=$install_dir/oss-transfer-$role
   [[ ! -L "$installed_binary" && ( ! -e "$installed_binary" || -f "$installed_binary" ) ]] || fail 'Existing program is a link or non-file'
-  if [[ -f "$installed_binary" ]]; then
-    saved_data=$("$installed_binary" --config "$saved_config" --check-config | awk -F '\t' '$1=="dataDirectory"{print $2}')
-  elif [[ -z "$saved_data" ]]; then
+  if [[ -x "$installed_binary" ]] &&
+     checked_data=$("$installed_binary" --config "$saved_config" --check-config 2>/dev/null | awk -F '\t' '$1=="dataDirectory"{print $2}') &&
+     [[ -n "$checked_data" ]]; then
+    saved_data=$checked_data
+  else
+    # Treat an unreadable program like a missing one. Use the saved path only
+    # for discovery. The verified candidate must validate the configuration
+    # before stopping the service, even when the version is unchanged.
+    partial_backup=1
+  fi
+  if [[ -z "$saved_data" ]]; then
     saved_data=$(config_field "$saved_config" dataDirectory)
   fi
   service_name=${service_name:-$(config_field "$saved_config" serviceName)}
@@ -2747,7 +2790,6 @@ else
   done
   [[ ! -e "$unit" && ! -L "$unit" ]] || fail "Service already exists: $service_name"
 fi
-partial_backup=0
 if ((existed)) && [[ ! -f "$binary" || ! -f "$metadata" ]]; then partial_backup=1; fi
 if [[ -f "$cli_path" ]]; then had_cli=1; fi
 if ((had_cli || had_cli_sidecars)); then
@@ -2886,7 +2928,7 @@ check_recorded_version
 # still runs the installation, which repairs it.
 installation_current() {
   local installed_cli_version job
-  ((existed && force == 0 && replace_cli == 0 && cli_migrated == 0 && token_stdin == 0)) || return 1
+  ((existed && ${partial_backup:-0} == 0 && force == 0 && replace_cli == 0 && cli_migrated == 0 && token_stdin == 0)) || return 1
   [[ -z "$adopt_config" && -z "${TRANSFER_JOIN_TOKEN:-}" ]] || return 1
   [[ -f "$metadata" && ! -L "$metadata" && -f "$binary" && ! -L "$binary" && -f "$unit" && ! -L "$unit" && -f "$cli_path" && ! -L "$cli_path" ]] || return 1
   [[ $(metadata_field "$metadata" version) == "$version" && $(metadata_field "$metadata" cliPath) == "$cli_path" ]] || return 1
@@ -6618,6 +6660,9 @@ if [[ "$method" == compose && -n "$listen" ]]; then
 fi
 if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then fail 'Invalid port'; fi
 [[ -z "$package_dir" || -z "$release_url" ]] || fail 'Choose --package-dir or --release-url'
+transfer_require_tools awk dirname mktemp wc
+if [[ -n "$package_dir$package_file$local_package_dir" ]]; then transfer_require_tools cp; fi
+if [[ "$method" == native ]]; then transfer_require_tools tr tee; fi
 valid_master_origin() {
   local host port address
   [[ "$1" =~ ^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:([0-9]{1,5}))?/?$ ]] || return 1

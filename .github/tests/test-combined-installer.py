@@ -479,6 +479,71 @@ if filename == 'manifest.tsv' and repeat:
         invitation, = [e['args'] for e in self.events() if e['event'] == 'invite']
         self.assertEqual(invitation[invitation.index('--label')+1], 'local-agent')
 
+    def minimal_path(self):
+        for command in ('bash', 'awk', 'cat', 'cp', 'dirname', 'mktemp', 'readlink', 'rm',
+                        'sha256sum', 'shasum', 'tee', 'tr', 'wc'):
+            if location := shutil.which(command):
+                (self.commands/command).symlink_to(location)
+        return str(self.commands)
+
+    def test_missing_or_unusable_awk_is_reported_before_reading_a_valid_manifest(self):
+        path = self.minimal_path()
+        (self.commands/'awk').unlink()
+        for broken in (False, True):
+            if broken:
+                self.shell_script('awk', 'exit 126')
+            for installer in (INSTALLER, ROOT/'deploy/native/install.sh'):
+                for lang, expected in [('en', 'Install'), ('zh', '请安装')]:
+                    with self.subTest(installer=installer, lang=lang, broken=broken):
+                        result = self.run_installer('--lang', lang, '--role', 'master',
+                                                    installer=installer, PATH=path)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('awk', result.stderr)
+                        self.assertIn(expected, result.stderr)
+                        self.assertIn('PATH', result.stderr)
+                        self.assertNotRegex(result.stderr, r'command not found|Invalid release manifest|Unknown release format')
+                        self.assertFalse(self.cluster.exists())
+                        self.assertEqual(self.events(), [])
+                help_result = self.run_installer('--help', installer=installer, PATH=path)
+                self.assertEqual(help_result.returncode, 0, help_result.stderr)
+
+    def test_missing_package_tools_do_not_look_like_invalid_checksums_or_start_an_install(self):
+        path = self.minimal_path()
+        for installer in (INSTALLER, ROOT/'deploy/native/install.sh'):
+            tools = ['dirname', 'mktemp', 'wc', 'tr', 'cp']
+            if installer == INSTALLER:
+                tools.append('tee')
+            for tool in tools:
+                with self.subTest(installer=installer, tool=tool):
+                    (self.commands/tool).unlink()
+                    result = self.run_installer('--role', 'master', installer=installer, PATH=path)
+                    (self.commands/tool).symlink_to(shutil.which(tool))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Missing command: '+tool+'.', result.stderr)
+                    self.assertIn('PATH', result.stderr)
+                    self.assertNotRegex(result.stderr, r'command not found|checksum mismatch|Invalid release manifest')
+                    self.assertFalse(self.cluster.exists())
+                    self.assertEqual(self.events(), [])
+
+    def test_maintenance_without_installation_does_not_require_package_tools(self):
+        path = self.minimal_path()
+        for tool in ('awk', 'wc', 'tr', 'tee', 'cp'):
+            (self.commands/tool).unlink()
+        for args, expected in [
+            (['--uninstall', '--dry-run'], 'Already uninstalled'),
+            (['--install-queue'], 'No trusted Master installation'),
+            (['status'], 'missing installation record'),
+            (['stop'], 'missing installation record'),
+        ]:
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ['bash', str(INSTALLER), *args, '--lang', 'en', '--user', '--yes',
+                     '--root-dir', str(self.directory.resolve()), '--install-dir', str(self.cluster.resolve())],
+                    env=dict(self.environment, PATH=path), capture_output=True, text=True, timeout=20)
+                self.assertIn(expected, result.stdout + result.stderr)
+                self.assertNotIn('command not found', result.stderr)
+                self.assertFalse(self.cluster.exists())
+
     def test_conflicting_options_stop_before_native_install(self):
         for arguments, expected in [
             (('--with-agent', '--without-agent'), '--with-agent'),

@@ -1201,6 +1201,16 @@ if true; then
                 self.assertEqual(self.upgrade_paths(platform=platform, user=user), [
                     str(self.cluster), str(self.cluster/'agent/backups'), str(self.config), str(self.data)])
 
+    def test_broken_program_cannot_block_repair_or_choose_the_data_directory(self):
+        binary = self.install/'oss-transfer-agent'
+        for mode, body in [(0o644, 'not executable'), (0o755, 'exit 0'),
+                           (0o755, 'printf "dataDirectory\\t/wrong\\n"; exit 1')]:
+            with self.subTest(mode=mode, body=body):
+                binary.write_text('#!/bin/sh\n' + body + '\n')
+                binary.chmod(mode)
+                self.assertEqual(self.upgrade_paths(), [
+                    str(self.cluster), str(self.cluster/'agent/backups'), str(self.config), str(self.data)])
+
     def test_legacy_lookalike_without_root_marker_uses_local_backup_default(self):
         for platform, expected in (('linux', '/var/backups/oss-transfer/agent'),
                                    ('darwin', '/Library/Application Support/OSS Transfer/agent/backups')):

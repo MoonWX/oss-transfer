@@ -3,6 +3,21 @@
 # GitHub supplies an authenticated SHA-256 digest for each uploaded release asset:
 # https://docs.github.com/en/rest/releases/assets#get-a-release-asset
 
+# Check tools before a missing filter can masquerade as a bad manifest or
+# checksum. Minimal hosts can also have an unusable awk alternatives link.
+transfer_require_tools() {
+  local tool
+  for tool in "$@"; do
+    if [[ "$tool" == awk ]]; then
+      awk 'BEGIN {exit 0}' </dev/null >/dev/null 2>&1 ||
+        fail "$(say 'Cannot run awk. Install gawk or mawk, or check PATH and execute permissions, then retry.' '无法运行 awk。请安装 gawk 或 mawk，或检查 PATH 和执行权限后重试。')"
+    else
+      command -v "$tool" >/dev/null 2>&1 ||
+        fail "$(say "Missing command: ${tool}. Install coreutils or check PATH, then retry." "找不到命令 ${tool}。请安装 coreutils 或检查 PATH 后重试。")"
+    fi
+  done
+}
+
 transfer_source_sha256() (
   set -o pipefail
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'

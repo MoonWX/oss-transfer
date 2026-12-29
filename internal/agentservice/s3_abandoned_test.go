@@ -131,6 +131,80 @@ func TestAbandonedUploadsAreAbortedWhenStorageReturns(t *testing.T) {
 	}
 }
 
+// A crash leaves a live registration, without a writer to call AbandonUpload.
+// If storage is still down at startup, retry it alongside earlier abandoned
+// uploads. A new transfer started after recovery must never join this sweep.
+func TestCrashRecoveryQueuesUnreachableUploadsForRetry(t *testing.T) {
+	server := newAbortServer(t)
+	old, temporary, factory, db, crashed := abandonedFixture(t, server)
+	ctx := t.Context()
+	prior := crashed
+	prior.ID, prior.UploadID = strings.Repeat("a", 32), "prior"
+	if err := old.RegisterUpload(ctx, prior); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.AbandonUpload(ctx, prior); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, err := NewS3RecoveryRegistry(db, factory, temporary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := restarted.Recover(ctx)
+	if err != nil || report.Removed != 0 || len(report.Retained) != 2 || server.aborts.Load() != 2 {
+		t.Fatalf("expected one abort per orphan at startup: %+v %v, aborts=%d", report, err, server.aborts.Load())
+	}
+	if live, pending := uploadRecords(t, db), abandonedRecords(t, db); len(live) != 0 || len(pending) != 2 || pending[0] != prior || pending[1] != crashed {
+		t.Fatalf("startup did not preserve both orphans for retry: live=%+v pending=%+v", live, pending)
+	}
+	if err := restarted.RegisterUpload(ctx, crashed); err == nil {
+		t.Fatal("upload queued for abort became live again")
+	}
+	current := crashed
+	current.ID, current.UploadID = strings.Repeat("d", 32), "current"
+	if err := restarted.RegisterUpload(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	server.down.Store(false)
+	if report, err = restarted.RetryAbandoned(ctx); err != nil || report.Removed != 2 || len(report.Retained) != 0 || server.aborts.Load() != 4 {
+		t.Fatalf("cleanup did not recover without another restart: %+v %v, aborts=%d", report, err, server.aborts.Load())
+	}
+	if live, pending := uploadRecords(t, db), abandonedRecords(t, db); len(live) != 1 || live[0] != current || len(pending) != 0 {
+		t.Fatalf("cleanup touched the wrong uploads: live=%+v pending=%+v", live, pending)
+	}
+}
+
+func TestCrashRecoveryQueuesAllPagesWithMissingConnection(t *testing.T) {
+	old, temporary, db := readyUploadRegistry(t)
+	const count = 2*128 + 1
+	if err := db.Update(func(tx *state.Tx) error {
+		for i := 1; i <= count; i++ {
+			record := uploadRecord(old, i)
+			if err := tx.Put(s3UploadBucket, record.ID, record); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewS3RecoveryRegistry(db, old.factory, temporary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := restarted.Recover(t.Context())
+	pending := abandonedRecords(t, db)
+	if err != nil || len(report.Retained) != count || len(pending) != count || len(uploadRecords(t, db)) != 0 {
+		t.Fatalf("startup left a page behind: retained=%d queued=%d err=%v", len(report.Retained), len(pending), err)
+	}
+	for i, record := range pending {
+		if record != uploadRecord(old, i+1) {
+			t.Fatalf("wrong retry identity at row %d", i)
+		}
+	}
+}
+
 func runRegistry(t *testing.T, registry *S3RecoveryRegistry) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

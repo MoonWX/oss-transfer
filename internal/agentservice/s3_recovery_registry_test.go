@@ -134,17 +134,39 @@ func TestS3RecoveryUsesSavedConnectionAndRetainsChangedConfigurations(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
+			live, pending := uploadRecords(t, db), abandonedRecords(t, db)
 			if change == "unchanged" || change == "no-such-upload" || change == "pathStyle" {
-				if report.Removed != 1 || len(report.Retained) != 0 || len(uploadRecords(t, db)) != 0 || requests.Load() == 0 {
+				if report.Removed != 1 || len(report.Retained) != 0 || len(live)+len(pending) != 0 || requests.Load() == 0 {
 					t.Fatalf("cleanup not confirmed: %+v requests=%d", report, requests.Load())
 				}
-			} else {
-				if report.Removed != 0 || len(report.Retained) != 1 || len(uploadRecords(t, db)) != 1 {
-					t.Fatalf("unsafe record cleared: %+v", report)
+				return
+			}
+			if report.Removed != 0 || len(report.Retained) != 1 || report.Retained[0].Record != record {
+				t.Fatalf("unsafe record cleared: %+v", report)
+			}
+			if change != "denied" && requests.Load() != 0 {
+				t.Fatal("cleanup contacted a changed or foreign connection")
+			}
+			if change == "owner" {
+				if len(live) != 1 || live[0] != record || len(pending) != 0 {
+					t.Fatal("foreign record moved to the retry queue")
 				}
-				if change != "denied" && requests.Load() != 0 {
-					t.Fatal("cleanup contacted a changed or foreign connection")
-				}
+				return
+			}
+			if len(pending) != 1 || pending[0] != record || len(live) != 0 {
+				t.Fatal("owned record lost from the retry queue")
+			}
+			if change == "denied" {
+				return
+			}
+			if report, err = restarted.RetryAbandoned(t.Context()); err != nil || len(report.Retained) != 1 || requests.Load() != 0 {
+				t.Fatalf("retry contacted a changed connection: %+v %v", report, err)
+			}
+			if _, err := configs.ApplySnapshot(storageconfig.Snapshot{Revision: 3, Connections: []storageconfig.Config{config}}); err != nil {
+				t.Fatal(err)
+			}
+			if report, err = restarted.RetryAbandoned(t.Context()); err != nil || report.Removed != 1 || requests.Load() == 0 || len(abandonedRecords(t, db)) != 0 {
+				t.Fatalf("cleanup did not resume with the original connection: %+v %v", report, err)
 			}
 		})
 	}

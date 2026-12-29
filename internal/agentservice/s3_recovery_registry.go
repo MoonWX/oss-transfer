@@ -15,9 +15,8 @@ import (
 
 const s3UploadBucket = "agent-multipart-uploads"
 
-// s3AbandonedBucket holds uploads whose writer failed to abort them, usually
-// because the storage was unreachable. No writer uses them any more, so their
-// aborts are retried while the Agent runs, not only at its next start.
+// s3AbandonedBucket holds uploads that a writer or startup recovery could
+// not abort. No writer uses them any more, so cleanup can retry at runtime.
 const s3AbandonedBucket = "agent-multipart-abandoned"
 
 // Defaults for retrying abandoned uploads' aborts: a round at most every
@@ -73,7 +72,9 @@ func (r *S3RecoveryRegistry) Recover(ctx context.Context) (S3RecoveryReport, err
 	}
 	budget, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, bucket := range []string{s3UploadBucket, s3AbandonedBucket} {
+	// Drain previous retries first. Failed startup aborts move to that bucket
+	// and must not get a second attempt in the same recovery pass.
+	for _, bucket := range []string{s3AbandonedBucket, s3UploadBucket} {
 		if err := r.drain(ctx, budget, bucket, &report); err != nil {
 			return report, err
 		}
@@ -108,6 +109,7 @@ func (r *S3RecoveryRegistry) drain(ctx, budget context.Context, bucket string, r
 			return err
 		}
 		var cleared []string
+		var retry []transferstore.S3UploadRecord
 		for _, record := range records {
 			err := r.abort(budget, record)
 			if ctx.Err() != nil {
@@ -115,12 +117,22 @@ func (r *S3RecoveryRegistry) drain(ctx, budget context.Context, bucket string, r
 			}
 			if err != nil {
 				report.Retained = append(report.Retained, S3RecoveryIssue{Record: record, Error: err.Error()})
+				// Only startup scans the live journal, before any writer starts.
+				// The previous process cannot hand these off after a crash.
+				if bucket == s3UploadBucket && record.Owner == r.OwnerID() && transferstore.ValidateS3UploadRecord(record) == nil {
+					retry = append(retry, record)
+				}
 				continue
 			}
 			cleared = append(cleared, record.ID)
 		}
-		if len(cleared) > 0 {
+		if len(cleared) > 0 || len(retry) > 0 {
 			if err := r.store.Update(func(tx *state.Tx) error {
+				for _, record := range retry {
+					if err := queueAbandonedUpload(tx, record); err != nil {
+						return err
+					}
+				}
 				for _, id := range cleared {
 					if err := tx.Delete(bucket, id); err != nil {
 						return err
@@ -183,6 +195,11 @@ func (r *S3RecoveryRegistry) RegisterUpload(ctx context.Context, record transfer
 		if found && old != record {
 			return errors.New("multipart record ID collision")
 		}
+		if pending, err := tx.Get(s3AbandonedBucket, record.ID, &old); err != nil {
+			return err
+		} else if pending {
+			return errors.New("multipart record ID collision")
+		}
 		return tx.Put(s3UploadBucket, record.ID, record)
 	})
 }
@@ -221,11 +238,22 @@ func (r *S3RecoveryRegistry) AbandonUpload(ctx context.Context, record transfers
 		if live != record {
 			return errors.New("multipart record ID collision")
 		}
-		if err := tx.Delete(s3UploadBucket, record.ID); err != nil {
-			return err
-		}
-		return tx.Put(s3AbandonedBucket, record.ID, record)
+		return queueAbandonedUpload(tx, record)
 	})
+}
+
+// Move the journal entry atomically so a crash cannot lose an abort request.
+func queueAbandonedUpload(tx *state.Tx, record transferstore.S3UploadRecord) error {
+	var old transferstore.S3UploadRecord
+	if found, err := tx.Get(s3AbandonedBucket, record.ID, &old); err != nil {
+		return err
+	} else if found && old != record {
+		return errors.New("multipart record ID collision")
+	}
+	if err := tx.Put(s3AbandonedBucket, record.ID, record); err != nil {
+		return err
+	}
+	return tx.Delete(s3UploadBucket, record.ID)
 }
 
 // abandoned reports whether any upload's abort is still to be retried.

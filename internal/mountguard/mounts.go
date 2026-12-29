@@ -19,10 +19,10 @@ var ErrUnavailable = errors.New("required shared filesystem is not mounted")
 
 type rules map[string]string
 
-var active atomic.Pointer[rules]
+var active atomic.Pointer[policy]
 
-// Configure runs once at Agent startup. The database stores mount points
-// and filesystem types only. Sources and mount options may contain secrets.
+// Configure runs once at Agent startup. Never persist filesystem sources
+// or mount options, which can contain credentials.
 func Configure(db *state.Store) error {
 	spec := os.Getenv(Env)
 	extra := rules{}
@@ -38,7 +38,7 @@ func Configure(db *state.Store) error {
 	if err != nil {
 		return err
 	}
-	active.Store(&pins)
+	active.Store(pins)
 	return nil
 }
 
@@ -59,8 +59,8 @@ func OpenRoot(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p := active.Load(); p != nil && len(*p) != 0 {
-		if err := verify(root, path, *p); err != nil {
+	if p := active.Load(); p != nil && len(p.rules) != 0 {
+		if err := p.verify(root, path); err != nil {
 			_ = root.Close()
 			return nil, err
 		}
@@ -72,7 +72,7 @@ func OpenRoot(path string) (*os.Root, error) {
 // climb past a missing mount point and report success on the system disk.
 func CheckPath(path string) error {
 	p := active.Load()
-	if p == nil || len(*p) == 0 {
+	if p == nil || len(p.rules) == 0 {
 		return nil
 	}
 	point := p.match(filepath.Clean(path))
@@ -92,7 +92,7 @@ func mountError(point string) error {
 
 func MkdirAll(path string, mode os.FileMode) error {
 	p := active.Load()
-	if p == nil || len(*p) == 0 {
+	if p == nil || len(p.rules) == 0 {
 		return os.MkdirAll(path, mode)
 	}
 	if err := CheckPath(path); err != nil {
